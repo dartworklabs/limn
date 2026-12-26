@@ -5,9 +5,11 @@ Files (all in the state directory; names and bytes are the stored format, docs/h
     pins.jsonl          the live pins, one JSON record per line, rewritten whole on every change
     pins.md             the agents' work list, re-rendered from pins.jsonl after every write of it
     pins.dropped.jsonl  the Trash
+    pins.dropped.due    when upkeep first found Trash entries past their days, while it still holds them
     pins.seq            the last pin id handed out - ids are never reused
     pins_<ts>.jsonl.bak, *.corrupt-<ts>.bak   an archive made by clear, and the original bytes of a file
                         that had unreadable lines, kept before the first rewrite
+    pins.md.lost-<ts>.bak   a pins.md that named pins no pin file holds any more, kept before it is drawn again
 
 The write-order invariant (docs/handbook/architecture.md 불변식 4): every change to the pins goes through
 PinStore.transact() - with the lock: read -> re-sync line numbers -> apply the request's change -> atomic write of
@@ -16,7 +18,7 @@ pins.jsonl -> pins.md. pins.md is rendered in memory before anything is written,
 Reading hands out parsed pins: every pins.jsonl line goes through the record parse (limn.pins.record) into its state
 type (limn.pins.model.Pin) and every Trash line into a TrashedPin; a line the parse calls Broken is skipped and
 numbered. Writing turns each pin back into its stored line (`record`, in the stored field order), so a pin read and
-written back unchanged keeps its bytes.
+written back unchanged keeps its bytes, but for the line separators that dump_jsonl escapes.
 
 Reading for a caller that only reads may skip the parse of a line it has parsed before (KeptPinReader over the
 run's PinLines): what a line parses to is kept under the line's own text, the file is still read at every call, and
@@ -28,7 +30,7 @@ This module knows no run arguments and no HTTP. What the order needs from outsid
 set by the composition root (server.pin_store()): where the files are (PinFiles), the process-wide lock, the record
 parse of a live line and of a Trash line (parse, parse_trashed), the anchor re-sync of the pins against the .tex
 files (sync), the pins.md renderer (render) and, for a keeping reader, the run's kept lines (lines). It creates no
-lock and holds no state of its own, so a store or reader value is cheap to make per call.
+lock and holds no state of its own beyond what the run hands it, so a store or reader value is cheap to make per call.
 """
 
 import codecs
@@ -46,10 +48,12 @@ from typing import Any, Generic, TypeAlias, TypeVar
 
 from limn.pins.model import Pin, TrashedPin
 from limn.pins.record import Broken
-from limn.pins.retention import unexpired, without_live_shadows
+from limn.pins.retention import TRASH_HOLD_S, due_now, expired, without_live_shadows
+from limn.pins.work_list_parse import listed_ids, numbers_text
 from limn.platform.diagnostics import diagnostics
 from limn.platform.effects import changed, require_writer
-from limn.platform.files import atomic_write, replace_files, staged_write
+from limn.platform.files import atomic_write, replace_files, settle_folder, staged_write
+from limn.platform.high_water import HighWater
 from limn.runtime.paths import PinFiles as PinFiles
 
 # One stored record as JSON gives it: a pin or a Trash entry as written, or a pin as the API shows it.
@@ -80,6 +84,7 @@ class PinsMdNotWritten:
 class PreparedPinWrite:
     """The complete live JSONL and Markdown replacement, rendered before either file changes."""
 
+    pins: tuple[Pin, ...]
     jsonl: str
     md: str
     bad: tuple[int, ...]
@@ -88,26 +93,33 @@ class PreparedPinWrite:
 def dump_jsonl(rows: Iterable[Row]) -> str:
     """rows as the stored text: one compact JSON object per line (non-ASCII kept), each ending in a newline.
 
-    LF ends a line and nothing else does: JSON escapes the control characters, but U+0085, U+2028 and U+2029 inside a
-    note stay as they are. A reader that splits with str.splitlines() ends a line at those too and loses the record."""
-    return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    LF ends a line and nothing else does. U+0085, U+2028 and U+2029 inside a note are written as JSON escapes: Limn
+    0.5.0 and before read this file with str.splitlines(), which ends a line at them too, so a server put back to such a
+    version would miss the pin at once. (It still loses it after its own first write, which has them raw:
+    limn.administration.older_version_service names such pins before `limn update` goes back.)"""
+    text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    # In JSON text these stand only inside a string, where the escape means the same character.
+    return text.replace("\x85", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+@dataclass(frozen=True)
+class TrashHeld:
+    """An upkeep pass began to count (limn.pins.retention.due_now): `entries` Trash entries are past their days by the
+    clock, hidden, and deleted for good at epoch `until` or up to a week later unless the clock is put back."""
+
+    entries: int
+    until: float
 
 
 @dataclass(frozen=True)
 class TrashPruned:
-    """How many entries one upkeep pass (PinStore.maintain) took out of the Trash file: expired ones, deleted for good
-    because of their age, and shadows, stale copies of pins that are live and lose nothing."""
+    """What one upkeep pass (PinStore.maintain) took out of the Trash file: the number of expired entries, deleted for
+    good because of their age, and of shadows, stale copies of pins that are live and lose nothing; and what it began to
+    hold for that, None when it began nothing."""
 
     expired: int
     shadows: int
-
-
-def log_expired(expired: int, days: int) -> None:
-    """One stderr line for the `expired` Trash entries a write has just deleted because they were in the Trash for more
-    than `days` days - nothing else records that they are gone for good - and none for 0. Every writer of the Trash
-    calls it: an upkeep pass, drop, restore and purge."""
-    if expired:
-        print("trash: purged %d pin(s) deleted more than %d days ago" % (expired, days), file=sys.stderr, flush=True)
+    held: TrashHeld | None = None
 
 
 def line_text(line: bytes) -> tuple[str, bool]:
@@ -211,6 +223,21 @@ class PinLines:
     dropped: KeptLines[TrashedPin | Broken] = field(default_factory=KeptLines)
 
 
+class OwnWrite:
+    """The pins.jsonl this run wrote last together with the pins.md of the same pins, by its stamp (modification time,
+    size and inode): what tells the upkeep that a changed file is the run's own finished work and not somebody else's.
+    In memory only; callers hold the store lock."""
+
+    def __init__(self) -> None:
+        """Nothing written yet."""
+        self.stamp: tuple[int, int, int] | None = None
+
+    def finished(self, path: Path) -> None:
+        """The pins.jsonl at path and the pins.md that goes with it are both written. OSError when it is gone."""
+        st = path.stat()
+        self.stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
 def find_pin(rows: list[Row], pid: int) -> Row | None:
     """The first record whose id is pid, or None - a lookup over records as the API shows them (limn.revisions.core)."""
     return next((r for r in rows if r.get("id") == pid), None)
@@ -261,7 +288,9 @@ class PinReader:
         kept: KeptLines[Parsed | Broken] | None = None,
     ) -> tuple[list[Parsed], list[int]]:
         """(what each readable line of a JSONL file parses to, damaged line numbers); a missing file is ([], []). Takes
-        no lock.
+        no lock. FileNotFoundError, naming the file, when its folder is missing too: then the state folder went away
+        under the server (a disk no longer mounted, a folder deleted), and an empty list would say that every pin is
+        gone.
 
         Lines end at LF only, as dump_jsonl writes them; a byte order mark that an editor put before the first is no
         part of it. A line that is not JSON, or that parse calls Broken, is skipped with a warning on stderr and its
@@ -282,6 +311,8 @@ class PinReader:
         try:
             stored = path.read_bytes().removeprefix(codecs.BOM_UTF8).split(b"\n")
         except FileNotFoundError:
+            if not path.parent.is_dir():
+                raise
             if kept is not None:
                 kept.values((), fresh)
             return [], []
@@ -350,6 +381,10 @@ class PinStore(PinReader):
 
     sync: Callable[[list[Pin]], bool]
     render: Callable[[Sequence[Pin]], str]
+    # The highest id this run knows of, the run's own (limn.runtime.resources.RuntimeResources.pin_numbers).
+    numbers: HighWater = field(default_factory=HighWater)
+    # The run's last whole write, which the upkeep need not do again (limn.pins.maintenance.PinMaintenance).
+    own_write: OwnWrite = field(default_factory=OwnWrite)
 
     def __post_init__(self) -> None:
         """Refuse construction from GET/HEAD, including indirectly through captured feature services."""
@@ -367,10 +402,40 @@ class PinStore(PinReader):
 
     def _keep_corrupt(self, path: Path) -> None:
         """Copies path's current bytes (and mtime) to <name>.corrupt-<local time>.bak before a rewrite drops its
-        unreadable lines - they are never lost silently. Nothing if path does not exist."""
+        unreadable lines - they are never lost silently, a loss of power right after the rewrite included. Nothing if
+        path does not exist."""
         require_writer()
         if path.exists():
-            shutil.copy2(path, self.unique_path("%s.corrupt-%s" % (path.name, time.strftime("%Y%m%d-%H%M%S")), ".bak"))
+            kept = self.unique_path("%s.corrupt-%s" % (path.name, time.strftime("%Y%m%d-%H%M%S")), ".bak")
+            replace_files({kept: path.read_bytes()})
+            shutil.copystat(path, kept)
+
+    def _keep_vanished(self, pins: Sequence[Pin]) -> None:
+        """Before pins.md is drawn again from pins: when it names pins that are in none of pins, the Trash and the
+        archives, keep it as pins.md.lost-<local time>.bak, because it is then the last file with their notes, and say so
+        on stderr. Nobody deleted those: a deleted pin is in the Trash until after pins.md was drawn without it. Nothing
+        when pins.md cannot be read. A failure to keep the copy propagates, and the old pins.md stays."""
+        try:
+            shown = self.files.pins_md.read_bytes()
+        except OSError:
+            return
+        gone = listed_ids(shown.decode("utf-8", errors="replace")) - {pin.core.pid for pin in pins}
+        if not gone:
+            return
+        for path in (self.files.dropped, *self._archives()):
+            with contextlib.suppress(OSError):  # what cannot be read accounts for nothing
+                gone -= {pin.core.pid for pin in self._pins_in(path)}
+        if not gone:
+            return
+        kept = self.unique_path("pins.md.lost-%s" % time.strftime("%Y%m%d-%H%M%S"), ".bak")
+        replace_files({kept: shown})
+        print(
+            "warning: pins.jsonl no longer holds %s, and neither the Trash nor an archive does. pins.md still had their "
+            "notes and is kept as %s. Put pins.jsonl back from a backup, or enter them again."
+            % (numbers_text(gone), kept.name),
+            file=sys.stderr,
+            flush=True,
+        )
 
     def write_pins(self, pins: Sequence[Pin], bad: list[int] | None = None) -> None:
         """Rewrites pins.jsonl with pins, each as its stored record, then pins.md from them. Callers hold the lock
@@ -384,17 +449,38 @@ class PinStore(PinReader):
     def prepare_pins(self, pins: Sequence[Pin], bad: Sequence[int] | None = None) -> PreparedPinWrite:
         """Render and serialize a complete live replacement without touching disk; callers hold the store lock."""
         md = self.render(pins)
-        return PreparedPinWrite(dump_jsonl(pin.record for pin in pins), md, tuple(bad or ()))
+        return PreparedPinWrite(tuple(pins), dump_jsonl(pin.record for pin in pins), md, tuple(bad or ()))
 
     def write_prepared(self, prepared: PreparedPinWrite) -> None:
         """Commit prepared live bytes in JSONL then Markdown order, backing up unreadable original lines first.
 
-        Callers hold the store lock and must not change the pins between preparation and this write."""
+        Callers hold the store lock and must not change the pins between preparation and this write. An error means
+        that the pins are as they were; only the disk failing in the last step, the one that makes the names outlive a
+        loss of power (settle_folder), leaves the new pins with an error. That one step at the end covers every file
+        this change moved into place, pins.seq (next_id) included."""
         require_writer()
         if prepared.bad:
             self._keep_corrupt(self.files.pins_jsonl)
-        atomic_write(self.files.pins_jsonl, prepared.jsonl)
-        atomic_write(self.files.pins_md, prepared.md)
+        self._keep_vanished(prepared.pins)
+        atomic_write(self.files.pins_jsonl, prepared.jsonl, settled=False)
+
+        def write_md() -> None:
+            """The pins.md of these pins; once it is there, this write leaves the upkeep nothing to do."""
+            atomic_write(self.files.pins_md, prepared.md, settled=False)
+            self.own_write.finished(self.files.pins_jsonl)
+
+        self._after_commit("pins.md", write_md)
+        settle_folder(self.files.state)
+
+    def _after_commit(self, name: str, write: Callable[[], None]) -> None:
+        """Run write, the replacement of the file called name that follows from a change already on disk. When it cannot
+        be written the change stands all the same, and an error answer would make the person send it again: a warning on
+        stderr names the file, and the next upkeep pass (maintain) writes it from the pins."""
+        try:
+            write()
+        except OSError as error:
+            text = "warning: the pins are saved, but %s could not be written: %s" % (name, error)
+            diagnostics.emit("after a pin write:%s:%s" % (name, error.errno), lambda: text)
 
     def transact(
         self, fn: Callable[[list[Pin]], tuple[T, bool]], before_write: Callable[[T], None] | None = None
@@ -445,20 +531,22 @@ class PinStore(PinReader):
             atomic_write(self.files.pairs_json, links.decode("utf-8"))
             changed()
             try:
-                atomic_write(self.files.pins_md, text)
+                atomic_write(self.files.pins_md, text, settled=False)
             except OSError as error:
                 return PinsMdNotWritten(str(error))
             return None
 
     def render_md(self, pins: Sequence[Pin]) -> None:
-        """Rewrites pins.md from pins alone (startup, clear). Callers hold the lock."""
+        """Rewrites pins.md from pins alone (startup). Callers hold the lock."""
         require_writer()
-        atomic_write(self.files.pins_md, self.render(pins))
+        self._keep_vanished(pins)
+        atomic_write(self.files.pins_md, self.render(pins), settled=False)
 
     def clear(self, before_archive: Callable[[Sequence[Pin]], None] | None = None) -> tuple[int, str | None]:
         """Archives pins.jsonl to pins_<local time>.jsonl.bak (never over an earlier archive) and renders an empty
         pins.md, under the lock. The empty pins.md is rendered and written beside the old one before the archive move,
-        so a renderer error or a full disk leaves the live file in place; after the move only its replacement is left.
+        so a renderer error or a full disk leaves the live file in place; after the move only its replacement is left,
+        and when that fails the pins are archived all the same (_after_commit).
         An optional before_archive step receives the live snapshot after that, for clearing its Trash shadows; its
         failure also leaves the live file in place. pins.seq is untouched, so ids keep incrementing. Returns (how many
         readable pins there were, the archive's file name or None without pins.jsonl)."""
@@ -473,18 +561,25 @@ class PinStore(PinReader):
                     dest = self.unique_path("pins_%s" % time.strftime("%y%m%d_%H%M%S"), ".jsonl.bak")
                     self.files.pins_jsonl.rename(dest)
                     archive = dest.name
-                put_in_place()
+                self._after_commit("pins.md", put_in_place)
+                settle_folder(self.files.state)
         changed()
         return n, archive
 
     def write_dropped(self, entries: Sequence[TrashedPin], bad: list[int] | None = None) -> None:
         """Rewrites the Trash with entries, each as its stored record. Callers hold the lock. With bad (the Trash had
-        unreadable lines) the original file is kept as a .corrupt-*.bak first, as write_pins does for pins.jsonl."""
+        unreadable lines) the original file is kept as a .corrupt-*.bak first, as write_pins does for pins.jsonl. The
+        new Trash outlives a loss of power when this returns, so a drop may take the pin out of pins.jsonl next."""
         require_writer()
         if bad:
             self._keep_corrupt(self.files.dropped)
         atomic_write(self.files.dropped, dump_jsonl(entry.record for entry in entries))
         changed()
+
+    def tidy_trash(self, write: Callable[[], None]) -> None:
+        """Run write, which takes the Trash copy of a pin that is live again out of the Trash. The live pin counts and
+        its copy is hidden meanwhile, so a copy that cannot be taken out now is a warning; the upkeep takes it later."""
+        self._after_commit(self.files.dropped.name, write)
 
     def _max_id_in(self, path: Path) -> int:
         """The largest id among path's readable records, 0 for none or a missing file. Read with the live-pin parse: an
@@ -506,12 +601,30 @@ class PinStore(PinReader):
         except (FileNotFoundError, ValueError):
             return None
 
+    def _archives(self) -> list[Path]:
+        """What clear has archived so far (pins_*.jsonl.bak). OSError when the folder cannot be listed."""
+        return [path for path in self.files.state.iterdir() if path.match("pins_*.jsonl.bak")]
+
     def _largest_id(self) -> int:
-        """The largest id on disk: among the readable live, archived (pins_*.jsonl.bak) and dropped records, 0 for
-        none. An OSError other than a missing file propagates and names the file, or the folder that cannot be listed:
-        a file that cannot be read may hold the largest id."""
-        archives = [path for path in self.files.state.iterdir() if path.match("pins_*.jsonl.bak")]
-        return max(self._max_id_in(path) for path in (self.files.pins_jsonl, self.files.dropped, *archives))
+        """The largest id on disk: among the readable live, archived and dropped records, 0 for none. An OSError other
+        than a missing file propagates and names the file, or the folder that cannot be listed: a file that cannot be
+        read may hold the largest id."""
+        return max(self._max_id_in(path) for path in (self.files.pins_jsonl, self.files.dropped, *self._archives()))
+
+    def _keep_numbers(self) -> None:
+        """Raise pins.seq to the highest id this run has given out when it records a lower one or none, and say so: the
+        file was put back to an older one while the server ran, and the numbers since would be given out again. Callers
+        hold the lock. An OSError names the file."""
+        recorded = self._recorded_id()
+        if self.numbers.top > (recorded or 0):
+            atomic_write(self.files.seq, str(self.numbers.top))
+            print(
+                "warning: pins.seq went back to %s although #%d was given out already; the next pin is #%d. Was a backup "
+                "put back while the server ran? Pins made after it are not in it."
+                % ("nothing" if recorded is None else "#%d" % recorded, self.numbers.top, self.numbers.top + 1),
+                file=sys.stderr,
+                flush=True,
+            )
 
     def init_seq(self) -> None:
         """Raises pins.seq to the largest id on disk (_largest_id), under the lock, when it is missing, holds no number
@@ -529,25 +642,44 @@ class PinStore(PinReader):
                 return
             if recorded is None or recorded < largest:
                 atomic_write(self.files.seq, str(largest))
+            self.numbers.raise_to(max(recorded or 0, largest))
 
     def next_id(self, pins: Sequence[Pin]) -> int:
-        """Hands out the next pin id and records it in pins.seq: one more than both the last id handed out (pins.seq,
-        or the largest id on disk when it holds no number) and every id in pins. An id is never reused - "#2" in a
+        """Hands out the next pin id and records it in pins.seq: one more than the last id handed out (pins.seq, or the
+        largest id on disk when it holds no number), than every id this run knows of (numbers) and every id in pins. An id is never reused - "#2" in a
         chat message must never end up pointing at a different pin, and a live pin with a trashed pin's id makes that
         Trash entry a shadow, which the next cleanup deletes. So when the last id cannot be read (_recorded_id,
         _largest_id) the OSError propagates before anything is written. Called inside a transaction, which holds the
-        lock and writes nothing when this raises."""
+        lock, writes nothing when this raises, and settles the new number together with the pin that has it."""
         require_writer()
+        self._keep_numbers()
         last = self._recorded_id()
         if last is None:
             last = self._largest_id()
         nid = max(last, top_id(pin.core.id for pin in pins)) + 1
-        atomic_write(self.files.seq, str(nid))
+        atomic_write(self.files.seq, str(nid), settled=False)
+        self.numbers.raise_to(nid)
         return nid
+
+    def _noted_due(self) -> float | None:
+        """The note of the passes before (limn.pins.retention.due_now), None without one or with one that holds no
+        number."""
+        try:
+            return float(int(self.files.dropped_due.read_text()))
+        except (OSError, ValueError):
+            return None
+
+    def _note_due(self, noted: float | None) -> None:
+        """Leave noted as the note for the next pass; None removes it."""
+        if noted is None:
+            self.files.dropped_due.unlink(missing_ok=True)
+        else:
+            atomic_write(self.files.dropped_due, "%d\n" % noted)
 
     def maintain(self, days: int, now: float) -> TrashPruned:
         """Prepare current pins, Markdown and retained Trash before any replacement; leave unchanged bytes alone.
-        Returns what the pass took out of the Trash file.
+        Returns what the pass took out of the Trash file. An entry past its days goes only once a pass has found it so for
+        TRASH_HOLD_S (due_now), and the pass that begins to count says so in its answer.
 
         Original damaged bytes are included as backups in the same prepared replacement set, committed first; then
         pins.jsonl, pins.md and the Trash, so a crash between two replacements leaves nothing lost.
@@ -559,7 +691,9 @@ class PinStore(PinReader):
             synced = self.sync(pins)
             entries, trash_bad = self.read_dropped()
             visible = without_live_shadows(entries, pins)
-            keep = unexpired(visible, days, now)
+            noted = self._noted_due()
+            due = due_now(visible, days, float(int(now)), noted)
+            keep = due.keep
             md = self.render(pins)
             if self.files.pins_md.exists():
                 old = self.files.pins_md.read_text(encoding="utf-8", errors="replace")
@@ -584,5 +718,14 @@ class PinStore(PinReader):
                 for path, text in replacements.items()
                 if not path.exists() or path.read_bytes() != (text.encode("utf-8") if isinstance(text, str) else text)
             }
+            if self.files.pins_md in replacements:
+                self._keep_vanished(pins)
             replace_files(replacements)
-            return TrashPruned(len(visible) - len(keep), len(entries) - len(visible))
+            held = None
+            if due.noted != noted:
+                self._note_due(due.noted)
+                if due.noted is not None:
+                    held = TrashHeld(sum(expired(entry, days, now) for entry in keep), due.noted + TRASH_HOLD_S)
+            with contextlib.suppress(OSError):  # one that cannot be read refuses the next new pin and says why
+                self._keep_numbers()
+            return TrashPruned(len(visible) - len(keep), len(entries) - len(visible), held)

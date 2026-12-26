@@ -25,6 +25,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_search.py
 
 import base64
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -156,7 +157,7 @@ def search_pdf(pages=PAGES, outline=False, *, references=False, drawings=None, l
     (title, page) - pointing at the top of its page (1-based) - or (title, page, top), top being the destination's top
     edge in points from the page's bottom (XYZ at x 72), or None for the whole page (Fit). drawings holds the operators
     that draw on a page besides its text, by page number, and links each page's own internal links by page number, as
-    (rectangle, page, x, y) of where they lead."""
+    (rectangle, page, x, y) of where they lead, with the destination's name as a fifth item where it has one."""
     chars = sorted({c for page in pages for line in page for font, text in line[2] if font == "F2" for c in text})
     cid = {c: i + 1 for i, c in enumerate(chars)}
 
@@ -194,6 +195,14 @@ def search_pdf(pages=PAGES, outline=False, *, references=False, drawings=None, l
     catalog = "<< /Type /Catalog /Pages 2 0 R%s >>" % (" /Outlines %d 0 R" % root if entries else "")
     if references:
         catalog = catalog[:-2] + " /Names << /Dests << /Names [(cite.sample) [10 0 R /XYZ 72 410 null]] >> >> >>"
+    places = {
+        (link[4] if len(link) > 4 else ""): "[%d 0 R /XYZ %d %d null]" % (6 + 2 * link[1], *link[2:4])
+        for page in (links or {}).values()
+        for link in page
+    }
+    named = " ".join("(%s) %s" % (name, places[name]) for name in sorted(places) if name)
+    if named:
+        catalog = catalog[:-2] + " /Names << /Dests << /Names [%s] >> >> >>" % named
     objs = [
         catalog.encode(),
         ("<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, n)).encode(),
@@ -234,8 +243,9 @@ def search_pdf(pages=PAGES, outline=False, *, references=False, drawings=None, l
             objs[-1] = objs[-1][:-2] + annotations
         elif links and links.get(i + 1):
             annotations = " ".join(
-                "<< /Subtype /Link /Rect [%s] /Dest [%d 0 R /XYZ %d %d null] >>" % (rect, 6 + 2 * at, x, y)
-                for rect, at, x, y in links[i + 1]
+                "<< /Subtype /Link /Rect [%s] /Dest %s >>"
+                % (rect, "(%s)" % name[0] if name else "[%d 0 R /XYZ %d %d null]" % (6 + 2 * at, x, y))
+                for rect, at, x, y, *name in links[i + 1]
             )
             objs[-1] = objs[-1][:-2] + (" /Annots [%s] >>" % annotations).encode("ascii")
         objs.append(stream(body.encode("ascii")))
@@ -372,9 +382,9 @@ class SearchLogic(unittest.TestCase):
             {"str": "reading", "hasEOL": False},
         ]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX")
+            consts("SEARCH_NUMBER", "SLANT_MAX", "TURN_MIN")
             + "\n"
-            + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
             + ("\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.parts])));" % json.dumps(items))
         )
         self.assertEqual(
@@ -383,6 +393,38 @@ class SearchLogic(unittest.TestCase):
                 ["tide 조류 height", [{"i": 0, "from": 0}, {"i": 2, "from": 5}, {"i": 3, "from": 7}]],
                 ["first", [{"i": 4, "from": 0}]],
                 ["reading", [{"i": 6, "from": 0}]],
+            ],
+        )
+
+    def test_a_text_turned_from_the_one_before_it_starts_a_line(self):
+        """PDF.js marks no line end between a plot's upright axis title and the caption after it. Each is a line with a
+        place of its own, so the caption is found where it stands. Letters set along a curve, each turned a little
+        from the last, stay one line."""
+
+        def item(text, degrees, x, y, width):
+            turn = math.radians(degrees)
+            across, up = 10 * math.cos(turn), 10 * math.sin(turn)
+            return {"str": text, "transform": [across, up, -up, across, x, y], "width": width, "hasEOL": False}
+
+        items = [item("error", 90, 69, 600, 25), item("Figure 1:", 0, 72, 560, 40), item(" ", 0, 112, 560, 3)]
+        items += [item("Growth", 0, 115, 560, 30), item("time", -90, 300, 500, 20)]
+        items += [item(letter, 30 * at, 100 + 9 * at, 400, 5) for at, letter in enumerate("arc")]
+        js = (
+            consts("SEARCH_NUMBER", "SLANT_MAX", "SEARCH_MARK", "TURN_MIN")
+            + "\n"
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
+            + (
+                "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.ang])));"
+                % json.dumps(items)
+            )
+        )
+        self.assertEqual(
+            node_json(self, js),
+            [
+                ["error", True, 90],
+                ["figure 1: growth", True, 0],
+                ["time", True, -90],
+                ["arc", True, None],
             ],
         )
 
@@ -400,9 +442,9 @@ class SearchLogic(unittest.TestCase):
         items += [item("of ", 260, 10), item("^", 270.3, 4.98), item("A", 267.7, 7.47, True)]
         items += [item("`", 134.7, 4.98), item("Ecole", 133.8, 30, True)]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX")
+            consts("SEARCH_NUMBER", "SLANT_MAX", "SEARCH_MARK", "TURN_MIN")
             + "\n"
-            + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
             + (
                 "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));"
                 % json.dumps(items)
@@ -436,9 +478,9 @@ class SearchLogic(unittest.TestCase):
         items += [item("the word ", 72, 40), item(reads[:2], 125, 10, "rtl"), item(reads[2:], 115, 9, "rtl")]
         items += [item(" stands", 135, 30), item("7", 57, 5, eol=True)]
         js = (
-            consts("SEARCH_NUMBER", "SLANT_MAX")
+            consts("SEARCH_NUMBER", "SLANT_MAX", "SEARCH_MARK", "TURN_MIN")
             + "\n"
-            + fns("searchFold", "searchHeight", "searchNumbers", "searchLines")
+            + fns("searchFold", "searchHeight", "searchNumbers", "searchReading", "searchTurned", "searchLines")
             + (
                 "\nconsole.log(JSON.stringify(searchLines(%s).map(l=>[l.t,l.plain,l.box&&l.box.x0])));"
                 % json.dumps(items)
@@ -466,20 +508,29 @@ class SearchLogic(unittest.TestCase):
                 "SEARCH_GUTTER",
                 "SEARCH_NUMBER",
                 "SEARCH_PITCH",
+                "SEARCH_MARK",
+                "SEARCH_ACCENTS",
+                "SEARCH_RAGGED",
                 "SLANT_MAX",
+                "TURN_MIN",
             )
             + "\n"
             + fns(
                 "searchFold",
                 "searchHeight",
                 "searchNumbers",
+                "searchReading",
+                "searchTurned",
                 "searchLines",
                 "searchBlocks",
                 "searchGutter",
                 "searchEdges",
                 "searchWide",
+                "searchRagged",
                 "searchJoin",
+                "searchSpaced",
                 "searchFlow",
+                "searchCharacter",
                 "searchPattern",
                 "searchFind",
             )
@@ -594,7 +645,16 @@ class SearchLogic(unittest.TestCase):
             )
             segs.append({"text": text, "plain": plain, "box": {"x0": x0, "x1": x1, "y": y, "size": size, "ang": 0}})
         js = (
-            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_PITCH")
+            consts(
+                "SEARCH_BREAK",
+                "SEARCH_CJK",
+                "SEARCH_EDGE_POINTS",
+                "SEARCH_GUTTER",
+                "SEARCH_PITCH",
+                "SEARCH_MARK",
+                "SEARCH_ACCENTS",
+                "SEARCH_RAGGED",
+            )
             + "\n"
             + fns(
                 "searchFold",
@@ -602,8 +662,11 @@ class SearchLogic(unittest.TestCase):
                 "searchGutter",
                 "searchEdges",
                 "searchWide",
+                "searchRagged",
                 "searchJoin",
+                "searchSpaced",
                 "searchFlow",
+                "searchCharacter",
                 "searchPattern",
                 "searchFind",
             )
@@ -773,8 +836,8 @@ class SearchLogic(unittest.TestCase):
                 ("beta", 72, 300, 376),
                 0,
             ),
-            "shown by lines that end apart": (
-                [("a line", 72, 500 - 20 * (n % 2), 700 - 24 * n) for n in range(5)],
+            "shown twice by lines that end apart": (
+                [("a line", 72, 500 - 20 * (n % 2), 700 - 24 * n) for n in range(3)],
                 ("alpha one", 72, 500, 400),
                 ("beta", 72, 300, 376),
                 0,
@@ -801,6 +864,128 @@ class SearchLogic(unittest.TestCase):
         for name, (page, first, second, want) in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.counts([*page, first, second], ["one beta"]), {"one beta": want})
+
+    def test_a_paragraph_set_flush_left_is_read_on_where_the_next_word_had_no_room(self):
+        """Word, Typst and many Hangul documents set a paragraph flush left: its lines stop short of the column's edge, each
+        where the next word did not fit. The phrase runs on there, at a line's usual pitch and at a wider one that three
+        pairs of lines show. It does not where the word would have fitted (an address, a list of names), after a short line
+        (a title), after a line that ends its sentence, before a list's mark or number, or where only two pairs show the wide
+        pitch."""
+        text = "the keepers read the gauges twice a day and wrote"
+        body = [(text, 72, 500, 640), ("in the ledger what they had found there", 72, 420, 625)]
+        cases = {
+            "control": (body, (text, 72, 470, 610), ("harbour log for the tide", 72, 250, 595), 1),
+            "a word that had room": (body, (text, 72, 440, 610), ("harbour log for the tide", 72, 250, 595), 0),
+            "a short line": (body, (text, 72, 240, 610), ("harbour" * 6 + " log", 72, 500, 595), 0),
+            "a sentence's end": (body, (text + ".", 72, 470, 610), ("harbour log for the tide", 72, 250, 595), 0),
+            "a list's number": (body, (text, 72, 470, 610), ("2. harbour log for the tide", 72, 250, 595), 0),
+            "a list's bullet": (body, (text, 72, 470, 610), ("\u2022 harbour log for the tide", 72, 250, 595), 0),
+        }
+        for name, (page, first, second, want) in cases.items():
+            with self.subTest(case=name):
+                queries = ["wrote harbour", "wrote. harbour", "wrote 2. harbour", "wrote \u2022 harbour"]
+                self.assertEqual(sum(self.counts([*page, first, second], queries).values()), want)
+        for lines, want in ((5, 1), (3, 0)):
+            page = [(text, 72, 500 - 25 * (n % 2), 700 - 24 * n) for n in range(lines)]
+            pair = [(text, 72, 470, 400), ("harbour log for the tide", 72, 250, 376)]
+            with self.subTest(wide_pairs=lines - 1):
+                self.assertEqual(self.counts(page + pair, ["wrote harbour"]), {"wrote harbour": want})
+
+    def test_a_letter_is_found_under_an_accent_printed_as_a_sign_of_its_own(self):
+        """TeX's default fonts have no accented letters: the PDF holds the accent and the letter as two items, the letter
+        over the accent, a dotless i, or a cedilla over the letter before it. The word is found as it is typed, inside a
+        word and at its start, and as the PDF has it, which is how a pin's quote was kept. The bare letter is not the
+        accented one, nor another accent."""
+
+        def line(*strings):
+            return [
+                {
+                    "str": string,
+                    "transform": [12, 0, 0, 12, 72 + 20 * n, 700],
+                    "width": 20,
+                    "hasEOL": n == len(strings) - 1,
+                }
+                for n, string in enumerate(strings)
+            ]
+
+        for strings, found, missed in (
+            (
+                ("in M\u00a8", "unchen"),
+                ["M\u00fcnchen", "Mu\u0308nchen", "in M\u00a8unchen"],
+                ["Munchen", "M\u00fanchen"],
+            ),
+            (("Sammlung \u00a8", "uber"), ["Sammlung \u00fcber", "\u00dcber"], ["Sammlunguber"]),
+            (("crucif\u00b4", "\u0131xi"), ["crucif\u00edxi"], ["crucifixi"]),
+            (("franc", "\u00b8ais"), ["fran\u00e7ais"], ["francais"]),
+            (("atrav", "\u02c6", "es `", "a"), ["atrav\u00eas \u00e0"], ["atraves"]),
+            (("S\u02dc", "ao x^", "y"), ["S\u00e3o x\u0177"], ["Sao"]),
+            (("H\u02c7", "acek \u02dd", "o"), ["H\u01cecek", "\u0151"], ["Hacek"]),
+        ):
+            for query, want in [(query, 1) for query in found] + [(query, 0) for query in missed]:
+                with self.subTest(strings=strings, query=query):
+                    self.assertEqual(len(self.read(line(*strings), [query])[1][0]), want)
+
+    def test_a_word_set_with_space_between_its_letters_is_found_as_the_word(self):
+        """A heading set wide comes from PDF.js as letters with a space between each. It is found as the word and as it
+        stands: three letters or more on their own, or a whole line of Hangul letters; two letters inside a line are two
+        words."""
+        lines = [
+            ("\ubcf4 \ub3c4 \uc790 \ub8cc \ubc30\ud3ec", 72, 300, 700),
+            ("\ubaa9 \ucc28", 72, 100, 600),
+            ("A B S T R A C T", 72, 300, 500),
+            ("\uadf8 \uc218 \uac00\ub2a5", 72, 300, 400),
+        ]
+        want = {
+            "\ubcf4\ub3c4\uc790\ub8cc": 1,
+            "\ubcf4 \ub3c4 \uc790 \ub8cc": 1,
+            "\ub3c4\uc790\ub8cc \ubc30\ud3ec": 1,
+            "\ubaa9\ucc28": 1,
+            "abstract": 1,
+            "\uadf8\uc218": 0,
+            "\uc790\ub8cc\ubc30\ud3ec": 0,
+        }
+        self.assertEqual(self.counts(lines, list(want)), want)
+
+    def test_a_right_to_left_line_written_from_its_left_end_is_read_from_its_right(self):
+        """LibreOffice writes the words of an Arabic or Hebrew line from the left end to the right: the last word first. A
+        phrase is found in the order it is read, over a number of two items and a Latin name that keep their own order; so
+        is one on a line LuaLaTeX wrote from its right end. The words are not found the other way round."""
+        one, two, three = "\u05d0\u05d1\u05d2", "\u05d3\u05d4\u05d5", "\u05d6\u05d7\u05d8"
+
+        def item(text, x, width, direction="ltr", eol=False):
+            transform = [12, 0, 0, 12, x, 700]
+            return {"str": text, "dir": direction, "transform": transform, "width": width, "hasEOL": eol}
+
+        line = [item(three, 100, 30, "rtl"), item(" ", 130, 5), item("Limn ", 135, 25), item("2.1", 160, 15)]
+        line += [item(" ", 175, 5), item(two, 180, 30, "rtl"), item(" ", 210, 5), item(one, 215, 30, "rtl")]
+        for name, items in (("LibreOffice", line), ("LuaLaTeX", [*line[:4:-1], line[4], *line[2:4], *line[1::-1]])):
+            items = [{**each, "hasEOL": n == len(items) - 1} for n, each in enumerate(items)]
+            with self.subTest(name):
+                queries = [one + " " + two, two + " Limn 2.1 " + three, two + " " + one]
+                self.assertEqual([len(hits) for hits in self.read(items, queries)[1]], [1, 1, 0])
+
+    def test_the_text_after_a_lists_mark_runs_on_into_the_line_under_it(self):
+        """A mark that stands clear of its item's text - [12], 3., (b), a bullet - makes the line two pieces, as a table's
+        row is. The text still runs on into a line that starts right under it, and not into one that starts elsewhere, nor
+        when what stands before it is a word: a row's first cell."""
+        for mark, x, want in (
+            ("[12]", 110, 1),
+            ("3.", 110, 1),
+            ("(b)", 110, 1),
+            ("\u2022", 110, 1),
+            ("3.", 72, 0),
+            ("Gauge", 110, 0),
+        ):
+            items = [
+                {"str": string, "transform": [12, 0, 0, 12, left, y], "width": right - left, "hasEOL": end}
+                for string, left, right, y, end in (
+                    (mark, 72, 90, 700, False),
+                    ("Smith on the tide", 110, 500, 700, True),
+                    ("tables of the coast", x, 300, 685, True),
+                )
+            ]
+            with self.subTest(mark=mark, x=x):
+                self.assertEqual(len(self.read(items, ["tide tables"])[1][0]), want)
 
     def test_a_line_reaching_into_a_column_leaves_that_columns_joins_alone(self):
         """A two-column page - the left column x 72-290, the right x 322-540, every line full and 15pt apart - with
@@ -934,9 +1119,27 @@ class SearchLogic(unittest.TestCase):
         """The search reads every page, two scatter plots side by side too, one of 130000 labels and one of 65000, no two
         of them at the same place across the page: every label comes into the page's text."""
         js = (
-            consts("SEARCH_BREAK", "SEARCH_CJK", "SEARCH_EDGE_POINTS", "SEARCH_GUTTER", "SEARCH_PITCH")
+            consts(
+                "SEARCH_BREAK",
+                "SEARCH_CJK",
+                "SEARCH_EDGE_POINTS",
+                "SEARCH_GUTTER",
+                "SEARCH_PITCH",
+                "SEARCH_MARK",
+                "SEARCH_ACCENTS",
+                "SEARCH_RAGGED",
+            )
             + "\n"
-            + fns("searchBlocks", "searchGutter", "searchEdges", "searchWide", "searchJoin", "searchFlow")
+            + fns(
+                "searchBlocks",
+                "searchGutter",
+                "searchEdges",
+                "searchWide",
+                "searchRagged",
+                "searchJoin",
+                "searchSpaced",
+                "searchFlow",
+            )
             + """
         const label = i => {
           const x0 = (i % 3 === 2 ? 230 : 0) + (i % 199) + i * 1e-6;
@@ -1177,20 +1380,29 @@ def corpus_answers(test, case):
                 "SEARCH_GUTTER",
                 "SEARCH_NUMBER",
                 "SEARCH_PITCH",
+                "SEARCH_MARK",
+                "SEARCH_ACCENTS",
+                "SEARCH_RAGGED",
                 "SLANT_MAX",
+                "TURN_MIN",
             )
             + "\n"
             + fns(
                 "searchFold",
                 "searchHeight",
                 "searchNumbers",
+                "searchReading",
+                "searchTurned",
                 "searchLines",
                 "searchBlocks",
                 "searchGutter",
                 "searchEdges",
                 "searchWide",
+                "searchRagged",
                 "searchJoin",
+                "searchSpaced",
                 "searchFlow",
+                "searchCharacter",
                 "searchPattern",
                 "searchFind",
             ),

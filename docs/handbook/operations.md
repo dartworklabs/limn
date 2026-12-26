@@ -114,6 +114,12 @@ uv run pytest -q -rs
 | `local` | 자기 머신을 쓰는 한 사람. loopback 요청은 모두 소유자이고, 사람이므로 확인(confirm)도 할 수 있다. Tailscale 헤더는 무시한다 | loopback이 아닌 상대는 `401`. 에이전트는 토큰을 써야 한다 |
 | `trusted-proxy` | `--proxy-*-header` 헤더. 요청이 `--trusted-proxies`에서 왔을 때만 믿는다 | 유효한 토큰이 없으면 `401` |
 
+`trusted-proxy`는 믿는 주소에서 온 헤더를 그대로 신원으로 삼는다. 서버가 확인할 수 없는 것이 셋이고, 띄우는 사람이 맞춰야 한다.
+
+- **사용자 헤더와 이메일 헤더는 앞단이 요청마다 덮어쓴다.** 이메일 헤더를 주면 그 값이 로그인이 되므로 둘은 같은 무게다. 방문자가 보낸 같은 이름의 헤더를 그대로 넘기는 앞단이면 누구나 소유자가 된다.
+- **이름 헤더도 앞단이 덮어쓴다.** 그러지 않으면 방문자가 자기 이름을 정한다. 앞단이 이름 헤더를 쓰지 않으면 `--proxy-name-header`에 사용자 헤더와 같은 이름을 준다. 로그인과 역할은 이름 헤더에 기대지 않는다.
+- **믿는 주소에서 다른 길로 닿지 않는다.** 기본값 `127.0.0.1`을 믿으면 그 기기의 다른 계정과, 그 포트를 가리키는 `tailscale serve`나 다른 프록시도 믿는 것이 된다. 여러 사람이 쓰는 기기라면 앞단을 다른 기기에 두고 그 주소만 믿는다.
+
 어느 방식이든 `Authorization: Bearer <토큰>`을 받는다. 토큰은 `limn token create`로 만든다. 유효한 토큰은 신원 헤더보다 앞선다. 틀리거나 폐기된 토큰은 다른 신원으로 넘어가지 않고 곧바로 `401`이다.
 
 > **핵심**
@@ -449,10 +455,12 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 ├── pages/                    # 옛 배치 — pages.cur 가 없거나 유효한 쪽 폴더를 가리키지 않으면 이 경로를 쓴다
 ├── pins.jsonl                # 현재 핀 전체(매번 원자적으로 다시 씀)
 ├── pins.seq                  # 마지막으로 발급한 id
-├── pins.dropped.jsonl        # 휴지통: 삭제한 핀(restore 원천). 30일 지난 항목은 기동·삭제·되살리기 때 빠진다
+├── pins.dropped.jsonl        # 휴지통: 삭제한 핀(restore 원천). 30일 지난 항목은 숨고, 유지 실행이 7–14일 뒤 뺀다
+├── pins.dropped.due          # 유지 실행이 30일 지난 항목을 처음 본 시각(epoch 초, 그런 항목이 있는 동안만)
 ├── pins.jsonl.corrupt-*.bak  # 깨진 줄이 있을 때 첫 쓰기 전 원본 보존(조건부)
 ├── pins_<ts>.jsonl.bak       # /api/clear 보관본
 ├── pins.md                   # 에이전트 진입점 — 이 한 장만 읽는다
+├── pins.md.lost-*.bak        # 핀 파일에서 사라진 핀을 적고 있던 pins.md(조건부, domain.md §저장소 안전성)
 ├── pairs.json                # 번역 짝의 연결(limn-pairs/1) — 핀 잠금 아래 pins.md 보다 먼저 원자적으로 교체. 짝을 선언하고 연결을 처음 바꾸기 전에는 없다
 ├── pairs.json.corrupt-*.bak  # 깨진 pairs.json 을 다음 스위치가 새로 쓰기 전 원본 보존(조건부)
 ├── people.json               # @태그 후보이자 멤버 — 실제 변경 POST를 한 사람과 `limn member` 로 넣은 사람(선택 `role`, 에이전트 제외, 원자적 교체, 권한 0600)
@@ -470,13 +478,13 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 
 `built_src_mtime.txt`가 쓰이는 자동 동기화 배지는 [build-sync.md](build-sync.md) §자동 동기화에서 설명한다.
 
-**상태 폴더 하나에 서버 하나.** `limn serve` 는 설정을 읽은 직후 `<state_dir>/.serve.lock` 을 열고(없으면 만들고) 배타 `flock` 을 건다. 이미 다른 프로세스가 쥐고 있으면 `another limn serve is using the state folder <state_dir> (it holds .serve.lock); stop that server, or give this one another --state-dir` 를 알리고 상태 1로 끝난다. 두 서버가 같은 폴더를 쓰면 각자 읽은 `pins.jsonl` 을 덮어써 핀이 사라지기 때문이다([domain.md](domain.md) §저장소 안전성). systemd 유닛은 상태 1을 다시 시도하므로, 재시작 때 옛 프로세스가 아직 끝나지 않았어도 뒤의 시도가 폴더를 얻는다. 잠금은 그 실행이 폴더를 더 쓸 수 없게 된 뒤(감시 스레드가 끝나고, 빌드·빌드 이력·빌드 붙잡기·핀·이벤트를 쓰는 쪽이 쥐는 잠금을 모두 잡은 뒤)에 풀리고, 그렇지 않으면 프로세스가 끝날 때 커널이 푼다. 수정본 작업과 사람·접근 파일은 프로세스를 넘는 파일 잠금으로 따로 지킨다([architecture.md](architecture.md) §의존 방향). 남은 파일은 잠금이 아니므로 지우지 않아도 된다. `limn token`·`limn member` 는 이 잠금을 보지 않고 파일별 잠금으로 서버와 함께 쓴다. 이 잠금을 모르는 옛 판 서버와 새 판 서버는 서로 막지 못한다. 출처: [ADR-0063](../adr/0063-build-sync-hardening.md) D3.
+**상태 폴더 하나에 서버 하나.** `limn serve` 는 설정을 읽은 직후 `<state_dir>/.serve.lock` 을 열고(없으면 만들고) 배타 `flock` 을 건다. 이미 다른 프로세스가 쥐고 있으면 `another limn serve is using the state folder <state_dir> (it holds .serve.lock); stop that server, or give this one another --state-dir` 를 알리고 상태 1로 끝난다. 두 서버가 같은 폴더를 쓰면 각자 읽은 `pins.jsonl` 을 덮어써 핀이 사라지기 때문이다([domain.md](domain.md) §저장소 안전성). 폴더의 파일 시스템이 파일 잠금을 지원하지 않으면(일부 네트워크·FUSE 마운트) 두 번째 서버를 막을 길이 없으므로 기동을 거절하고, `its file system has no file locks (…); give a --state-dir on a local disk` 로 까닭과 할 일을 알린다. systemd 유닛은 상태 1을 다시 시도하므로, 재시작 때 옛 프로세스가 아직 끝나지 않았어도 뒤의 시도가 폴더를 얻는다. 잠금은 그 실행이 폴더를 더 쓸 수 없게 된 뒤(감시 스레드가 끝나고, 빌드·빌드 이력·빌드 붙잡기·핀·이벤트를 쓰는 쪽이 쥐는 잠금을 모두 잡은 뒤)에 풀리고, 그렇지 않으면 프로세스가 끝날 때 커널이 푼다. 수정본 작업과 사람·접근 파일은 프로세스를 넘는 파일 잠금으로 따로 지킨다([architecture.md](architecture.md) §의존 방향). 남은 파일은 잠금이 아니므로 지우지 않아도 된다. `limn token`·`limn member` 는 이 잠금을 보지 않고 파일별 잠금으로 서버와 함께 쓴다. 이 잠금을 모르는 옛 판 서버와 새 판 서버는 서로 막지 못한다. 출처: [ADR-0063](../adr/0063-build-sync-hardening.md) D3.
 
 **강제로 끝난 실행이 남긴 임시 파일은 다음 기동이 지운다.** 상태 파일은 같은 폴더의 임시 파일(`.<이름>.tmp<프로세스>.<스레드>`)이나 작업 폴더(`.maintenance-*`)에 먼저 쓰므로, 쓰는 도중에 프로세스가 죽으면 그것이 남는다. 아무도 읽지 않지만 로그인과 이미 영구 삭제한 핀의 메모까지 담을 수 있다. 서버는 `.serve.lock` 을 쥔 뒤 다른 스레드를 시작하기 전에 상태 폴더와 문서별 폴더에서 이 이름의 파일과 폴더를 지우고 그 수를 stderr에 한 줄 적는다. 그 순간 함께 쓸 수 있는 것은 `limn member`·`limn token` 뿐이라 `.people.lock`·`.tokens.lock` 을 잡고 지우며, 쓰고 있는 명령의 파일은 건드리지 않는다. 지우지 못하면 경고만 찍고 기동을 계속한다.
 
 `builds.json` 을 읽지 못하면(권한, I/O 오류) 서버는 그 파일을 덮어쓰지 않는다. 그동안 끝난 빌드는 이력에 남지 않고 stderr에 경고가 찍힌다. 내용이 깨졌으면 다음 쓰기가 원본을 `builds.json.corrupt-<시각>.bak` 으로 보존하고 새 이력을 시작한다. 되살리려면 서버를 멈추고 보존본을 고쳐 `builds.json` 으로 되돌린다([build-sync.md](build-sync.md) §비동기 재빌드).
 
-`people.json`·`access.json`·`tokens.json`은 접근 제어의 상태다. `people.json`의 각 사람에게는 `role` 필드가 있을 수 있고(`owner`·`editor`·`viewer`·`agent`), 없으면 editor다. `access.json`은 `{"version":1,"managed":<불린>,"managed_at":"<시각>","managed_by":"<로그인>"}` 모양이고, 입장 판정이 읽는 것은 `managed`뿐이다. 켜져 있으면 그 인스턴스는 **관리 모드**이고 `people.json`이 입장의 정본이 된다(아래 '관리 모드'). 파일이 없으면 관리하지 않는 것이고 판정은 `--members-only`·`--allow` 그대로다. `tokens.json`에는 토큰 원문이 아니라 해시만 남으므로 토큰을 잃으면 새로 만든다. 세 파일 모두 권한 `0600` 으로 쓴다. 이미 있는 `people.json` 을 남이 쓸 수 있으면 서버가 기동 때 `0600` 으로 좁히고 한 번 기록한다. 서버와 `limn token`·`limn member` 명령이 이 파일들을 동시에 고칠 수 있어서 `.people.lock`·`.tokens.lock`으로 프로세스 사이 쓰기를 잠근다(`access.json`은 `people.json`과 같은 `.people.lock` 아래에서, `people.json`을 먼저 쓴 뒤에 쓴다). 돌고 있는 서버는 다음 요청부터 바뀐 내용을 읽으므로 재시작이 필요 없다. 권한만 바꿔도(`chmod`) 다시 읽는다. 읽지 못한 결과는 붙들지 않는다. 열 수 있는 파일 수가 모자라 한 번 실패한 것처럼 파일과 무관하게 지나가는 실패라면, 파일이 그대로여도 다음 요청이 다시 읽어 역할과 토큰이 돌아온다.
+`people.json`·`access.json`·`tokens.json`은 접근 제어의 상태다. `people.json`의 각 사람에게는 `role` 필드가 있을 수 있고(`owner`·`editor`·`viewer`·`agent`), 없으면 editor다. `access.json`은 `{"version":1,"managed":<불린>,"managed_at":"<시각>","managed_by":"<로그인>"}` 모양이고, 입장 판정이 읽는 것은 `managed`뿐이다. 켜져 있으면 그 인스턴스는 **관리 모드**이고 `people.json`이 입장의 정본이 된다(아래 '관리 모드'). 파일이 없으면 관리하지 않는 것이고 판정은 `--members-only`·`--allow` 그대로다. `tokens.json`에는 토큰 원문이 아니라 해시만 남으므로 토큰을 잃으면 새로 만든다. 세 파일 모두 권한 `0600` 으로 쓴다. 이미 있는 `people.json` 을 남이 쓸 수 있으면 서버가 기동 때 `0600` 으로 좁히고 한 번 기록한다. 서버와 `limn token`·`limn member` 명령이 이 파일들을 동시에 고칠 수 있어서 `.people.lock`·`.tokens.lock`으로 프로세스 사이 쓰기를 잠근다(`access.json`은 `people.json`과 같은 `.people.lock` 아래에서 쓴다. 전환은 새 `access.json`을 준비하고, 더하거나 바꿀 줄을 `people.json`에 쓰고, `access.json`을 놓고, 빠질 줄을 뺀다. 어디서 멈춰도 목록에 있던 사람이 모르는 사람이 되어 더 큰 권한을 얻지 않는다). 돌고 있는 서버는 다음 요청부터 바뀐 내용을 읽으므로 재시작이 필요 없다. 권한만 바꿔도(`chmod`) 다시 읽는다. 읽지 못한 결과는 붙들지 않는다. 열 수 있는 파일 수가 모자라 한 번 실패한 것처럼 파일과 무관하게 지나가는 실패라면, 파일이 그대로여도 다음 요청이 다시 읽어 역할과 토큰이 돌아온다.
 
 `people.json`이 있는데 쓸 수 없으면(읽기 권한 없음, 대상이 없는 심볼릭 링크, 서버가 도는 동안 사라진 상태 폴더, 잘림, 빈 파일, 깨진 JSON, `{"people": [...]}`가 아닌 모양) 서버는 닫힌 쪽으로 동작한다. 헤더로 들어온 사람은 명단의 역할과 관계없이 모두 `viewer`이고, `--members-only`는 `--allow`에 있는 사람만 들이며, 실제 변경 때도 사람을 기록하지 않아 파일을 다시 쓰지 않는다. stderr에 경고가 한 번 찍힌다. 이런 파일을 빈 명단으로 읽으면 모두를 `editor`로 들이고, 첫 변경자 한 명만 담아 덮어써 소유자까지 모든 역할을 잃기 때문이다. `limn member`도 같은 판단으로 이 파일을 고치기를 거부하므로 손으로 되살리거나 백업에서 돌려놓는다. 고치면 재시작 없이 다음 요청부터 원래 역할이 적용된다. 토큰과 `--auth local`의 소유자는 이 파일을 읽지 않아 영향이 없다. 전에 읽은 역할을 계속 쓰지 않는 것은 답이 프로세스 이력에 달리고(재시작하면 바뀐다) `tokens.json`과도 어긋나기 때문이다.
 
@@ -487,6 +495,22 @@ curl -s -X POST http://127.0.0.1:<port>/api/rebuild | head -c 200   # state 가 
 **소유자를 교체하는 순서는 더하기가 먼저다.** 마지막 `owner`는 뷰어에서도 `limn member`에서도 빼거나 내릴 수 없다(`limn member remove`·`limn member role` 모두 `limn: …` 한 줄로 거절하고, HTTP는 `409 last_owner`다). 그래서 소유자를 바꿀 때는 **새 소유자를 `limn member add <인스턴스> <로그인> --role owner`로 먼저 더한 뒤** 옛 소유자를 지운다. 거꾸로 하면 첫 명령이 거절된다. 소유자가 자기를 잠그는 상태를 두 문 모두에서 막는 규칙이고, `people.json`을 손으로 고치는 길은 막지 않는다(파일은 소유자의 것이다. 그렇게 소유자가 없어진 파일의 복구는 바로 위 '쓸 수 없는 `people.json`'과 같은 자리에서 `limn member add … --role owner`로 한다). 출처: [ADR-0055](../adr/0055-access-managed-from-the-viewer.md) D8·D9.
 
 `audit.jsonl`은 누가 되돌릴 수 없는 일을 했는지 남기는 감사 기록이다. 서버는 `/api/clear`·영구 삭제와 소유자가 화면에서 한 멤버 추가·역할 변경·제거(전환이 한 변경도 하나씩)를 그 소유자의 로그인으로, `limn token`·`limn member` 명령은 토큰 발급·폐기와 멤버 추가·역할 변경·제거를 명령을 돌린 OS 계정 이름으로 덧붙인다. 두 문이 같은 세 가지 행동 이름(`member_added`·`member_role`·`member_removed`)을 쓴다. 접근 관리 플래그 자체는 화면에만 있는 동작이라 행동 이름이 하나 더 있다 — 성공한 전환마다 한 줄인 `access_managed`(켠 값과 그 소유자)다. `events.jsonl` 과 달리 회전하지 않으므로 오래 운영한 인스턴스에서는 필요할 때 옮겨 보관한다. 이 파일을 모르는 이전 버전으로 되돌려도 서버는 이 파일을 열지 않고 그대로 돈다. 레코드 모양은 [api.md](api.md) §감사 기록 (`audit.jsonl`)에 있다.
+
+### 백업과 되살리기
+
+상태 폴더 하나를 통째로 복사하면 백업이다. 파일 하나하나는 원자적으로 바뀌므로 서버가 돌아도 반쯤 쓰인 파일을 복사하지는 않지만, 파일끼리 맞으려면 서버를 끄고 복사한다. 다시 만들 수 있는 것(`build/`, `pages-*/`)은 빼도 된다. 토큰 해시와 사람 목록이 들어 있으므로 백업도 같은 권한으로 지킨다.
+
+되살릴 때는 이 순서를 지킨다.
+
+1. 서버를 끈다(`limn stop <이름>`). 도는 서버 아래에서 파일을 바꾸면 그사이의 핀을 잃고, 서버가 번호만 지킨다.
+2. 지금 폴더를 지우지 말고 이름을 바꿔 둔다. 백업 뒤에 단 핀은 거기에만 있다.
+3. 백업을 제자리에 복사한다.
+4. **`pins.seq` 의 수를 그동안 낸 가장 큰 번호 이상으로 올린다.** 옛 폴더의 `pins.seq` 를 그대로 가져오면 된다. 그 파일도 잃었으면 넉넉히 큰 수를 적는다. 올리지 않으면 이미 대화와 커밋에 쓴 번호가 다른 핀에 붙는다.
+5. 서버를 켜고 `limn status <이름>` 이 상태 폴더 아래에 아무 탈도 적지 않는지 본다.
+
+**상태 폴더를 Dropbox·Syncthing 같은 동기화 폴더에 두지 않는다.** `.serve.lock` 은 다른 기기의 서버를 막지 못한다. 두 기기가 함께 쓰면 한쪽의 핀이 충돌 사본(`pins.sync-conflict-….jsonl`)으로 밀려난다. `limn doctor` 와 `limn status` 가 그 사본과 거기에만 있는 핀을 말한다.
+
+**`access.json` 이 없어지면 입장이 넓어진다.** 없는 파일은 관리 모드가 아니라는 뜻이라, 명단 밖 사람이 `--allow`·`--members-only` 대로 들어온다. 서버는 이것을 막지 않는다. `limn doctor` 와 `limn status` 는 `audit.jsonl` 의 마지막 전환이 켜는 것이었는데 파일이 없으면 알린다. 옛 `people.json` 을 되살려 누가 마지막으로 적힌 변경보다 큰 역할을 얻었을 때, 준 역할이 있는데 `people.json` 이 없을 때도 같다. 작은 역할은 말하지 않는다. 판정은 [`administration/state_folder_service.py`](../../src/limn/administration/state_folder_service.py)에 있다.
 
 ### 여러 문서
 

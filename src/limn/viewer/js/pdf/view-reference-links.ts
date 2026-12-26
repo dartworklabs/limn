@@ -5,6 +5,7 @@ import { viewportPoint } from './rules-geometry.ts';
 import { isTaken, linksBefore } from './rules-reference-order.ts';
 import { VECTOR_PDF } from './state-vector.ts';
 import { markHitSides } from './view-badges.ts';
+import { readPageWords, wordsIn } from './view-page-text.ts';
 import { objectName } from './view-reference-object.ts';
 import {
   dismissReferenceOf,
@@ -101,6 +102,26 @@ interface ReferenceLayer {
 }
 const layers = new Map<HTMLElement, ReferenceLayer>();
 
+/** Where a link's button stands, in page fractions. */
+function buttonPlace(button: Element) {
+  return button instanceof HTMLElement
+    ? [button.style.left, button.style.top, button.style.width, button.style.height].map(
+        (part) => parseFloat(part) / 100,
+      )
+    : [0, 0, 0, 0];
+}
+
+/** Name the PDF's own links by the words they stand on, and put the page's text up: a page can hold a dozen links, and one
+ * name for all of them tells a listener nothing. A link on no words keeps the general name. */
+async function describePage(host: HTMLElement, { layer, doc }: ReferenceLayer) {
+  const own = [...layer.children],
+    page = await readPageWords(host, doc);
+  if (!page || !layer.isConnected) return;
+  wordsIn(page, own.map(buttonPlace)).forEach((words, at) => {
+    if (words) own[at].setAttribute('aria-label', translateTemplate('{words} 참조 미리보기', { words }));
+  });
+}
+
 /** Add a button for each printed reference whose target is known, where the PDF has no link of its own. The buttons
  * stand in the layer in the order the page is read. */
 function addPrintedReferences(host: HTMLElement, { layer, doc, taken }: ReferenceLayer) {
@@ -109,13 +130,7 @@ function addPrintedReferences(host: HTMLElement, { layer, doc, taken }: Referenc
   if (!links.length) return;
   layer.dataset.printed = '1';
   const own = [...layer.children];
-  const places = own.map((button) =>
-    button instanceof HTMLElement
-      ? [button.style.left, button.style.top, button.style.width, button.style.height].map(
-          (part) => parseFloat(part) / 100,
-        )
-      : [0, 0, 0, 0],
-  );
+  const places = own.map(buttonPlace);
   for (const { box, target } of links) {
     if (isTaken(box, taken)) continue;
     const name = translateTemplate('{name} 미리보기', { name: objectName(target) });
@@ -144,6 +159,7 @@ async function readReferences(host: HTMLElement, doc: PdfDocument, page: PdfPage
       return area ? [area] : [];
     });
     if (layer.childElementCount) markHitSides();
+    void describePage(host, entry);
     addPrintedReferences(host, entry);
   } catch {
     layer.remove();
@@ -158,5 +174,9 @@ function releaseReferences(host: HTMLElement) {
   layer.remove();
   layers.delete(host);
 }
+/** Take the links of every page down, also of pages that are no longer in the document: their boxes were replaced. */
+function releaseAllReferences() {
+  for (const host of [...layers.keys()]) releaseReferences(host);
+}
 
-export { readReferences, releaseReferences };
+export { readReferences, releaseAllReferences, releaseReferences };

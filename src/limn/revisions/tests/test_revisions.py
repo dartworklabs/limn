@@ -554,11 +554,12 @@ class ManuscriptRevisions(Base):
         files |= {"main.tex": b"text\n", "big.dat": b"\0big" * 1024}
         head = self.commit_files(files)
         dest = self.repo / "snapshot"
+        spec = revision_spec(self.latest)
         with (
             mock.patch.object(revision_execution, "SNAPSHOT_READ_MAX", 4096),
             mock.patch.object(revisions, "git_exec", wraps=revisions.git_exec) as asked,
         ):
-            self.assertIsNone(revision_execution.revision_snapshot(revision_spec(self.latest), head, dest))
+            self.assertIsNone(revision_execution.revision_snapshot(spec, head, dest))
         self.assertEqual({p.name: p.read_bytes() for p in dest.iterdir()}, files)
         self.assertLessEqual(asked.call_count, 5)  # the list of files, and the files in at most four reads
 
@@ -776,8 +777,12 @@ class ManuscriptRevisions(Base):
             built = revision_execution.revision_compile(revision_spec(self.latest), jobdir, 30)
         self.assertIsInstance(built, revisions.ComparisonBuilt)
         work = calls[0][1]
+        arrays = (
+            "ARRENV=tabularx;tabular;tabular[*];d?r?cases[*]?;[pbvBV]?matrix[*];[pbvBV]smallmatrix[*]?;smallmatrix[*];"
+            "alignedat;[pbvBV]?NiceMatrix;[pbvBV]?NiceArray;ytableau"
+        )
         latexdiff = [
-            "--encoding=utf8", "--flatten", "--math-markup=off", "--add-to-config", "ARRENV=tabularx;tabular;tabular[*]",
+            "--encoding=utf8", "--flatten", "--math-markup=off", "--add-to-config", arrays,
             "--label", self.first[:8], "--label", self.latest[:8], "/work/old/main.tex", "/work/new/main.tex",
         ]  # fmt: skip
         latexmk = [
@@ -1036,6 +1041,310 @@ class ManuscriptRevisions(Base):
         return revision_execution.revision_compile(revision_spec(head), dest, 60, **seam), dest
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_changed_program_listing_never_prints_the_marks_of_the_comparison(self):
+        """In an environment that prints its text as written and that latexdiff does not know - a package's, or one the
+        document defines - the comparison printed \\DIFdelbegin \\DIFdel{...} on the page as if the program held it, and no
+        warning said so. The new program now stands there clean and the warnings name the environment; the running text
+        around it keeps its marks."""
+        doc = (
+            "\\documentclass{article}\n\\usepackage{fancyvrb,listings,verbatim}\n%s\n\\begin{document}\nThe %s sentence.\n"
+            "\\begin{%s}\nvalue = %s\nsame = line\n\\end{%s}\n\\end{document}\n"
+        )
+        for name, defined in (
+            ("Verbatim", ""),
+            ("program", "\\lstnewenvironment{program}{\\lstset{language=C,columns=fullflexible}}{}"),
+            ("shell", "\\DefineVerbatimEnvironment{shell}{Verbatim}{fontsize=\\small}"),
+            ("source", "\\newenvironment{source}{\\small\\verbatim}{\\endverbatim}"),
+        ):
+            with self.subTest(environment=name):
+                self.commit_main(doc % (defined, "oldword", name, "before", name), name)
+                built, job = self.build_comparison(
+                    self.commit_main(doc % (defined, "newword", name, "after", name), "change the program")
+                )
+                self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                self.assertNotIn("DIF", text)
+                for word in ("oldword", "newword", "value = after", "same = line"):
+                    self.assertIn(word, text)
+                self.assertIn(revision_execution.UNMARKED_TEXT_NOTE % name, built.warnings)
+
+    def reworded_text(self, preamble: str, body: str) -> str:
+        """The text of the comparison that turns oldword into newword in a document of this preamble and body, whose every
+        WORD is that word."""
+        doc = "\\documentclass{article}\n" + preamble + "\n\\begin{document}\n" + body + "\n\\end{document}\n"
+        self.commit_main(doc.replace("WORD", "oldword"), "first")
+        return self.comparison_text(self.commit_main(doc.replace("WORD", "newword"), "a word"))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_empty_line_added_to_a_listing_prints_no_sign_of_latexdiff(self):
+        """latexdiff marks the lines of a verbatim or lstlisting block with "%DIF >", which its listing style hides, but not on
+        a line that is empty or blank: the page then showed the sign as a line of the program."""
+        doc = "\\documentclass{article}\n%s\\begin{document}\n\\begin{%s}\none\n%stwo\n\\end{%s}\n\\end{document}\n"
+        for name, load in (("lstlisting", "\\usepackage{listings}\n"), ("verbatim", "")):
+            for line in ("\n", "    \n", "\nnewline\n"):
+                with self.subTest(environment=name, line=line):
+                    self.commit_main(doc % (load, name, "", name), "first " + name + repr(line))
+                    text = self.comparison_text(self.commit_main(doc % (load, name, line, name), "a line"))
+                    self.assertNotIn("DIF", text)
+                    for word in ("one", "two", *line.split()):
+                        self.assertIn(word, "".join(text.split()))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_only_the_chapters_the_document_sets_are_compared(self):
+        """latexdiff reads \\includeonly on one line without spaces, and reads one in a comment too. With any other the
+        comparison held every chapter, with the ones that are not in the document's PDF, as if they were there, or the
+        changed chapter without a mark."""
+        doc = "\\documentclass{article}\n%s\n\\begin{document}\n\\include{one}\n\\include{two}\n\\include{three}\n\\end{document}\n"
+        for name, only, there in (
+            ("lines", "\\includeonly{%\n  one,\n  % two,\n  three, % last\n}", ("oldword", "newword", "Third")),
+            ("spaces", "\\includeonly{three, one}", ("oldword", "newword", "Third")),
+            ("a comment", "% \\includeonly{two}", ("oldword", "newword", "Second", "Third")),
+        ):
+            with self.subTest(name=name):
+                files = {"main.tex": (doc % only).encode(), "two.tex": b"Second.\n", "three.tex": b"Third.\n"}
+                self.commit_files({**files, "one.tex": b"The %s oldword.\n" % name.encode()})
+                text = self.comparison_text(self.commit_files({"one.tex": b"The %s newword.\n" % name.encode()}))
+                for word in ("oldword", "newword", "Second", "Third"):
+                    (self.assertIn if word in there else self.assertNotIn)(word, text)
+        with self.subTest(name="another choice"):
+            files = {"one.tex": b"First.\n", "two.tex": b"Second.\n", "three.tex": b"Third.\n"}
+            self.commit_files({**files, "main.tex": (doc % "\\includeonly{one, two}").encode()})
+            text = self.comparison_text(self.commit_files({"main.tex": (doc % "\\includeonly{one, three}").encode()}))
+            for word in ("First", "Second", "Third"):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_part_whose_name_a_command_gives_is_left_to_tex(self):
+        """latexdiff finds no file for \\subfile{chapters/\\name}, which TeX reads. The comparison comes, and its warnings
+        name the part when its change has no mark."""
+        main = (
+            "\\documentclass{article}\n\\usepackage{subfiles}\n\\newcommand\\name{one}\n\\begin{document}\nThe %s.\n"
+            "\\subfile{chapters/\\name.tex}\n\\end{document}\n"
+        )
+        part = "\\documentclass[../main]{subfiles}\n\\begin{document}\nPart %s.\n\\end{document}\n"
+        self.commit_files({"main.tex": (main % "oldword").encode(), "chapters/one.tex": (part % "before").encode()})
+        built, job = self.build_comparison(
+            self.commit_files({"main.tex": (main % "newword").encode(), "chapters/one.tex": (part % "after").encode()})
+        )
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertIn(revision_execution.UNMARKED_FILES_NOTE % "chapters/one.tex", built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword", "after"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk")
+    def test_a_missing_subfile_ends_the_comparison(self):
+        """latexdiff writes \\subfile{} for a \\subfile{part.tex} it does not find, which TeX passes over: the comparison
+        would come without the part and without a word of it."""
+        main = (
+            "\\documentclass{article}\n\\usepackage{subfiles}\n\\begin{document}\nThe %s.\n"
+            "\\subfile{chapters/one.tex}\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": (main % "oldword").encode()})
+        built, _ = self.build_comparison(self.commit_files({"main.tex": (main % "newword").encode()}))
+        self.assertEqual(built, revisions.StepFailed("diff_failed"))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_line_goes_on_behind_an_import_that_tex_reads(self):
+        """latexdiff writes a comment behind an \\import whose file it does not find, so the rest of the line was lost, with
+        the closing brace when the \\import stands in a command's definition."""
+        main = (
+            "\\documentclass{article}\n\\usepackage{import}\n\\newcommand\\name{one}\n"
+            "\\newcommand{\\fig}[1]{\\import{parts/}{#1.tex}}\n\\begin{document}\nThe %s.\n\n"
+            "\\import{parts/}{\\name} Behind the import %s.\n\n\\fig{two}\n\\end{document}\n"
+        )
+        self.commit_files(
+            {
+                "main.tex": (main % ("oldword", "before")).encode(),
+                "parts/one.tex": b"Part one.\n",
+                "parts/two.tex": b"Part two.\n",
+            }
+        )
+        text = self.comparison_text(self.commit_files({"main.tex": (main % ("newword", "after")).encode()}))
+        for word in ("oldword", "newword", "Part one", "Part two", "Behind the import", "before", "after"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "bibtex", "pdftotext")
+    def test_an_error_in_the_bibliography_is_the_manuscripts_own(self):
+        """TeX meets an error of the bibliography on its second pass only. The manuscript alone was set in one, so its error
+        counted as the comparison's, which did not come."""
+        main = (
+            "\\documentclass{article}\n\\begin{document}\nThe %s cites \\cite{a}.\n\\bibliographystyle{plain}\n"
+            "\\bibliography{refs}\n\\end{document}\n"
+        )
+        bib = b"@book{a, author={A. Writer}, title={On \\nosuchcommand things}, publisher={P}, year=2020}\n"
+        self.commit_files({"main.tex": (main % "oldword").encode(), "refs.bib": bib})
+        built, job = self.build_comparison(self.commit_files({"main.tex": (main % "newword").encode()}))
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertTrue(any("nosuchcommand" in w for w in built.warnings), built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword", "Writer"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_new_or_deleted_sentence_with_an_array_in_its_formula(self):
+        """latexdiff boxes a formula with an array it knows. One sentence with any other, a package's or the document's own,
+        stopped the whole comparison."""
+        doc = (
+            "\\documentclass{article}\n\\usepackage{mathtools}\n"
+            "\\newenvironment{smat}{\\begin{smallmatrix}}{\\end{smallmatrix}}\n\\begin{document}\nThe %s environment.\n\n%s"
+            "Same end.\n\\end{document}\n"
+        )
+        sentence = "The %s map \\(x = \\begin{%s} f & 0 \\\\ 0 & g \\end{%s} : V\\) is linear.\n\n"
+        for name in ("smat", "psmallmatrix", "dcases"):
+            with self.subTest(name=name):
+                new = doc % (name, sentence % ("newword", name, name))
+                self.commit_files({"main.tex": (doc % (name, "")).encode()})
+                added = self.comparison_text(self.commit_files({"main.tex": new.encode()}))
+                deleted = self.comparison_text(self.commit_files({"main.tex": (doc % (name, "")).encode()}))
+                for text in (added, deleted):
+                    self.assertIn("newword", text)
+                    self.assertIn("linear.", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_formula_that_starts_with_a_bracket_or_a_group_stays_whole(self):
+        """latexdiff read a bracket or a group right behind the start of a display formula as arguments of an environment.
+        It then wrote a command TeX does not know, so no comparison came, or kept only the last of several groups, so a
+        part of an unchanged formula was missing on the page and nothing said so."""
+        for formula, printed in (
+            ("$$[A,B]=C$$", "[A, B] = C"),
+            ("\\[[A,B]=C\\]", "[A, B] = C"),
+            ("$${A}{B}{C}=D$$", "ABC = D"),
+            ("\\begin{equation*}{A}{B}[C]=D\\end{equation*}", "AB[C] = D"),
+            ("\\begin{align*}{A}{B}=D\\end{align*}", "AB = D"),
+        ):
+            with self.subTest(formula=formula):
+                text = self.reworded_text("\\usepackage{amsmath}", "The WORD sentence.\n" + formula + "\nThe end.")
+                for words in ("oldword", "newword", printed):
+                    self.assertIn(words, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_picture_inside_another_one_stays_whole(self):
+        """latexdiff ended a picture at the first \\end of that name, the inner one's. It compared what followed as running
+        text and wrote it back torn, so no comparison came of a document with such a picture anywhere."""
+        picture = (
+            "\\begin{tikzpicture}\\node at (0,0) {\\begin{tikzpicture}\\node {inner};\\end{tikzpicture}};\n"
+            "{\\node at (0,2) {behind WORD};}\\end{tikzpicture}"
+        )
+        text = self.reworded_text("\\usepackage{tikz}", "The WORD sentence.\n\n" + picture)
+        for words in ("oldword", "newword", "inner", "behind newword"):
+            self.assertIn(words, text)
+        self.assertNotIn("behind oldword", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_document_that_loads_ulem_its_own_way_is_compared(self):
+        """latexdiff's preamble loads ulem with an option. A document that had loaded the package without it, or with
+        another one, ended every comparison in LaTeX's "Option clash"."""
+        for option in ("", "[normalbf]", "[normalem]"):
+            with self.subTest(option=option):
+                text = self.reworded_text("\\usepackage" + option + "{ulem}", "The \\uline{same} WORD sentence.")
+                for word in ("oldword", "newword", "same"):
+                    self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_the_manuscripts_own_error_does_not_cost_its_comparison(self):
+        """A manuscript with a TeX error has a PDF on the screen, as TeX goes on behind the error; its comparison stopped at
+        it, so no commit had a picture until the error was gone. The picture comes and its warnings name the error."""
+        for name, broken, error in (
+            ("unknown command", "\\gone{} ", "Undefined control sequence \\gone"),
+            ("missing picture", "\\includegraphics{gone} ", "LaTeX Error: File `gone' not found."),
+        ):
+            with self.subTest(name=name):
+                doc = (
+                    "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n%sThe %s.\n\\end{document}\n"
+                )
+                self.commit_main(doc % (broken, "oldword"), "first")
+                built, job = self.build_comparison(self.commit_main(doc % (broken, "newword"), "a word"))
+                self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+                self.assertIn(revision_execution.OWN_ERRORS_NOTE % error, built.warnings)
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                for word in ("oldword", "newword"):
+                    self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_error_in_the_words_a_commit_took_away_does_not_cost_its_comparison(self):
+        """The commit that repairs an error shows the old words, which bring the error back into the comparison. It is the old
+        side's own, so the picture comes and names it."""
+        doc = "\\documentclass{article}\n\\begin{document}\nThe %s.\n\\end{document}\n"
+        self.commit_main(doc % "zero\u200bwidth oldword", "first")
+        built, job = self.build_comparison(self.commit_main(doc % "newword", "repair"))
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertTrue(any("U+200B" in warning for warning in built.warnings), built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk")
+    def test_an_error_the_marks_bring_still_ends_the_comparison(self):
+        """Marks where TeX takes none are an error the manuscript does not have. Whether or not it has another one of its
+        own, such a picture is not shown."""
+        for own in ("", "\\gone{} "):
+            with self.subTest(own=own):
+                doc = "\\documentclass{article}\n\\begin{document}\n%s\\rule{%s}{1cm} The %s.\n\\end{document}\n"
+                self.commit_main(doc % (own, "1cm", "oldword"), "first")
+                head = self.commit_main(doc % (own, "2cm", "newword"), "a word")
+                work = Path(tempfile.mkdtemp(prefix="work-", dir=self.repo))
+                spec = revision_spec(head)
+                for side, commit in (("old", spec.base), ("new", spec.head)):
+                    self.assertIsNone(revision_execution.revision_snapshot(spec, commit, work / side))
+                (work / "names.txt").write_text("rule\n")
+                force = ["--append-textcmd=/work/names.txt", "--append-context2cmd=rule"]
+                built = revision_execution._diff_and_build(spec, work, work, 60, force, "")
+                self.assertEqual(built, revisions.StepFailed("compile_failed"))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_document_whose_numbers_never_settle_is_compared(self):
+        """latexmk gives up on a document that writes other references on every pass, though each pass makes a PDF."""
+        flip = "\\makeatletter\\@ifundefined{flip}{\\immediate\\write\\@auxout{\\gdef\\string\\flip{}}}{}\\makeatother "
+        doc = "\\documentclass{article}\n\\begin{document}\n" + flip + "The %s.\n\\end{document}\n"
+        self.commit_main(doc % "oldword", "first")
+        built, _ = self.build_comparison(self.commit_main(doc % "newword", "a word"))
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertIn(revision_execution.UNSETTLED_NOTE, built.warnings)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_length_in_plain_tex_is_not_torn(self):
+        """latexdiff split \\vskip0.3cm behind the 0 and marked ".3cm" as new words, so a commit that added such a length
+        had no comparison."""
+        for length in ("\\vskip0.3cm", "\\hskip -1.5 em plus 2pt minus .5pt ", "\\kern.5\\baselineskip "):
+            with self.subTest(length=length):
+                doc = "\\documentclass{article}\n\\begin{document}\nThe %s\nsentence.\n\\end{document}\n"
+                self.commit_main(doc % "oldword", "first")
+                text = self.comparison_text(self.commit_main(doc % ("newword\n\n" + length + "more"), "a length"))
+                for word in ("oldword", "newword", "more"):
+                    self.assertIn(word, text)
+                self.assertNotIn("Limn", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_manuscript_with_one_file_in_another_encoding_is_compared(self):
+        """One old chapter in Latin-1 among UTF-8 ones, or a stray byte, stopped latexdiff, so the manuscript had no
+        comparison at all. Every file is compared and TeX reads its own bytes."""
+        main = (
+            "\\documentclass{article}\n\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}\n\\begin{document}\n"
+            "Déjà oldword.\n\n\\inputencoding{latin1}\n\\input{one}\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": main.encode(), "one.tex": "Le résumé earlyword.\n".encode("latin-1")})
+        files = {"main.tex": main.replace("oldword", "newword").encode()}
+        files["one.tex"] = "Le résumé très lastword.\n".encode("latin-1")
+        text = self.comparison_text(self.commit_files(files))
+        for word in ("Déjà", "oldword", "newword", "résumé", "très", "earlyword", "lastword"):
+            with self.subTest(word=word):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_included_chapter_the_commit_lacks_is_named(self):
+        """TeX only warns of an \\include it has no file for, so such a manuscript has a PDF without the chapter; it had no
+        comparison. The comparison comes, and its warnings name the chapter that is not in it."""
+        doc = "\\documentclass{article}\n\\begin{document}\nThe %s.\n\\include{parts/gone}\n\\end{document}\n"
+        self.commit_main(doc % "oldword", "first")
+        built, job = self.build_comparison(self.commit_main(doc % "newword", "a word"))
+        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertIn(revision_execution.MISSING_FILES_NOTE % "parts/gone.tex", built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_an_input_the_document_does_not_lack_is_left_to_tex(self):
         """latexdiff --flatten finds no file for \\input{glyphtounicode}, which TeX has in its own tree, nor for an
         \\input TeX never runs (a false branch, words set verbatim). The document is whole without them, so its
@@ -1054,12 +1363,11 @@ class ManuscriptRevisions(Base):
     @needs_tex("bwrap", "latexdiff", "latexmk")
     def test_a_comparison_never_builds_without_a_file_the_document_reads(self):
         """A file the document reads and its commit does not hold ends in diff_failed, whose text names a missing file,
-        and never in a PDF that is silently short of it: an \\input, an \\include (a warning to TeX, no error), and an
-        \\input only the old side lacks, whose text would all look new."""
+        and never in a PDF that is silently short of it: an \\input, and an \\input only the old side lacks, whose text
+        would all look new. (An \\include is a warning to TeX: test_an_included_chapter_the_commit_lacks_is_named.)"""
         doc = "\\documentclass{article}\n\\begin{document}\n%s\n%s sentence.\n\\end{document}\n"
         for name, read, files in (
             ("input", "\\input{gone}", {}),
-            ("include", "\\include{gone}", {}),
             ("input the old side lacks", "\\input{late}", {"late.tex": b"Written later.\n"}),
         ):
             with self.subTest(name=name):
@@ -1296,11 +1604,11 @@ class ManuscriptRevisions(Base):
 
     @needs_tex("bwrap", "latexdiff", "latexmk")
     def test_a_comparison_that_does_not_build_is_retried_only_after_a_text_command_run(self):
-        """A new side that does not compile fails either way. Without text commands the one run is already plain
+        """A new side that TeX makes no PDF of (it asks the terminal, an error it cannot pass) fails either way. Without text commands the one run is already plain
         latexdiff's, so it is not repeated (no fallback line in the log); with a list the plain run follows, and its
         failure, compile_failed, is the answer."""
         self.commit_main(SEE_ALSO, "cross-reference")
-        head = self.commit_main(SEE_ALSO.replace("oldopening", "\\undefinedcommand newopening"), "break the build")
+        head = self.commit_main(SEE_ALSO.replace("oldopening", "\\read -1 to \\x newopening"), "break the build")
         for forced, retried in (((), False), (("see",), True)):
             with self.subTest(forced=forced):
                 built, dest = self.build_comparison(head, forced=forced)
@@ -1847,7 +2155,7 @@ class MergeCommitPins(AccessBase):
         cache = revisions.WindowCache()
         with tempfile.TemporaryDirectory() as made:
             folder = Path(made)
-            self.assertIsNone(cache.rows(folder, ["a.tex"]))
+            self.assertIsInstance(cache.rows(folder, ["a.tex"]), revisions.HistoryUnread)
             subprocess.run(["git", "init", "--quiet", str(folder)], check=True)
             self.assertEqual(cache.rows(folder, ["a.tex"]), [])
             for ref in ("PR #12", "a" * 40):  # a pin closed there names no commit, which is no failure of git
@@ -2770,6 +3078,13 @@ class ComparisonStatusRules(unittest.TestCase):
             + [("base", "b" * 40), ("head", "c" * 40), ("engine", "pdflatex")]
             + list(self.META.items()),
         )
+
+    def test_a_finished_pdf_is_answered_with_the_engine_that_set_it(self):
+        """engine is xelatex for a PDF XeLaTeX set. A stored value that names no engine of a comparison is not passed on."""
+        for stored, engine in (("xelatex", "xelatex"), ("pdflatex", "pdflatex"), (None, "pdflatex"), ("x", "pdflatex")):
+            with self.subTest(stored=stored):
+                ready = revision_jobs.ReadyComparison({"state": "ready", "engine": stored})
+                self.assertEqual(revision_jobs.status_body(ready, self.SPEC)["engine"], engine)
 
     def test_a_miss_and_a_running_job_have_their_own_bodies(self):
         """A miss is "idle" with the spec's identity; a running job's stored fields get only the request's pin

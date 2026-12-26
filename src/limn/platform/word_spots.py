@@ -112,6 +112,14 @@ class Spot:
         return self.fits and self.gap <= EDGE
 
     @property
+    def behind(self) -> tuple[int, int] | None:
+        """The row and the kid of it that the word begins right behind, -1 for where the row begins; None where it begins at
+        none. XeTeX records no node where a word ends."""
+        kid = self.row.kids[self.before] if self.before >= 0 else None
+        ends = self.row.h if kid is None else kid.h + kid.w if kid.is_box else kid.h
+        return (self.row.at, self.before) if self.fits and abs(self.left - ends) <= EDGE else None
+
+    @property
     def at(self) -> int:
         """The place in the record's order that the word stands after: the last of what the kid before it holds."""
         if self.before < 0:

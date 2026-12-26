@@ -33,6 +33,7 @@ from limn.sync import run as gitsync
 from limn.sync.rules import Pulled, PullFailed, PullSkipped, UpToDate
 from limn.sync.run import PullShare, SyncWatch, held_checkout, pull
 from limn.sync.service import SyncContext, SyncService
+from limn.sync.undo_service import before_merge, undo_merge
 
 from helpers import Base, needs_tex, ps, set_config
 from helpers_authority import post_authority
@@ -50,7 +51,7 @@ class ModuleBoundary(unittest.TestCase):
         tree = ast.parse(GITSYNC_PY.read_text(encoding="utf-8"))
         modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         modules |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        self.assertEqual({m for m in modules if m.startswith("limn")}, {"limn.sync.rules"})
+        self.assertEqual({m for m in modules if m.startswith("limn")}, {"limn.sync.rules", "limn.sync.undo_service"})
         self.assertFalse({"http", "http.server", "urllib", "subprocess"} & modules)
 
     def test_reads_no_server_global(self):
@@ -128,6 +129,61 @@ class RealRepository(unittest.TestCase):
         self._run(["git", "commit", "--quiet", "-m", name], other)
         self._run(["git", "push", "--quiet"], other)
         return self._head(other)
+
+    def test_git_has_tidied_the_repository_when_the_pull_is_over(self):
+        """git packs loose objects after a fetch or a merge, by default behind the command. The build that asked for the
+        pull copies the folder next, .git with it, and fails when files go away meanwhile: when the pull is over, they
+        are packed already, and a pull that merges nothing leaves them as they are."""
+        for dirty in (True, False):
+            with self.subTest(dirty=dirty):
+                d = self._clone("tidied-%s" % dirty)
+                self._run(["git", "config", "gc.auto", "1"], d)
+                self._run(["git", "config", "maintenance.geometric-repack.auto", "1"], d)  # git 2.54 and later
+                many = d / ("many-%s" % dirty)
+                many.mkdir()
+                for n in range(600):
+                    (many / str(n)).write_text("%d %s\n" % (n, dirty), encoding="utf-8")
+                self._run(["git", "add", "-A"], d)
+                self._run(["git", "-c", "gc.auto=0", "commit", "--quiet", "-m", "many files"], d)
+                self._run(["git", "push", "--quiet"], d)
+                self._push_change("other-%s" % dirty)
+                if dirty:
+                    (d / "f.txt").write_text("mine\n", encoding="utf-8")
+                state = gitsync.pull(d, False, gitrun.git)
+                loose = len(list((d / ".git" / "objects").glob("[0-9a-f][0-9a-f]/*")))
+                time.sleep(0.5)
+                self.assertEqual(len(list((d / ".git" / "objects").glob("[0-9a-f][0-9a-f]/*"))), loose)
+                self.assertIsInstance(state, PullSkipped if dirty else Pulled)
+                self.assertEqual(loose > 600, dirty)
+
+    def test_the_log_says_in_gits_words_why_main_is_not_pulled(self):
+        """A round that is refused writes git's own words to stderr once, not on every round, and again only when the
+        reason is another; the account in a remote's URL stays out of them."""
+        d = self._clone("logged")
+        watch, err = SyncWatch(), io.StringIO()
+
+        def round_() -> str:
+            """What one round of the watch writes."""
+            err.seek(0)
+            err.truncate()
+            with contextlib.redirect_stderr(err):
+                watch.once([], True, lambda: pull(d, True, gitrun.git), PullShare(), lambda D: None, str, lambda D: "")
+            return err.getvalue()
+
+        self.assertEqual(round_(), "")
+        config = d / ".git" / "config"
+        good = config.read_text(encoding="utf-8")
+        config.write_text(good + "[broken\n", encoding="utf-8")
+        said = round_()
+        self.assertTrue(said.startswith("main sync: not_git: fatal: bad config line"), said)
+        self.assertEqual(said.count("\n"), 1)
+        self.assertEqual(round_(), "")
+        config.write_text(good, encoding="utf-8")
+        self.assertEqual(round_(), "")
+        self._run(["git", "remote", "set-url", "origin", "nosuch://alice:s3cret@example.com/x"], d)
+        said = round_()
+        self.assertTrue(said.startswith("main sync: fetch_failed: "), said)
+        self.assertNotIn("s3cret", said)
 
     def test_not_git_outside_a_repository(self):
         """A plain folder is skipped with no heads; its record is the contract's not_git object."""
@@ -670,6 +726,160 @@ class RealRepository(unittest.TestCase):
         self.assertEqual(pull(d, True, usual), Pulled(self._head(self.root / "_seed"), new))
         self.assertEqual((self._head(d), self._changes(d)), (new, ""))
 
+    def test_the_merge_options_a_person_set_for_the_branch_never_make_limn_write_history(self):
+        """branch.<name>.mergeOptions belongs to the merges a person makes. With a strategy in it git answers --ff-only
+        with a merge commit that can drop the upstream's text, and with --squash it leaves the change staged: a pull
+        fast-forwards all the same, and the index and the files are the upstream's."""
+        for number, options in enumerate(("--strategy=ours", "--no-ff --squash --no-commit", "--no-commit")):
+            with self.subTest(options=options):
+                d = self._clone("options%d" % number)
+                self._run(["git", "config", "branch.main.mergeOptions", options], d)
+                before = self._head(d)
+                after = self._push_change("theirs%d" % number)
+                self.assertEqual(pull(d, True, gitrun.git), Pulled(before, after))
+                self.assertEqual((self._head(d), self._changes(d)), (after, ""))
+                self.assertEqual((d / "f.txt").read_text(encoding="utf-8"), "from theirs%d\n" % number)
+
+    def _filtered_upstream(self, d):
+        """An upstream commit that d cannot check out: it changes f.txt, removes gone.txt, adds a/new.txt and then a
+        figure whose smudge filter fails in d until the file `filter` exists beside it (Git LFS without its server).
+        Returns the commit."""
+        other = self._clone("figures")
+        (other / "gone.txt").write_text("to be removed\n", encoding="utf-8")
+        self._run(["git", "add", "-A"], other)
+        self._run(["git", "commit", "--quiet", "-m", "a file"], other)
+        self._run(["git", "push", "--quiet"], other)
+        self._run(["git", "pull", "--quiet", "--ff-only"], d)
+        self._run(["git", "config", "filter.far.smudge", "test -e ../filter && cat"], d)
+        self._run(["git", "config", "filter.far.clean", "cat"], d)
+        self._run(["git", "config", "filter.far.required", "true"], d)
+        (other / ".gitattributes").write_text("*.dat filter=far\n", encoding="utf-8")
+        (other / "f.txt").write_text("theirs\n", encoding="utf-8")
+        (other / "gone.txt").unlink()
+        (other / "a").mkdir()
+        (other / "a" / "new.txt").write_text("new\n", encoding="utf-8")
+        (other / "z.dat").write_text("figure\n", encoding="utf-8")
+        self._run(["git", "add", "-A"], other)
+        self._run(["git", "commit", "--quiet", "-m", "a figure"], other)
+        self._run(["git", "push", "--quiet"], other)
+        return self._head(other)
+
+    def test_a_merge_that_breaks_off_leaves_the_checkout_as_it_was_and_is_made_later(self):
+        """git writes files until one fails and leaves them there: new text under the old commit, which every later
+        pull takes for somebody's work. The files are put back with the times they had, so nothing looks edited, and
+        the pull goes through as soon as the filter does."""
+        d = self._clone("c17")
+        new = self._filtered_upstream(d)
+        before, written = self._head(d), (d / "f.txt").stat().st_mtime_ns
+        self.assertEqual(pull(d, True, gitrun.git), PullFailed("merge_failed", before))
+        self.assertEqual((self._head(d), self._changes(d)), (before, ""))
+        self.assertEqual(sorted(p.name for p in d.iterdir()), [".git", "f.txt", "gone.txt"])
+        self.assertEqual((d / "f.txt").stat().st_mtime_ns, written)
+        (self.root / "filter").touch()
+        self.assertEqual(pull(d, True, gitrun.git), Pulled(before, new))
+        self.assertEqual(self._changes(d), "")
+
+    def test_a_file_of_a_person_outlives_a_merge_that_breaks_off(self):
+        """What the merge did not write is nobody's to put back: a file that lay in the way with the upstream's very
+        text, and one saved over the merge's while it was at work."""
+        d = self._clone("c18")
+        self._filtered_upstream(d)
+        (d / "a").mkdir()
+        (d / "a" / "new.txt").write_text("new\n", encoding="utf-8")
+        self.assertEqual(pull(d, True, gitrun.git).reason, "merge_failed")
+        self.assertEqual((d / "a" / "new.txt").read_text(encoding="utf-8"), "new\n")
+        (d / "a" / "new.txt").unlink()
+
+        def saved_over(args, cwd, timeout=30):
+            """The real git; somebody saves f.txt as the merge ends."""
+            answer = gitrun.git(args, cwd, timeout=timeout)
+            if "merge" in args:
+                (d / "f.txt").write_text("mine\n", encoding="utf-8")
+            return answer
+
+        self.assertEqual(pull(d, True, saved_over).reason, "merge_failed")
+        self.assertEqual((d / "f.txt").read_text(encoding="utf-8"), "mine\n")
+        self.assertEqual(self._changes(d), " M f.txt\n")
+
+    def test_links_and_converted_line_ends_go_back_too(self):
+        """A symbolic link and a file git writes with CRLF (core.autocrlf) are told by the blob they stand for, not by
+        their bytes: neither is taken for a person's work."""
+        d = self._clone("c20")
+        self._run(["git", "config", "core.autocrlf", "true"], d)
+        self._filtered_upstream(d)
+        (d / "f.txt").unlink()
+        self._run(["git", "checkout", "--", "f.txt"], d)
+        self.assertEqual((d / "f.txt").read_bytes(), b"seed\r\n")
+        other = self.root / "figures"
+        (other / "f.txt").unlink()
+        (other / "f.txt").symlink_to("gone.txt")
+        (other / "lines.txt").write_text("one\ntwo\n", encoding="utf-8")
+        self._run(["git", "add", "-A"], other)
+        self._run(["git", "commit", "--quiet", "-m", "a link"], other)
+        self._run(["git", "push", "--quiet"], other)
+        self.assertEqual(pull(d, True, gitrun.git).reason, "merge_failed")
+        self.assertEqual(self._changes(d), "")
+        self.assertEqual(
+            [(d / name).read_bytes() for name in ("f.txt", "gone.txt")], [b"seed\r\n", b"to be removed\r\n"]
+        )
+
+    def test_a_link_goes_back_in_a_repository_with_sha256_names(self):
+        """The blob a symbolic link stands for is named as the repository names its objects (--object-format=sha256)."""
+        d = self.root / "c22"
+        try:
+            self._run(["git", "init", "--quiet", "-b", "main", "--object-format=sha256", str(d)], self.root)
+        except AssertionError:
+            self.skipTest("this git has no SHA-256 repositories")
+        self._configure(d)
+        (d / "f.txt").write_text("seed\n", encoding="utf-8")
+        self._run(["git", "add", "-A"], d)
+        self._run(["git", "commit", "--quiet", "-m", "a file"], d)
+        self._run(["git", "branch", "next"], d)
+        self._run(["git", "checkout", "--quiet", "next"], d)
+        (d / "f.txt").unlink()
+        (d / "f.txt").symlink_to("gone.txt")
+        self._run(["git", "commit", "--quiet", "-am", "a link"], d)
+        self._run(["git", "checkout", "--quiet", "main"], d)
+        self._run(["git", "branch", "--quiet", "--set-upstream-to=next"], d)
+        before = before_merge(gitrun.git, str(d), self._head(d))
+        (d / "f.txt").unlink()
+        (d / "f.txt").symlink_to("gone.txt")  # what a merge writes before it breaks off at a later file
+        undo_merge(gitrun.git, str(d), before)
+        self.assertEqual(self._changes(d), "")
+        self.assertEqual((d / "f.txt").read_bytes(), b"seed\n")
+
+    def test_a_merge_out_of_time_leaves_no_new_file_among_the_old_ones(self):
+        """A merge stopped while it writes the checkout leaves git's own lock, which a person removes, and nothing else:
+        the next pull then goes through."""
+        d = self._clone("c21")
+        new = self._slow_to_check_out(d)
+        before = self._head(d)
+
+        def hurried(args, cwd, timeout=30):
+            """The real git, whose merge has time for one file of the three."""
+            return gitrun.git(args, cwd, timeout=1.5 if "merge" in args else timeout)
+
+        self.assertEqual(pull(d, True, hurried), PullFailed("merge_timeout", before))
+        self.assertEqual((self._head(d), self._changes(d)), (before, ""))
+        (d / ".git" / "index.lock").unlink()
+        self.assertEqual(pull(d, True, gitrun.git), Pulled(before, new))
+
+    def test_a_merge_stopped_after_it_moved_the_branch_keeps_its_files(self):
+        """A merge that ran out of time after its commit was checked out is a pull that went through: nothing is put
+        back, and the next pull finds nothing new."""
+        d = self._clone("c19")
+        after = self._push_change("c19b", "a/new.txt")
+
+        def late(args, cwd, timeout=30):
+            """The real git, whose merge does all its work and is then said to have run out of time."""
+            answer = gitrun.git(args, cwd, timeout=timeout)
+            return (None, "", "") if "merge" in args else answer
+
+        self.assertEqual(pull(d, True, late).reason, "merge_timeout")
+        self.assertEqual((self._head(d), self._changes(d)), (after, ""))
+        self.assertTrue((d / "a" / "new.txt").is_file())
+        self.assertEqual(pull(d, True, gitrun.git), UpToDate(after))
+
     def test_a_merge_a_close_has_little_time_left_for_ends_and_is_read_after_the_deadline(self):
         """A close's fetch took nearly all of its 30 seconds: the merge begun in the last moment is not stopped by the
         deadline, and HEAD is read after it although the deadline has passed."""
@@ -719,11 +929,16 @@ class ScriptedGit:
         return self.answers[command]
 
 
+FETCH = "-c gc.auto=0 -c maintenance.auto=false fetch --quiet --no-recurse-submodules"
+MERGE = (
+    "-c branch.main.mergeOptions= -c merge.autoStash=false -c gc.autoDetach=false -c maintenance.autoDetach=false "
+    "merge --ff-only --no-overwrite-ignore @{u}"
+)
 SCRIPT = {
     "rev-parse --show-toplevel": (0, "/repo\n", ""),
     "rev-parse HEAD": (0, A + "\n", ""),
     "rev-parse --git-path objects/pack": (0, ".git/objects/pack\n", ""),
-    "fetch --quiet --no-recurse-submodules": (0, "", ""),
+    FETCH: (0, "", ""),
     "rev-parse --abbrev-ref @{u}": (0, "origin/main\n", ""),
     "rev-parse --git-path FETCH_HEAD": (0, ".git/FETCH_HEAD\n", ""),
     "status --porcelain --untracked-files=no --ignore-submodules=all": (0, "", ""),
@@ -733,7 +948,8 @@ SCRIPT = {
         ".git/HEAD.lock\n.git/refs/heads/main.lock\n",
         "",
     ),
-    "merge --ff-only --no-overwrite-ignore @{u}": (0, "", ""),
+    "diff-tree -r -z --raw --no-renames --no-abbrev HEAD @{u}": (0, "", ""),
+    MERGE: (0, "", ""),
 }
 
 
@@ -742,7 +958,7 @@ class ScriptedPull(unittest.TestCase):
 
     def test_fetch_timeout_stops_the_pull(self):
         """A fetch that did not finish (rc None) is error:fetch_timeout; no later step runs."""
-        git = ScriptedGit(dict(SCRIPT, **{"fetch --quiet --no-recurse-submodules": (None, "", "")}))
+        git = ScriptedGit(dict(SCRIPT, **{FETCH: (None, "", "")}))
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("fetch_timeout", A))
         self.assertEqual(
             git.calls,
@@ -750,7 +966,7 @@ class ScriptedPull(unittest.TestCase):
                 "rev-parse --show-toplevel",
                 "rev-parse HEAD",
                 "rev-parse --git-path objects/pack",
-                "fetch --quiet --no-recurse-submodules",
+                FETCH,
             ],
         )
 
@@ -760,18 +976,20 @@ class ScriptedPull(unittest.TestCase):
             dict(SCRIPT, **{"status --porcelain --untracked-files=no --ignore-submodules=all": (128, "", "fatal")})
         )
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("status_failed", A))
-        self.assertNotIn("merge --ff-only --no-overwrite-ignore @{u}", git.calls)
+        self.assertNotIn(MERGE, git.calls)
 
     def test_a_merge_that_ran_out_of_time_is_merge_timeout(self):
-        """A merge that did not finish (rc None) is error:merge_timeout; nothing more is asked of git."""
-        git = ScriptedGit(dict(SCRIPT, **{"merge --ff-only --no-overwrite-ignore @{u}": (None, "", "")}))
+        """A merge that did not finish (rc None) is error:merge_timeout; git is asked for no other reason, only whether
+        the merge had written anything."""
+        git = ScriptedGit(dict(SCRIPT, **{MERGE: (None, "", "")}))
         self.assertEqual(pull(Path("/repo"), False, git), PullFailed("merge_timeout", A))
-        self.assertEqual(git.calls[-1], "merge --ff-only --no-overwrite-ignore @{u}")
+        status = "status --porcelain --untracked-files=no --ignore-submodules=all"
+        self.assertEqual(git.calls[git.calls.index(MERGE) + 1 :], [status])
 
     def test_a_merge_whose_ancestry_check_fails_is_merge_failed(self):
         """When git cannot say whether HEAD is behind the upstream, the failed merge is error:merge_failed."""
         failed = {
-            "merge --ff-only --no-overwrite-ignore @{u}": (128, "", "fatal"),
+            MERGE: (128, "", "fatal"),
             "merge-base --is-ancestor HEAD @{u}": (None, "", ""),
         }
         self.assertEqual(pull(Path("/repo"), False, ScriptedGit(dict(SCRIPT, **failed))), PullFailed("merge_failed", A))
@@ -1200,11 +1418,12 @@ class GitPullBuildIntegration(Base):
         set_config(git_pull=True)
         original_run_logged = build_engine.run_logged
 
-        def bump_then_run(cmd, cwd, timeout, env=None):
-            """Change source mtime at the compile boundary, then run the real command."""
-            # edit the source after copy finishes (during the latex phase)
+        def bump_then_run(cmd, cwd, timeout, **how):
+            """Edit the source at the compile boundary, then run the real command."""
+            # edit the source after copy finishes (during the latex phase): a new time alone is no edit
+            self.main.write_text(self.main.read_text(encoding="utf-8") + "% edited\n", encoding="utf-8")
             os.utime(self.main, (time.time() + 50, time.time() + 50))
-            return original_run_logged(cmd, cwd, timeout, env=env)
+            return original_run_logged(cmd, cwd, timeout, **how)
 
         @contextlib.contextmanager
         def fake_pull():
@@ -1263,7 +1482,7 @@ class UpstreamCheckout(Base):
         """Keep real workers running at the external compiler boundary, then await lock cleanup."""
         release = threading.Event()
 
-        def compile_failure(cmd, cwd, timeout, env=None):
+        def compile_failure(cmd, cwd, timeout, env=None, **_how):
             """Return a deterministic compiler failure once running state has been observed."""
             if not release.wait(10):
                 raise TimeoutError("test did not release compiler")
@@ -1491,11 +1710,11 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         original = build_engine.run_logged
         pulled = []
 
-        def pull_then_compile(cmd, cwd, timeout, env=None):
+        def pull_then_compile(cmd, cwd, timeout, **how):
             """B's rebuild pulls once, as A's latexmk starts on the copy of X."""
             if not pulled:
                 pulled.append(self._other_rebuild_pulls())
-            return original(cmd, cwd, timeout, env=env)
+            return original(cmd, cwd, timeout, **how)
 
         with mock.patch.object(build_engine, "run_logged", side_effect=pull_then_compile):
             res = ps.APP.build_requests.build_all(built)

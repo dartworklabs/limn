@@ -12,6 +12,7 @@ from limn.runtime.documents import Doc
 from limn.security.access import PostAuthority
 from limn.web.errors import HTTPError
 from limn.web.parse import Json, Query, parse_flag
+from limn.web.reply import FileBody
 
 
 def status(doc: Doc, query: Query) -> dict[str, Any]:
@@ -78,24 +79,28 @@ SHORT_CACHE = "private, max-age=600"
 
 
 class BuildFile(NamedTuple):
-    """One page image or PDF answer: its bytes, its Cache-Control and its ETag."""
+    """One page image or PDF answer: its bytes, its Cache-Control and its ETag; a PDF is its open file
+    in place of the bytes, for whoever sends it to close."""
 
     data: bytes
     cache: str
     etag: str
+    file: FileBody | None = None
 
 
-def _answer(path: Path, build_name: str, named: bool) -> BuildFile | None:
+def _answer(path: Path, build_name: str, named: bool, *, in_file: bool = False) -> BuildFile | None:
     """The file at path of page folder build_name, or None when it has vanished. A URL that named a timestamped build
     is cached for a year (immutable); any other - the build on screen, the legacy folder - for ten minutes. The ETag
-    is the folder name with the file's mtime_ns and size, so the same bytes in two builds are two tags."""
+    is the folder name with the file's mtime_ns and size, so the same bytes in two builds are two tags. in_file gives
+    the open file and no bytes."""
     try:
-        st = path.stat()
-        data = path.read_bytes()
+        file = FileBody(path) if in_file else None
+        st = path.stat() if file is None else file.stat
+        data = path.read_bytes() if file is None else b""
     except OSError:
         return None
     cache = YEAR_CACHE if named and IMMUTABLE_BUILD_RE.fullmatch(build_name) else SHORT_CACHE
-    return BuildFile(data, cache, '"%s-%x-%x"' % (build_name, st.st_mtime_ns, st.st_size))
+    return BuildFile(data, cache, '"%s-%x-%x"' % (build_name, st.st_mtime_ns, st.st_size), file)
 
 
 def page(doc: Doc, path: str, text: Callable[[object], str]) -> BuildFile | None:
@@ -118,7 +123,7 @@ def pdf(doc: Doc, query: Query, text: Callable[[object], str]) -> BuildFile:
     """The PDF of the requested page build, or its contract 404 when absent or unreadable."""
     name = build_input.parse_build_name(query)
     path = build.build_pdf(doc, name)
-    found = None if path is None else _answer(path, path.parent.name, bool(name))
+    found = None if path is None else _answer(path, path.parent.name, bool(name), in_file=True)
     if found is None:
         pdf_gone(name, build.cur_pages(doc).name, text)
     return found

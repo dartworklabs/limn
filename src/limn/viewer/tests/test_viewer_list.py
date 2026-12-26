@@ -534,7 +534,7 @@ class PinListLoading(unittest.TestCase):
                 function restoreView(){} function drawDocTabs(){} function restoreDraft(){} function updateSectionStrip(){}
                 function coach(){} function startLightPolling(){} function startBuildPolling(){}
                 function drawNotify(){} function prefs(){return {};}
-                async function loadPins(){pinReads++;return true;}
+                function loadPeople(){} async function loadPins(){pinReads++;return true;}
                 function notifyHandle(){} function updateStaleBadge(){} function updateSyncBadge(){}
                 function noteOtherDocs(){} function pollBuild(){} function bootSplit(){} function loadLag(){}
                 (async()=>{await boot(); await pollLightOnce();

@@ -971,7 +971,7 @@ function descriptionBeyondName(tip, name) {
       .trim()
       .split(' ');
   if (!tipText) return '';
-  if (!words[0]) return tipText;
+  if (!words[0] || !tipText.startsWith(words[0])) return tipText;
   const head = '^' + words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[: ]+');
   if (new RegExp(head + ':?$').test(tipText)) return '';
   const match = new RegExp(head + ' ?[:\u2014\u00b7] (.+)$').exec(tipText);
@@ -1135,6 +1135,8 @@ function errText(body) {
   const serverText = error == null ? '' : String(error);
   if (LANG === UI_LANG.EN && typeof reason === 'string') {
     if (reason === 'generated_file' && Object.hasOwn(I18N_EN, serverText)) return translate(serverText);
+    const exact = serverLines(serverText);
+    if (exact !== serverText) return exact;
     const english = I18N_EN['reason:' + reason];
     if (typeof english === 'string') return english;
   }
@@ -1154,17 +1156,71 @@ function warnText(text) {
   text = text == null ? '' : String(text);
   if (LANG !== UI_LANG.EN || !text) return text;
   for (const template of PICK_WARNS) {
-    const names = [],
-      lit = template.split(/\{(\w+)\}/).filter((part, index) => index % 2 === 0 || !names.push(part));
-    const pattern = new RegExp(
-      lit.map((literal) => literal.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&')).join('(\\d+)'),
-      'g',
-    );
-    text = text.replace(pattern, (...match) =>
+    const { names, source } = templatePattern(template, '(\\d+)');
+    text = text.replace(new RegExp(source, 'g'), (...match) =>
       translateTemplate(template, Object.fromEntries(names.map((name, index) => [name, match[index + 1]]))),
     );
   }
   return text;
+}
+function templatePattern(template, place) {
+  const names = [],
+    literals = template.split(/\{(\w+)\}/).filter((part, index) => index % 2 === 0 || !names.push(part));
+  return { names, source: literals.map((literal) => literal.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&')).join(place) };
+}
+const SERVER_LINES = [
+  '원고 사본을 만들지 못했습니다: {detail}',
+  '{seconds}초 안에 끝나지 않았습니다. 원고가 쓰지 않는 큰 파일(데이터, 모델, 영상)은 원고 폴더 밖으로 옮기세요.',
+  '시간 한도를 넘겨 멈췄습니다. 원고가 커서 오래 걸린다면 서버를 시작할 때 --build-timeout(초)을 늘리세요.',
+  '새 PDF 가 나오지 않았습니다.',
+  'synctex.gz 가 없습니다 — latexmk 가 -synctex=1 을 받았는지 확인하세요.',
+  '쪽 이미지를 그리지 못했습니다(pdftoppm): {detail}',
+  '{page}쪽에서 쪽 그림의 시간 한도({seconds}초)가 끝났습니다. 서버를 시작할 때 --dpi 를 낮추면 빨리 그립니다.',
+  'PDF 사본을 쪽 디렉토리에 두지 못했습니다: {detail}',
+  'PDF 가 없습니다: {detail}',
+  '그림 PDF 와 지도를 가져오지 못했습니다: {detail}',
+  'Typst 빌드가 실패했습니다: {detail}',
+  'HWP 문서를 그리지 못했습니다: {detail}',
+  'Word 문서를 그리지 못했습니다: {detail}',
+  '그림 빌드 명령이 실패했습니다: {detail}',
+  '빌드 중 예상 밖 예외가 났습니다: {detail}',
+  '빌드 스레드에서 예상 밖 예외가 났습니다: {detail}',
+  '문서를 그리는 도구를 아직 준비하지 않았습니다. 터미널에서 `{command}`을 한 번 실행하세요.',
+  '문서를 그리는 도구를 Docker에서 돌려야 하는데, 이 계정에 Docker를 쓸 권한이 없습니다. 권한을 준 뒤({page}) 다시 로그인하고 터미널에서 `{command}`을 실행하세요.',
+  '문서를 그리는 도구가 없습니다. Docker를 설치하고 켠 뒤 터미널에서 `{command}`을 실행하세요.',
+  '본문에서 문단을 찾지 못한 글줄이 너무 많습니다({total}줄 중 {missed}줄). 이 문서는 아직 지원하지 않습니다.',
+  'Docker를 켜고 터미널에서 `{command}`을 한 번 실행하면 Limn의 이미지로 다시 그려 봅니다.',
+  '{program} 를 찾지 못했습니다.',
+  '[시간 초과 {seconds}초 — 빌드를 중단했습니다]',
+  '[… {bytes}바이트를 줄였습니다 …]',
+  '수식과 표 안, 프리앰블의 매크로, 같은 파일명의 그림 내용 변경은 강조되지 않을 수 있습니다. 그림·서지·스타일 변경은 소스 변경사항도 확인하세요.',
+  '본문에 강조할 문장 차이가 없습니다. 프리앰블·서지·스타일 또는 주석만 바뀌었을 수 있습니다.',
+  '이 파일의 변경은 강조되지 않았습니다. 소스 변경사항을 확인하세요: {files}',
+  '이 명령·환경 안의 변경은 강조되지 않았습니다. 소스 변경사항을 확인하세요: {names}',
+  '원고 자체에 LaTeX 오류가 있어 일부가 빠지거나 다르게 보일 수 있습니다: {errors}',
+  '커밋에 없는 파일이라 비교에도 그 글이 없습니다: {files}',
+  '여러 번 조판해도 쪽 번호와 참조가 고정되지 않아 일부 번호가 맞지 않을 수 있습니다.',
+  '원고가 정의한 명령 안까지 강조한 비교가 만들어지지 않아, 그 명령 안의 변경은 강조하지 않고 비교했습니다.',
+  '비교 PDF에 쓸 글꼴이 서버에 없습니다: {fonts}. 서버에 글꼴을 설치하거나 소스 변경사항을 확인하세요.',
+  '이 원고는 LuaLaTeX로만 조판됩니다. 비교 PDF는 pdfLaTeX와 XeLaTeX만 사용합니다. 소스 변경사항을 확인하세요.',
+];
+function serverLines(text) {
+  if (LANG !== UI_LANG.EN) return text;
+  return text
+    .split('\n')
+    .map((line) => {
+      for (const template of SERVER_LINES) {
+        const { names, source } = templatePattern(template, '(.*)');
+        const match = new RegExp('^' + source + '$').exec(line);
+        if (match)
+          return translateTemplate(
+            template,
+            Object.fromEntries(names.map((name, index) => [name, serverLines(match[index + 1])])),
+          );
+      }
+      return line;
+    })
+    .join('\n');
 }
 function i18nUser(element) {
   return element instanceof HTMLElement && element.translate === false;
@@ -3495,6 +3551,26 @@ function watchBackLayer(closeTopLayer, setHash, namesPin) {
   });
 }
 
+function pageBelow(pages, line) {
+  let from = 0,
+    to = pages.length;
+  while (from < to) {
+    const half = (from + to) >> 1;
+    if (pages[half].getBoundingClientRect().bottom > line) to = half;
+    else from = half + 1;
+  }
+  return from;
+}
+function pagesBetween(top, bottom) {
+  const pages = document.getElementsByClassName('pg'),
+    out = [];
+  for (let index = pageBelow(pages, top); index < pages.length; index++) {
+    if (pages[index].getBoundingClientRect().top >= bottom) break;
+    out.push(pages[index]);
+  }
+  return out;
+}
+
 const RELAYOUT_LISTENERS = [];
 function onRelayout(listener) {
   RELAYOUT_LISTENERS.push(listener);
@@ -4174,19 +4250,18 @@ function topAnchor(offset) {
     top = scrollerTop + (offset || 0),
     atTop = COARSE_POINTER_QUERY.matches && scroller.scrollTop <= 0,
     edge = offset ? 0 : 1;
-  for (const pageElement of findAll(document, '.pg', HTMLElement)) {
-    const rect = pageElement.getBoundingClientRect();
-    if (rect.bottom > top + edge)
-      return {
-        page: Number(pageElement.dataset.page),
-        frac: Math.max(0, (top - rect.top) / rect.height),
-        gap: Math.max(0, rect.top - top),
-        atTop,
-        y: rect.top - scrollerTop,
-        h: rect.height,
-      };
-  }
-  return null;
+  const pages = document.getElementsByClassName('pg'),
+    pageElement = pages[pageBelow(pages, top + edge)];
+  if (!(pageElement instanceof HTMLElement)) return null;
+  const rect = pageElement.getBoundingClientRect();
+  return {
+    page: Number(pageElement.dataset.page),
+    frac: Math.max(0, (top - rect.top) / rect.height),
+    gap: Math.max(0, rect.top - top),
+    atTop,
+    y: rect.top - scrollerTop,
+    h: rect.height,
+  };
 }
 function readingSpot() {
   const area = $('#left'),
@@ -7449,7 +7524,7 @@ function showBuildErr(build, say) {
   const panel = $('#build-err');
   const title = buildErrTitle(build);
   if (say) announce(title, true);
-  const log = String(build.log_tail || '')
+  const log = serverLines(String(build.log_tail || ''))
     .split('\n')
     .slice(-20)
     .join('\n');
@@ -8700,7 +8775,7 @@ function resetBuildForDoc() {
   setCurrentBuild(null);
   setBuildUnchanged(null);
   $('#build-chip').hidden = true;
-  $('#btn-rebuild').disabled = false;
+  $('#btn-rebuild').ariaDisabled = null;
   const meta = knownMeta();
   BUILD.lastSeq = typeof meta.build_seq === 'number' ? meta.build_seq : 0;
   BUILD.asked = false;
@@ -8744,18 +8819,19 @@ async function pollBuildOnce() {
   if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
   const chip = $('#build-chip');
   if (build.state === BUILD_STATE.RUNNING) {
+    if (BUILD.asked && !SHOWN_BUILD.cur && LAYOUT === LAYOUT_MODE.WIDE) quietNote('재빌드 중');
     setCurrentBuild(build);
     setBuildUnchanged(null);
     chip.hidden = false;
     chip.textContent = buildChipText(build);
-    $('#btn-rebuild').disabled = true;
+    $('#btn-rebuild').ariaDisabled = 'true';
     if (!BUILD.timer) BUILD.timer = setInterval(pollBuild, 1000);
     BUILD.booted = true;
     return;
   }
   setCurrentBuild(null);
   chip.hidden = true;
-  $('#btn-rebuild').disabled = false;
+  $('#btn-rebuild').ariaDisabled = null;
   if (BUILD.timer) {
     clearInterval(BUILD.timer);
     BUILD.timer = null;
@@ -9448,6 +9524,7 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
+  announce(translateTemplate('{name} 문서를 열었습니다', { name: docInfo(doc)?.name || doc }));
   const reopensChanges = keepMode && changesView().wanted().requested && hasChangesView(meta.kind);
   if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
   documentWork().openDraft();
@@ -9508,10 +9585,12 @@ function showDoc(view) {
 }
 function docTitle(review) {
   if (!META) return;
+  const name = multiDoc() ? META.doc_name || META.main : META.main;
+  if ($('#page-name').textContent !== name) $('#page-name').textContent = name;
   document.title =
     'Limn · ' +
     (META.label ? META.label + ' · ' : '') +
-    (multiDoc() ? META.doc_name || META.main : META.main) +
+    name +
     ' · ' +
     translateTemplate('열린 {n}', { n: review ? PIN_LIST_COUNTS.open : PINS.length }) +
     (review && PIN_LIST_COUNTS.awaiting ? ' · ' + translateTemplate('검토 {n}', { n: PIN_LIST_COUNTS.awaiting }) : '');
@@ -9623,6 +9702,40 @@ function setVectorOpenedAt(time) {
   VECTOR_PDF.tDoc = time;
 }
 
+function searchFold(text) {
+  const plain = {
+      '\u2018': "'",
+      '\u2019': "'",
+      '\u201A': "'",
+      '\u201C': '"',
+      '\u201D': '"',
+      '\u201E': '"',
+    },
+    folded = [],
+    at = [];
+  text = String(text);
+  const cluster =
+    /[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7CB-\uD7FB]*\p{M}*|\s+|[^]\p{M}*/gu;
+  for (const match of text.matchAll(cluster)) {
+    const clusterText = /^\s+$/.test(match[0])
+      ? ' '
+      : match[0]
+          .normalize('NFKC')
+          .toLowerCase()
+          .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
+          .replace(/[\u2018\u2019\u201A\u201C\u201D\u201E]/g, (quote) => plain[quote])
+          .replace(/[\u2010-\u2015\u2212]/g, '-')
+          .replace(/\s+/g, ' ');
+    for (let k = 0; k < clusterText.length; k++) {
+      if (clusterText[k] === ' ' && folded[folded.length - 1] === ' ') continue;
+      folded.push(clusterText[k]);
+      at.push(match.index);
+    }
+  }
+  at.push(text.length);
+  return { t: folded.join(''), at };
+}
+
 function isFrac(box) {
   return (
     Array.isArray(box) &&
@@ -9699,742 +9812,11 @@ function popoverFreeArea() {
   return area;
 }
 
-const OUTLINE_PICK_GAP = 8;
-function spotTop(pageBox, frac, gap) {
-  const pdfArea = $('#left'),
-    rect = pageBox.getBoundingClientRect(),
-    y = rect.top + frac * rect.height,
-    read = pdfArea.getBoundingClientRect().top + readingDepth(pdfArea);
-  const want = Math.max(popoverFreeArea().top + gap, read + 2 - (rect.bottom - y));
-  return Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, Math.round(pdfArea.scrollTop + y - want)));
-}
-function arrivePage(pageNumber) {
-  const pageBox = document.getElementById('p' + pageNumber);
-  if (!pageBox) return;
-  const to = figureTop(pageNumber),
-    pdfArea = $('#left');
-  const pageTop = () => {
-    const currentBox = document.getElementById('p' + pageNumber);
-    return currentBox ? scrollTopFor(currentBox) : null;
-  };
-  if (to === null) {
-    glideInto(pageBox);
-    arrivalWatch(pageTop);
-    return;
-  }
-  const top = !isAutoScrolling() && Math.abs(pdfArea.scrollTop - to) <= FIGURE_REST_PX;
-  if (top) glideInto(pageBox);
-  else glideTo(to);
-  arrivalWatch(top ? pageTop : () => figureTop(pageNumber));
-}
-const FIGURE_ROOM_POINTS = 24;
-function jumpOnItsWay() {
-  return JUMP_TARGET !== null || isAutoScrolling() || (ARRIVAL !== null && ARRIVAL.at === null);
-}
-function figureTop(pageNumber) {
-  const pageBox = document.getElementById('p' + pageNumber),
-    pageFacts = META && META.pages ? META.pages[pageNumber - 1] : null;
-  if (!pageBox || !pageFacts || typeof pageFacts.figure_top !== 'number' || !(pageFacts.pt_h > 0)) return null;
-  const height = pageBox.getBoundingClientRect().height,
-    free = (pageFacts.figure_top - (typeof pageFacts.figure_above === 'number' ? pageFacts.figure_above : 0)) * height;
-  return spotTop(
-    pageBox,
-    pageFacts.figure_top,
-    Math.max(OUTLINE_PICK_GAP, Math.min((FIGURE_ROOM_POINTS * height) / pageFacts.pt_h, free)),
-  );
-}
-function clampPage(entry, pageCount) {
-  const text = String(entry == null ? '' : entry).trim();
-  if (!/^-?\d+$/.test(text) || !(pageCount >= 1)) return null;
-  return Math.min(pageCount, Math.max(1, parseInt(text, 10)));
-}
-
-const OUTLINE_MAX_ENTRIES = 2000,
-  OUTLINE_MAX_DEPTH = 4;
-let OUTLINE_DOC = null,
-  OUTLINE_BUILD = '';
-function applyPdfOutline(entries, cut, docName, build) {
-  OUTLINE_ENTRIES = entries;
-  OUTLINE_CUT = cut;
-  OUTLINE_DOC = docName;
-  OUTLINE_BUILD = build;
-  OUTLINE_SELECTED = -1;
-  OUTLINE_ACTIVE_PAGE = 0;
-  OUTLINE_PINNED = null;
-  renderOutline();
-  updateSectionStrip();
-}
-function outlineForget() {
-  if (OUTLINE_DOC === DOC) return;
-  OUTLINE_ENTRIES = [];
-  OUTLINE_CUT = 0;
-  OUTLINE_DOC = DOC;
-  OUTLINE_BUILD = '';
-  OUTLINE_SELECTED = -1;
-  OUTLINE_ACTIVE_PAGE = 0;
-  OUTLINE_PINNED = null;
-  OUTLINE_MARKED = -1;
-  OUTLINE_SNAP = true;
-  OUTLINE_AIM = null;
-  $('#ns-outline').hidden = true;
-}
-function outlineOnScreen() {
-  return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
-}
-function outlineUnread() {
-  if (!META || isMarkdownDoc()) return;
-  const missing = noPdfYet();
-  if (!missing && (OUTLINE_ENTRIES.length || outlineOnScreen())) return;
-  const box = $('#outline-items');
-  box.className = 'outline-empty';
-  box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
-}
-function mergeOutlineLabels(entries, labels) {
-  const normalize = (text) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
-  const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
-  const depthGuard = labels.some(
-    (label) =>
-      label.level === 'section' &&
-      entries.some((entry) => entry.depth === 0 && normalize(entry.title) === normalize(label.title)),
-  );
-  let cursor = 0;
-  return entries.map((entry) => {
-    const title = normalize(entry.title);
-    let matched = null;
-    if (title)
-      for (let i = cursor; i < labels.length; i++) {
-        const label = labels[i];
-        if (normalize(label.title) !== title) continue;
-        if (/^\d+$/.test(String(label.page || '')) && Number(label.page) !== entry.page) continue;
-        if (depthGuard && levels.includes(label.level) && levels.indexOf(label.level) !== entry.depth) continue;
-        matched = label;
-        cursor = i + 1;
-        break;
-      }
-    return Object.assign({}, entry, {
-      number: matched ? String(matched.number || '') : '',
-      pageLabel: matched ? String(matched.page || '') : '',
-    });
-  });
-}
-let OUTLINE_ENTRIES = [],
-  OUTLINE_CUT = 0,
-  OUTLINE_SELECTED = -1,
-  OUTLINE_ACTIVE_PAGE = 0;
-function renderOutline() {
-  outlineList($('#outline-items'), $('#outline-search').value);
-  outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
-  $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
-}
-function outlineList(box, filterText) {
-  const query = String(filterText || '')
-    .trim()
-    .toLowerCase();
-  if (!OUTLINE_ENTRIES.length) {
-    box.className = 'outline-empty';
-    const note = outlineCutNote(false);
-    if (note) setHtml(box, note);
-    else
-      box.textContent = isMarkdownDoc()
-        ? '이 문서에는 이동할 수 있는 제목이 없습니다.'
-        : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
-    return;
-  }
-  const rows = [];
-  OUTLINE_ENTRIES.forEach((entry, index) => {
-    if (!query || (entry.number + ' ' + entry.title).toLowerCase().includes(query)) rows.push(index);
-  });
-  const note = outlineCutNote(!!query);
-  if (!rows.length) {
-    box.className = 'outline-empty';
-    if (note) setHtml(box, html`${translate('찾은 장·절이 없습니다.')}${note}`);
-    else box.textContent = '찾은 장·절이 없습니다.';
-    return;
-  }
-  box.className = '';
-  const grouped = query ? outlineGrouped(OUTLINE_ENTRIES) : null;
-  setHtml(
-    box,
-    html`${rows.map((index) => {
-      const entry = OUTLINE_ENTRIES[index],
-        on = index === OUTLINE_SELECTED;
-      const page = entry.pageLabel || String(entry.page),
-        groupName = grouped && grouped.has(index) ? outlineGroupName(OUTLINE_ENTRIES[entry.up]) : '';
-      const isMarkdown = isMarkdownDoc(),
-        line = isMarkdown
-          ? translateTemplate('원문 {line}번째 줄', { line: String(entry.pageLabel || '').replace(/^L/, '') })
-          : null;
-      return html`<button translate="no" class="ol-depth-${Math.min(entry.depth, 4)}${on ? ' ol-active' : ''}${groupName ? ' ol-grouped' : ''}" data-act="outline-page" data-index="${index}" data-page="${entry.page}" data-close="1" aria-current="${on ? 'location' : 'false'}" title="${groupName ? groupName + ' › ' + entry.title : entry.title}"${isMarkdown ? html` aria-description="${line}"` : ''}>${groupName ? html`<span class="ol-grp">${groupName} ›</span>` : ''}<span class="ol-no"${entry.number ? '' : html` aria-hidden="true"`}>${entry.number || '·'}</span><span class="ol-name">${entry.title}</span><span class="ol-page"${isMarkdown ? html` aria-hidden="true"` : ''}>${page}</span></button>`;
-    })}${note}`,
-  );
-}
-function outlineGroupName(entry) {
-  return entry ? (entry.number ? entry.number + ' ' : '') + entry.title : '';
-}
-let OUTLINE_GROUPED = { for: null, set: new Set() };
-function outlineGrouped(entries) {
-  if (OUTLINE_GROUPED.for === entries) return OUTLINE_GROUPED.set;
-  const normalize = (text) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
-  const under = new Map(),
-    several = new Set(),
-    set = new Set();
-  entries.forEach((entry) => {
-    const key = normalize((entry.number || '') + ' ' + entry.title),
-      up = typeof entry.up === 'number' ? entry.up : -1;
-    if (!under.has(key)) under.set(key, up);
-    else if (under.get(key) !== up) several.add(key);
-  });
-  entries.forEach((entry, index) => {
-    if (
-      typeof entry.up === 'number' &&
-      entry.up >= 0 &&
-      several.has(normalize((entry.number || '') + ' ' + entry.title))
-    )
-      set.add(index);
-  });
-  OUTLINE_GROUPED = { for: entries, set };
-  return set;
-}
-function outlineCutNote(filtered) {
-  if (!OUTLINE_CUT) return '';
-  const values = {
-    n: OUTLINE_CUT.toLocaleString('en-US'),
-    max: OUTLINE_MAX_ENTRIES.toLocaleString('en-US'),
-    depth: OUTLINE_MAX_DEPTH + 1,
-  };
-  return html`<p class="ol-more" role="note">${
-    filtered
-      ? translateTemplate(
-          '생략한 목차 항목 {n}개는 검색하지 않았습니다 — 읽는 한도는 {max}개, {depth}단계입니다',
-          values,
-        )
-      : translateTemplate('목차 항목 {n}개를 생략했습니다 — 읽는 한도는 {max}개, {depth}단계입니다', values)
-  }</p>`;
-}
-function markOutline() {
-  for (const box of [$('#outline-items'), $('#ns-outline-items')]) {
-    for (const button of box.querySelectorAll('.ol-active')) {
-      button.classList.remove('ol-active');
-      button.setAttribute('aria-current', 'false');
-    }
-    const on = OUTLINE_SELECTED >= 0 ? box.querySelector('[data-index="' + OUTLINE_SELECTED + '"]') : null;
-    if (on) {
-      on.classList.add('ol-active');
-      on.setAttribute('aria-current', 'location');
-    }
-  }
-  if (OUTLINE_SELECTED !== OUTLINE_MARKED) {
-    OUTLINE_MARKED = OUTLINE_SELECTED;
-    outlineFollow();
-  }
-}
-const OUTLINE_FOLLOW_HOLD_MS = 3000;
-const OUTLINE_FOLLOW_MARGIN = 48;
-const OUTLINE_FOLLOW_ROWS_UP = 2;
-const OUTLINE_FOLLOW_FLIGHT_MS = 600;
-let OUTLINE_MARKED = -1,
-  OUTLINE_SNAP = true,
-  OUTLINE_FOLLOW_DUE = false,
-  OUTLINE_FOLLOW_TIMER = 0,
-  OUTLINE_OVER = false,
-  OUTLINE_HANDLED = -Infinity,
-  OUTLINE_SHOWN = false,
-  OUTLINE_AIM = null;
-function outlineRevealTop(
-  scrollTop,
-  viewHeight,
-  contentHeight,
-  top,
-  bottom,
-  margin,
-  head,
-  cover = 0,
-  near = top,
-  group = top,
-) {
-  const room = Math.max(0, Math.min(margin, (viewHeight - cover - (bottom - top)) / 2)),
-    edge = scrollTop + cover;
-  if (top >= edge + room - 0.5 && bottom <= scrollTop + viewHeight - room + 0.5) return null;
-  const fits = (landing) => landing < top - room && bottom + room - landing <= viewHeight - cover;
-  const up = top < edge + room || bottom - top > viewHeight - cover,
-    want = up
-      ? Math.min(top - room, fits(near) ? near : top, fits(group) ? group : top) - cover
-      : bottom - viewHeight + room;
-  const to = Math.round(
-    Math.max(
-      0,
-      Math.min(contentHeight - viewHeight, up && want <= head && bottom + room <= viewHeight + 0.5 ? 0 : want),
-    ),
-  );
-  return to === Math.round(scrollTop) ? null : to;
-}
-function outlineFiltered() {
-  return !!$('#outline-search').value.trim();
-}
-function outlineHeld() {
-  const focused = document.activeElement;
-  const onRow = !!focused && !!focused.closest('#outline-items');
-  return (
-    outlineFiltered() ||
-    OUTLINE_OVER ||
-    $('#outline-grip').classList.contains('on') ||
-    performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS ||
-    (onRow && document.documentElement.dataset.input === 'key')
-  );
-}
-function outlineFollow(open) {
-  if (document.body.classList.contains('outline-collapsed') || BAND === LAYOUT_BAND.PHONE) return;
-  if (open ? outlineFiltered() : outlineHeld()) {
-    OUTLINE_FOLLOW_DUE = true;
-    outlineFollowLater();
-    return;
-  }
-  const list = $('#outline-items'),
-    row = list.querySelector('.ol-active');
-  if (!row) return;
-  const jump = !!open || OUTLINE_SNAP || REDUCED_MOTION_QUERY.matches;
-  OUTLINE_FOLLOW_DUE = false;
-  OUTLINE_SNAP = false;
-  const box = $('#outline'),
-    panelRect = box.getBoundingClientRect(),
-    rowRect = row.getBoundingClientRect(),
-    now = performance.now(),
-    scrollTop = box.scrollTop;
-  const from = panelRect.top + box.clientTop - scrollTop,
-    at = !jump && OUTLINE_AIM && now - OUTLINE_AIM.at < OUTLINE_FOLLOW_FLIGHT_MS ? OUTLINE_AIM.top : scrollTop;
-  const over = (start) => {
-    for (let k = 0; k < OUTLINE_FOLLOW_ROWS_UP && start.previousElementSibling; k++)
-      start = start.previousElementSibling;
-    return start.getBoundingClientRect().top - from;
-  };
-  const entry = OUTLINE_ENTRIES[Number(row instanceof HTMLElement ? row.dataset.index : undefined)],
-    sectionHead = entry && entry.up >= 0 ? list.querySelector('[data-index="' + entry.up + '"]') : null;
-  const foot = outlineFoot(panelRect),
-    viewHeight = box.clientHeight,
-    to = outlineRevealTop(
-      at,
-      viewHeight - foot,
-      box.scrollHeight - foot,
-      rowRect.top - from,
-      rowRect.bottom - from,
-      OUTLINE_FOLLOW_MARGIN,
-      list.getBoundingClientRect().top - from,
-      $('#outline-find').offsetHeight,
-      over(row),
-      sectionHead ? over(sectionHead) : undefined,
-    );
-  if (to === null) return;
-  const land = jump || Math.abs(to - scrollTop) > viewHeight;
-  OUTLINE_AIM = land ? null : { top: to, at: now };
-  box.scrollTo({ top: to, behavior: land ? 'auto' : scrollMotion() });
-}
-function outlineFoot(panelRect) {
-  if (BAND !== LAYOUT_BAND.TABLET_SHEET) return 0;
-  const rect = $('#right').getBoundingClientRect();
-  if (!rect.height || rect.left >= panelRect.right || rect.right <= panelRect.left || rect.bottom <= panelRect.top)
-    return 0;
-  return Math.max(0, panelRect.bottom - rect.top);
-}
-function outlineFollowLater() {
-  clearTimeout(OUTLINE_FOLLOW_TIMER);
-  const left = OUTLINE_HANDLED + OUTLINE_FOLLOW_HOLD_MS - performance.now();
-  if (left > 0) OUTLINE_FOLLOW_TIMER = setTimeout(outlineCatchUp, left + 16);
-}
-function outlineCatchUp() {
-  if (OUTLINE_FOLLOW_DUE) outlineFollow();
-}
-function destinationTop(destination) {
-  const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
-  return typeof top === 'number' ? top : null;
-}
-function destinationFraction(destination, view) {
-  const top = destinationTop(destination);
-  if (top === null || !view) return 0;
-  const [, at] = viewportPoint(view, destinationLeft(destination) ?? 0, top);
-  return Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0;
-}
-function destinationLeft(destination) {
-  const left = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[2] : null;
-  return typeof left === 'number' ? left : null;
-}
-function outlineIndexAt(entries, page, frac) {
-  const at = (entry) => entry.frac || 0,
-    deep = (entry) => entry.depth || 0,
-    above = (entry) => entry.page < page || (entry.page === page && at(entry) <= frac + 1e-6);
-  const leftEdge = (entry) => (typeof entry.x === 'number' ? entry.x : null),
-    edgeAt = (entry) => (typeof entry.x === 'number' ? entry.x : NaN),
-    sameLeftEdge = (first, second) => {
-      const firstEdge = leftEdge(first),
-        secondEdge = leftEdge(second);
-      return firstEdge === null || secondEdge === null
-        ? firstEdge === secondEdge
-        : Math.abs(firstEdge - secondEdge) <= 1e-3;
-    };
-  let top = 0;
-  for (const entry of entries) if (above(entry) && entry.page > top) top = entry.page;
-  if (!top) {
-    let first = -1;
-    entries.forEach((entry, index) => {
-      if (first < 0 || entry.page < entries[first].page) first = index;
-    });
-    return first;
-  }
-  const spotWinner = new Map();
-  entries.forEach((entry, index) => {
-    if (entry.page !== top || !above(entry)) return;
-    const key = at(entry) + '|' + (leftEdge(entry) === null ? '-' : leftEdge(entry)),
-      winner = spotWinner.get(key);
-    if (winner === undefined || deep(entry) > deep(entries[winner])) spotWinner.set(key, index);
-  });
-  const winners = [...spotWinner.values()].sort((first, second) => second - first);
-  const byAt = winners.slice().sort((first, second) => at(entries[first]) - at(entries[second]) || first - second),
-    byLeftEdge = winners
-      .filter((index) => Number.isFinite(leftEdge(entries[index])))
-      .sort((first, second) => edgeAt(entries[first]) - edgeAt(entries[second]) || first - second);
-  const near = (list, key, value, tolerance) => {
-    const lower = (target) => {
-      let low = 0,
-        high = list.length;
-      while (low < high) {
-        const middle = (low + high) >> 1;
-        if (key(entries[list[middle]]) < target) low = middle + 1;
-        else high = middle;
-      }
-      return low;
-    };
-    return [lower(value - tolerance * 1.001), lower(value + tolerance * 1.001)];
-  };
-  const beats = (other, index) =>
-    deep(entries[other]) > deep(entries[index]) || (deep(entries[other]) === deep(entries[index]) && other < index);
-  const outranked = (index) => {
-    const entry = entries[index];
-    let list = byAt,
-      [low, high] = near(byAt, at, at(entry), 1e-6);
-    if (Number.isFinite(leftEdge(entry))) {
-      const [edgeLow, edgeHigh] = near(byLeftEdge, edgeAt, edgeAt(entry), 1e-3);
-      if (edgeHigh - edgeLow < high - low) {
-        list = byLeftEdge;
-        low = edgeLow;
-        high = edgeHigh;
-      }
-    }
-    for (let position = low; position < high; position++) {
-      const other = list[position];
-      if (
-        other !== index &&
-        Math.abs(at(entry) - at(entries[other])) <= 1e-6 &&
-        sameLeftEdge(entry, entries[other]) &&
-        beats(other, index)
-      )
-        return true;
-    }
-    return false;
-  };
-  for (const i of winners) if (!outranked(i)) return i;
-  return -1;
-}
-let OUTLINE_PINNED = null,
-  OUTLINE_PICK_WAIT = 0;
-const OUTLINE_PICK_SETTLE_MS = 250;
-function pickOutline(index) {
-  if (isMarkdownDoc()) {
-    pageMarkdown().goToHeading(index);
-    return;
-  }
-  const entry = OUTLINE_ENTRIES[index];
-  if (!entry) return;
-  OUTLINE_SELECTED = index;
-  OUTLINE_ACTIVE_PAGE = entry.page;
-  OUTLINE_PINNED = { index: index, page: entry.page, reached: false };
-  outlinePickWait();
-  markOutline();
-  updateSectionStrip();
-  pageChanges().setMode('manuscript');
-  const top = outlinePickTop(entry);
-  if (top === null) {
-    arrivePage(entry.page);
-    return;
-  }
-  glideTo(top);
-  arrivalWatch(() => outlinePickTop(entry));
-}
-function outlinePickTop(entry) {
-  const pageBox = document.getElementById('p' + entry.page),
-    docEntry = docInfo(DOC);
-  if (!pageBox || !(entry.frac > 0) || (docEntry && isFigureKind(docEntry.kind))) return null;
-  return spotTop(pageBox, entry.frac, OUTLINE_PICK_GAP);
-}
-function outlinePickWait() {
-  clearTimeout(OUTLINE_PICK_WAIT);
-  if (OUTLINE_PINNED && !OUTLINE_PINNED.reached)
-    OUTLINE_PICK_WAIT = setTimeout(outlinePickRest, OUTLINE_PICK_SETTLE_MS);
-}
-function outlinePickRest() {
-  const pin = OUTLINE_PINNED;
-  if (!pin || pin.reached) return;
-  if (jumpOnItsWay()) {
-    outlinePickWait();
-    return;
-  }
-  updateSectionStrip();
-  if (!pin.reached) dropOutlinePick();
-}
-function dropOutlinePick() {
-  clearTimeout(OUTLINE_PICK_WAIT);
-  if (!OUTLINE_PINNED || OUTLINE_PINNED.reached) return;
-  OUTLINE_PINNED = null;
-  updateSectionStrip();
-}
-function updateSectionStrip() {
-  if (isMarkdownDoc()) {
-    pageMarkdown().updateStrip();
-    return;
-  }
-  const spot = readingSpot(),
-    page = spot ? spot.page : 1,
-    frac = spot ? spot.frac : 0;
-  const pin = OUTLINE_PINNED;
-  if (pin && pin.page === page) {
-    pin.reached = true;
-    clearTimeout(OUTLINE_PICK_WAIT);
-  } else if (pin && pin.reached && !jumpOnItsWay()) OUTLINE_PINNED = null;
-  const selected =
-    OUTLINE_PINNED && OUTLINE_PINNED.page === page ? OUTLINE_PINNED.index : outlineIndexAt(OUTLINE_ENTRIES, page, frac);
-  if (selected !== OUTLINE_SELECTED || page !== OUTLINE_ACTIVE_PAGE) {
-    OUTLINE_ACTIVE_PAGE = page;
-    OUTLINE_SELECTED = selected;
-    markOutline();
-  }
-  const entry = OUTLINE_ENTRIES[OUTLINE_SELECTED];
-  $('#section-current').textContent = entry
-    ? (entry.number ? entry.number + '  ' : '') + entry.title
-    : translate('원고');
-  const pageCount = META && META.pages ? META.pages.length : 0,
-    pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
-  $('#section-page-t').textContent = pageText;
-  $('#nav-page-text').textContent = pageText;
-  const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
-  $('#section-page').setAttribute('aria-label', name);
-  $('#nav-page').setAttribute('aria-label', name);
-  drawPos();
-}
-function updateSectionStripSoon() {
-  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
-}
-function outlineRows(box) {
-  return findAll(box, 'button[data-act="outline-page"]', HTMLElement);
-}
-function outlineFilter(field, box, status) {
-  const input = field,
-    keyed = () => {
-      document.documentElement.dataset.input = 'key';
-    },
-    mine = (event) =>
-      !(imeKey(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey);
-  field.addEventListener('input', () => {
-    outlineList(box, input.value);
-    outlineSay(box, input.value, status);
-  });
-  field.addEventListener('keydown', (event) => {
-    if (!mine(event) || (event.key !== 'Enter' && event.key !== 'ArrowDown')) return;
-    if (event.key === 'Enter' && !input.value.trim()) return;
-    const first = outlineRows(box)[0];
-    if (!first) return;
-    event.preventDefault();
-    keyed();
-    first.focus();
-    if (event.key === 'Enter') first.click();
-  });
-  box.addEventListener('keydown', (event) => {
-    const target = eventElement(event),
-      row = target ? target.closest('button[data-act="outline-page"]') : null;
-    if (!(row instanceof HTMLElement) || !mine(event)) return;
-    const rows = outlineRows(box),
-      at = rows.indexOf(row);
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      keyed();
-      field.focus();
-    } else if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      keyed();
-      if (rows[at + 1]) rows[at + 1].focus();
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      keyed();
-      if (at > 0) rows[at - 1].focus();
-      else field.focus();
-    }
-  });
-}
-function outlineSay(box, filterText, status) {
-  const count = outlineRows(box).length,
-    words = !String(filterText || '').trim()
-      ? ''
-      : count
-        ? translateTemplate('결과 {n}개', { n: count })
-        : translate('찾은 장·절이 없습니다.');
-  if (status.textContent !== words) status.textContent = words;
-}
-outlineFilter($('#outline-search'), $('#outline-items'), $('#outline-sr'));
-outlineFilter($('#ns-outline-search'), $('#ns-outline-items'), $('#ns-outline-sr'));
-$('#ns-outline-search').addEventListener('input', () => {
-  refitFilteredSheet();
-});
-(function () {
-  const box = $('#outline'),
-    grip = $('#outline-grip'),
-    handled = () => {
-      OUTLINE_HANDLED = performance.now();
-      OUTLINE_AIM = null;
-    };
-  for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'touchmove', 'keydown'])
-    box.addEventListener(eventType, handled, { passive: true });
-  box.addEventListener(
-    'scroll',
-    () => {
-      if (performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS) handled();
-    },
-    { passive: true },
-  );
-  box.addEventListener(
-    'scrollend',
-    () => {
-      OUTLINE_AIM = null;
-    },
-    { passive: true },
-  );
-  box.addEventListener('pointerenter', (event) => {
-    if (event.pointerType !== 'touch') OUTLINE_OVER = true;
-  });
-  box.addEventListener('pointerleave', (event) => {
-    if (event.pointerType !== 'touch') {
-      OUTLINE_OVER = false;
-      outlineCatchUp();
-    }
-  });
-  box.addEventListener('focusout', () => {
-    setTimeout(outlineCatchUp, 0);
-  });
-  for (const eventType of ['pointerdown', 'pointerup', 'pointercancel', 'keydown'])
-    grip.addEventListener(eventType, () => {
-      handled();
-      if (OUTLINE_FOLLOW_DUE) outlineFollowLater();
-    });
-  document.addEventListener(
-    'pointerdown',
-    () => {
-      if (OUTLINE_FOLLOW_DUE) setTimeout(outlineCatchUp, 0);
-    },
-    true,
-  );
-  $('#outline-search').addEventListener('input', () => {
-    handled();
-    OUTLINE_FOLLOW_DUE = true;
-    outlineFollowLater();
-  });
-  if (window.ResizeObserver)
-    new ResizeObserver(([event]) => {
-      const shown = event.contentRect.height > 0;
-      if (!shown) {
-        OUTLINE_OVER = false;
-        OUTLINE_AIM = null;
-      }
-      if (shown && !OUTLINE_SHOWN) outlineFollow(true);
-      OUTLINE_SHOWN = shown;
-    }).observe(box);
-  if (window.ResizeObserver) {
-    const find = $('#outline-find');
-    new ResizeObserver(() => {
-      box.style.scrollPaddingTop = find.offsetHeight + 'px';
-    }).observe(find);
-  }
-})();
-$('#left').addEventListener(
-  'scroll',
-  () => {
-    if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
-    updateSectionStripSoon();
-  },
-  { passive: true },
-);
-for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
-  $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
-window.addEventListener('keydown', (event) => {
-  const focused = document.activeElement;
-  if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
-    dropOutlinePick();
-});
-function setOutlineBuild(value) {
-  OUTLINE_BUILD = value;
-  return value;
-}
-function setOutlineCut(value) {
-  OUTLINE_CUT = value;
-  return value;
-}
-function setOutlineDoc(value) {
-  OUTLINE_DOC = value;
-  return value;
-}
-function setOutlineEntries(value) {
-  OUTLINE_ENTRIES = value;
-  return value;
-}
-function setOutlineSelected(value) {
-  OUTLINE_SELECTED = value;
-  return value;
-}
-
-function searchFold(text) {
-  const plain = {
-      '\u2018': "'",
-      '\u2019': "'",
-      '\u201A': "'",
-      '\u201C': '"',
-      '\u201D': '"',
-      '\u201E': '"',
-    },
-    folded = [],
-    at = [];
-  text = String(text);
-  const cluster =
-    /[\u1100-\u115F\uA960-\uA97C]+[\u1160-\u11A7\uD7B0-\uD7C6]*[\u11A8-\u11FF\uD7CB-\uD7FB]*\p{M}*|\s+|[^]\p{M}*/gu;
-  for (const match of text.matchAll(cluster)) {
-    const clusterText = /^\s+$/.test(match[0])
-      ? ' '
-      : match[0]
-          .normalize('NFKC')
-          .toLowerCase()
-          .replace(/[\u0000-\u0008\u000E-\u001F\u007F\u00AD\u200B-\u200D\u2060\uFEFF]/g, '')
-          .replace(/[\u2018\u2019\u201A\u201C\u201D\u201E]/g, (quote) => plain[quote])
-          .replace(/[\u2010-\u2015\u2212]/g, '-')
-          .replace(/\s+/g, ' ');
-    for (let k = 0; k < clusterText.length; k++) {
-      if (clusterText[k] === ' ' && folded[folded.length - 1] === ' ') continue;
-      folded.push(clusterText[k]);
-      at.push(match.index);
-    }
-  }
-  at.push(text.length);
-  return { t: folded.join(''), at };
-}
-
 
 function searchLines(items) {
   const rows = [];
-  let row = [];
+  let row = [],
+    direction = 0;
   items.forEach((item, index) => {
     if (typeof item.str !== 'string') return;
     const matrix = Array.isArray(item.transform) && item.transform.length === 6 ? item.transform : [0, 0, 0, 0, 0, 0];
@@ -10443,6 +9825,15 @@ function searchLines(items) {
       ok = size > 0 && Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) <= SLANT_MAX * runScale * size;
     const runX = ok ? matrix[0] / runScale : 1,
       runY = ok ? matrix[1] / runScale : 0;
+    const angle = Math.round((Math.atan2(runY, runX) * 180) / Math.PI);
+    if (ok && item.str.trim()) {
+      const turned = Math.abs(angle - direction) % 360;
+      if (row.length && Math.min(turned, 360 - turned) >= TURN_MIN) {
+        rows.push(row);
+        row = [];
+      }
+      direction = angle;
+    }
     row.push({
       i: index,
       it: item,
@@ -10451,7 +9842,7 @@ function searchLines(items) {
       w: Number(item.width) || 0,
       y: matrix[5] * runX - matrix[4] * runY,
       size,
-      ang: Math.round((Math.atan2(runY, runX) * 180) / Math.PI),
+      ang: angle,
     });
     if (item.hasEOL) {
       rows.push(row);
@@ -10461,9 +9852,18 @@ function searchLines(items) {
   if (row.length) rows.push(row);
   const numbers = searchNumbers(rows),
     lines = [];
-  rows.forEach((rowItems) => {
+  rows.forEach((written) => {
+    const rowItems = searchReading(written);
     const mine = [];
     const rightToLeft = rowItems.some((rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl');
+    const inkBefore = (place, index) =>
+      rowItems
+        .slice(index)
+        .reduce(
+          (nearest, { it: item, x, w: width }) =>
+            item.str.trim() && x + width <= place ? Math.max(nearest, x + width) : nearest,
+          rowItems[index].x + rowItems[index].w,
+        );
     let raw = '',
       parts = [],
       pieceBox = null;
@@ -10487,7 +9887,7 @@ function searchLines(items) {
       parts = [];
       pieceBox = null;
     };
-    rowItems.forEach((rowItem) => {
+    rowItems.forEach((rowItem, index) => {
       if (rowItem.it.str.trim()) {
         if (
           numbers.has(rowItem) ||
@@ -10496,7 +9896,8 @@ function searchLines(items) {
             rowItem.ok &&
             rowItem.ang === pieceBox.ang &&
             (rowItem.x - pieceBox.x1 > pieceBox.size ||
-              pieceBox.x0 - (rowItem.x + rowItem.w) > (rightToLeft ? pieceBox.size : 0)))
+              pieceBox.x0 - (rightToLeft ? inkBefore(pieceBox.x0, index) : rowItem.x + rowItem.w) >
+                (rightToLeft ? pieceBox.size : 0)))
         )
           end();
         if (!pieceBox)
@@ -10523,15 +9924,49 @@ function searchLines(items) {
       }
     });
     end(rowItems.some((rowItem) => numbers.has(rowItem)));
-    if (mine.filter((linePiece) => !linePiece.margin).length > 1)
+    const text = mine.filter((linePiece) => !linePiece.margin);
+    if (text.length > 1)
       mine.forEach((linePiece) => {
         linePiece.plain = false;
       });
+    if (text.length === 2 && SEARCH_MARK.test(text[0].t.trim())) text[1].hang = true;
     lines.push(...mine);
   });
   return lines;
 }
+function searchReading(row) {
+  const isRight = (rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl',
+    inked = row.filter((rowItem) => rowItem.it.str.trim()),
+    right = inked.filter(isRight),
+    letters = (of) => of.reduce((sum, rowItem) => sum + rowItem.it.str.trim().length, 0);
+  if (right.length < 2 || !row.every((rowItem) => rowItem.ok && rowItem.ang === row[0].ang)) return row;
+  if (letters(right) * 2 <= letters(inked)) return row;
+  const onwards = right.filter((rowItem, index) => index > 0 && rowItem.x > right[index - 1].x).length;
+  if (onwards * 2 <= right.length - 1) return row;
+  const read = [];
+  let run = [];
+  for (const rowItem of row.filter((one) => one.it.str).sort((one, other) => other.x - one.x)) {
+    if (rowItem.it.str.trim() && !isRight(rowItem)) {
+      run.push(rowItem);
+      continue;
+    }
+    if (!isRight(rowItem) && run.length) {
+      run.push(rowItem);
+      continue;
+    }
+    read.push(...searchTurned(run), rowItem);
+    run = [];
+  }
+  return [...read, ...searchTurned(run)];
+}
+function searchTurned(run) {
+  let end = run.length;
+  while (end > 0 && !run[end - 1].it.str.trim()) end--;
+  return [...run.slice(0, end).reverse(), ...run.slice(end)];
+}
+const SEARCH_MARK = /^(?:[^\p{L}\p{N}]|[[(]?(?:\d+(?:\.\d+)*|\p{L}{1,3})[\])]?[.:]?)$/u;
 const SLANT_MAX = 0.5;
+const TURN_MIN = 60;
 function searchHeight(matrix) {
   const runScale = Math.hypot(matrix[0], matrix[1]);
   return runScale > 0 ? (matrix[0] * matrix[3] - matrix[1] * matrix[2]) / runScale : 0;
@@ -10752,12 +10187,53 @@ function searchEdges(
       : { l: edge, r: col[sideIndex], col: sideIndex, blk: edges };
   });
 }
+const SEARCH_RAGGED = Object.freeze({ WIDTH: 15, LINES: 3, PAIRS: 3, TURN: 2.5, SPACE: 0.25 });
+function searchRagged(lines, index) {
+  const line = lines[index - 1],
+    next = lines[index],
+    { box } = line,
+    nextBox = next.box;
+  if (!box || !nextBox || box.x1 - box.x0 <= SEARCH_RAGGED.WIDTH * box.size) return false;
+  const pitch = (box.y - nextBox.y) / box.size,
+    turn = SEARCH_RAGGED.TURN * box.size,
+    text = next.t.trim();
+  if (pitch < 0.99 || pitch > SEARCH_PITCH.MOST || Math.abs(nextBox.x0 - box.x0) > turn) return false;
+  if (/[.:;!?\u3002\u2026]['")\]]*$/.test(line.t.trimEnd())) return false;
+  if (/^(?:[^\p{L}\p{N}\s('"[{<]|\(?[\p{L}\p{N}]{1,3}[.)]\s|\d+[-.)]?\s|\[\d)/u.test(text)) return false;
+  const alike = (other) =>
+      other.plain && !!other.box && other.box.ang === box.ang && Math.abs(other.box.size - box.size) <= 0.1,
+    peers = lines.flatMap((other) =>
+      alike(other) && other.box && Math.abs(other.box.x0 - box.x0) <= turn ? [other.box] : [],
+    ),
+    edge = peers.reduce((most, other) => Math.max(most, other.x1), -Infinity),
+    word = Math.min(
+      ((nextBox.x1 - nextBox.x0) * text.split(' ')[0].length) / text.length,
+      SEARCH_RAGGED.WIDTH * box.size,
+    );
+  if (peers.length < SEARCH_RAGGED.LINES || box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge) return false;
+  if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
+  let pairs = 0,
+    right = -Infinity;
+  for (let k = 1; k < lines.length; k++) {
+    const above = lines[k - 1].box,
+      below = lines[k].box;
+    if (!above || !below || k === index || !alike(lines[k - 1]) || !alike(lines[k])) continue;
+    if (Math.abs((above.y - below.y) / box.size - pitch) > SEARCH_PITCH.SAME) continue;
+    if (above.x1 - above.x0 < SEARCH_PITCH.WIDTH * box.size || Math.abs(above.x0 - below.x0) > SEARCH_EDGE_POINTS)
+      continue;
+    pairs++;
+    right = Math.max(right, above.x1, below.x1);
+  }
+  if (nextBox.x1 - right > SEARCH_EDGE_POINTS) return false;
+  return pairs >= SEARCH_RAGGED.PAIRS;
+}
 function searchJoin(
   line,
   next,
   lineEdges,
   nextEdges,
   wide = [],
+  ragged = () => false,
 ) {
   const lineBox = line.box,
     nextBox = next.box;
@@ -10766,8 +10242,9 @@ function searchJoin(
     !nextBox ||
     !lineEdges ||
     !nextEdges ||
-    !line.plain ||
+    !(line.plain || line.hang) ||
     !next.plain ||
+    (line.hang && Math.abs(lineBox.x0 - nextBox.x0) > SEARCH_EDGE_POINTS) ||
     lineBox.ang !== nextBox.ang ||
     Math.abs(lineBox.size - nextBox.size) > 0.1
   )
@@ -10781,6 +10258,7 @@ function searchJoin(
     starts = (x, edges, size) =>
       x - edges.l <= SEARCH_EDGE_POINTS ||
       (x - edges.l >= 0.9 * size - rounding && x - edges.l <= 2.5 * size + rounding);
+  let joins;
   if (pitch > SEARCH_PITCH.JOIN * lineBox.size + rounding) {
     const reaches = wide.some(
       (column) =>
@@ -10788,19 +10266,27 @@ function searchJoin(
         Math.abs(column.right - lineBox.x1) <= SEARCH_EDGE_POINTS &&
         nextBox.x1 - column.right <= SEARCH_EDGE_POINTS,
     );
-    if (!reaches || Math.abs(nextBox.x0 - lineBox.x0) > 2.5 * lineBox.size + rounding) return SEARCH_BREAK.HARD;
-  } else if (
-    pitch < lineBox.size - rounding ||
-    lineEdges.r - lineBox.x1 > SEARCH_EDGE_POINTS ||
-    !starts(lineBox.x0, lineEdges, lineBox.size) ||
-    !starts(nextBox.x0, nextEdges, nextBox.size)
-  )
-    return SEARCH_BREAK.HARD;
+    joins = reaches && Math.abs(nextBox.x0 - lineBox.x0) <= 2.5 * lineBox.size + rounding;
+  } else
+    joins =
+      pitch >= lineBox.size - rounding &&
+      lineEdges.r - lineBox.x1 <= SEARCH_EDGE_POINTS &&
+      (line.hang || (starts(lineBox.x0, lineEdges, lineBox.size) && starts(nextBox.x0, nextEdges, nextBox.size)));
+  if (!joins && !ragged()) return SEARCH_BREAK.HARD;
   if (/[-\u2010\u00AD]/.test(line.end)) return SEARCH_BREAK.HYPH;
   const lastCharacter = line.t.trimEnd().slice(-1),
     firstCharacter = next.t.trimStart().charAt(0);
   if (lastCharacter === '-') return SEARCH_BREAK.DASH;
   return SEARCH_CJK.test(lastCharacter) || SEARCH_CJK.test(firstCharacter) ? SEARCH_BREAK.CJK : SEARCH_BREAK.SPACE;
+}
+function searchSpaced(text) {
+  const letters = text.split(' ');
+  if (letters.length > 1 && letters.every((letter) => letter.length === 1 && SEARCH_CJK.test(letter)))
+    return letters.join(SEARCH_BREAK.CJK);
+  return text.replace(
+    /(^| )(\p{L}(?: \p{L}){2,})(?= |$)/gu,
+    (_run, head, word) => head + word.replaceAll(' ', SEARCH_BREAK.CJK),
+  );
 }
 function searchFlow(lines) {
   const indexes = lines.map((_, index) => index),
@@ -10813,16 +10299,39 @@ function searchFlow(lines) {
   let flow = '';
   order.forEach((index, place) => {
     const line = lines[index],
-      body = line.t.trim();
+      body = searchSpaced(line.t.trim());
     if (place)
       flow +=
         place < text.length
-          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide)
+          ? searchJoin(page[place - 1], line, edges[place - 1], edges[place], wide, () => searchRagged(page, place))
           : SEARCH_BREAK.HARD;
     rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
     flow += body;
   });
   return { t: flow, rows, order };
+}
+const SEARCH_ACCENTS = new Map([
+  ['\u0300', '`'],
+  ['\u0301', ' ?\u0301'],
+  ['\u0302', '[\\^\u02C6]'],
+  ['\u0303', '(?: ?\u0303|~)'],
+  ['\u0304', ' ?\u0304'],
+  ['\u0306', ' ?\u0306'],
+  ['\u0307', ' ?\u0307'],
+  ['\u0308', ' ?\u0308'],
+  ['\u030A', ' ?\u030A'],
+  ['\u030B', ' ?\u030B'],
+  ['\u030C', '\u02C7'],
+  ['\u0327', ' ?\u0327'],
+  ['\u0328', ' ?\u0328'],
+]);
+function searchCharacter(character) {
+  if (/[\\^$.*+?()[\]{}|]/.test(character)) return '\\' + character;
+  const [letter, mark, more] = character.normalize('NFD'),
+    accent = SEARCH_ACCENTS.get(mark);
+  if (!accent || more) return character;
+  if (/[\u0327\u0328]/.test(mark)) return `(?:${character}|${letter}${accent})`;
+  return `(?:${character}|${accent}${letter === 'i' ? '[i\u0131]' : letter === 'j' ? '[j\u0237]' : letter})`;
 }
 function searchPattern(query) {
   const characters = [...query];
@@ -10833,7 +10342,7 @@ function searchPattern(query) {
       source += '[ \\n\\u0002]';
       return;
     }
-    source += /[\\^$.*+?()[\]{}|]/.test(character) ? '\\' + character : character;
+    source += searchCharacter(character);
     if (index < characters.length - 1 && characters[index + 1] !== ' ') source += '(?:\\u0002|-?\\u0003|\\u0004)?';
   });
   return new RegExp(source, 'gu');
@@ -11671,6 +11180,572 @@ function watchSearchDismissal() {
 }
 
 
+
+const SPACE = '[ \\n\\u0002]';
+const NUMBER = '(?:(?:[a-z]{1,2}|[ivxlc]{3,6})(?:- ?|\\.)|[a-z]{1,2})?\\d{1,3}(?:(?:- ?|\\.)\\d{1,3}){0,3}(?!\\d)';
+const ROMAN = '[ivxlc]{1,6}(?![\\p{L}\\p{N}])';
+const KIND_WORDS =
+  '(?:(?<figure>그 ?림|fig(?:ure)?s?(?![a-z])\\.?)|(?<table>표|tables?(?![a-z]))|(?<equation>(?:수|방정)?식|eqn?s?(?![a-z])\\.?|equations?(?![a-z])))';
+const WORD = new RegExp('(?<![\\p{L}\\p{N}])(?<!별 )' + KIND_WORDS, 'gu');
+const FIRST = new RegExp(SPACE + '?(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
+const NEXT = new RegExp('(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
+const PART = /(?: ?\((?<inside>[a-z가나다라마바사])\)|-?(?<letter>[a-z])(?![\p{L}\p{N}]))/uy;
+const COUNTED_END = '(?:[은는이가을를의에로와과도만씩]|(?![\\p{L}\\p{N}]))';
+const COUNTED = new RegExp(
+  '(?:' +
+    SPACE +
+    '?(?:개|장|종|점|건|편|컷|매|칸|줄|행|열|단|쪽|명|가지|페이지|번째|월|일|년|차)|회|배|번|차원|단계|시간|분|초|살|권|곳|문항|종류)' +
+    COUNTED_END,
+  'uy',
+);
+const AMOUNT = new RegExp(
+  SPACE +
+    '?(?:(?:[kmcg]?(?:hz|pa|wh)|kg|mg|km|cm|mm|ml|kw|mw|db|ppm)(?![\\p{L}\\p{N}])|[℃°])|' +
+    SPACE +
+    '(?:times|percent|people)(?![a-z])',
+  'uy',
+);
+const LIST_COUNTED = new RegExp(
+  SPACE +
+    '(?:others?|more|further|additional|participants|patients|subjects|samples|cases|years|days|hours|minutes|seconds)(?![a-z])',
+  'uy',
+);
+const SUM = /[ \n\u0002]?[+\u00d7*\u00f7=]/uy;
+const PARTICLE =
+  '(?:은|는|이|가|을|를|과|와|의|에|에서|에는|에서는|으로|로|도|만|및|부터|까지|처럼|보다|이나|나)(?![\\p{L}\\p{N}])';
+const LIST_END = new RegExp(
+  '(?:$|(?!' + SPACE + '?[\\p{L}\\p{N}])|' + SPACE + '?(?:' + PARTICLE + '|참조|참고))',
+  'uy',
+);
+const PLURAL_JOIN = new RegExp(
+  '(?:,?' + SPACE + '?(?:and|or|to|&)' + SPACE + '|,' + SPACE + '?|' + SPACE + '?[-~]' + SPACE + '?)',
+  'uy',
+);
+const COMPOUND_NEXT = new RegExp(PLURAL_JOIN.source + '\\d{1,3}[-.]\\d', 'uy');
+const KOREAN_JOIN = new RegExp(
+  '(?:,' + SPACE + '?|~|-(?=\\()|' + SPACE + '?및' + SPACE + '|[과와]' + SPACE + ')',
+  'uy',
+);
+const ELSEWHERE_BEFORE = new RegExp(
+  '(?:(?<!\\p{L})(?:supp(?:l|lement(?:ary|al)?)?\\.?|supporting|extended data|online|보충)' +
+    '(?: ?(?:information|materials?|data|자료))?|[\\])]의|et al\\.?의|등의|\\[\\d[\\d, -]*\\]|\\((?:19|20)\\d\\d[a-z]?\\))' +
+    SPACE +
+    '?$',
+  'u',
+);
+const CITED_BEFORE = /(?:\[(?:\d|[\p{L}+]+\d\d(?!\d))[^[\];]*|\([^();]*\p{L}\.?,? ?(?:19|20)\d\d(?!\d)[^();]*)$/u;
+const ARTICLE_BEFORE = /(?<!\p{L})(?:an?|per|each|every)[ \n\u0002]$/u;
+const CONTEXT = 80;
+const ELSEWHERE_AFTER = new RegExp(
+  SPACE +
+    '(?:of|in|from)' +
+    SPACE +
+    '(?:\\[|(?:the' +
+    SPACE +
+    '|our' +
+    SPACE +
+    ')?(?:refs?|references?|supplement(?:ary|al)?|supporting|extended data|online|their)(?![a-z]))',
+  'uy',
+);
+const AUTHOR = "\\p{Lu}[\\p{L}'’-]*";
+const AUTHORS_AFTER = new RegExp(
+  SPACE +
+    '(?:of|in|from)' +
+    SPACE +
+    AUTHOR +
+    '(?:(?:,|,?' +
+    SPACE +
+    '(?:and|&))?' +
+    SPACE +
+    AUTHOR +
+    '){0,4}(?:,?' +
+    SPACE +
+    'et al|,?' +
+    SPACE +
+    '?(?:\\(?(?:19|20)\\d\\d|\\[\\d))',
+  'uy',
+);
+
+function matchAt(pattern, text, place) {
+  pattern.lastIndex = place;
+  return pattern.exec(text);
+}
+
+function labelOf(number) {
+  return number.replace(/ /g, '');
+}
+
+function isCapital(printed, place) {
+  return /^\p{Lu}/u.test(printed.slice(place, place + 2));
+}
+
+function mentionsIn(text, printed = text) {
+  const found = [];
+  WORD.lastIndex = 0;
+  for (let word = WORD.exec(text); word; word = WORD.exec(text)) {
+    const kind = word.groups?.figure ? 'figure' : word.groups?.table ? 'table' : 'equation';
+    const after = WORD.lastIndex;
+    const first = matchAt(FIRST, text, after);
+    if (!first?.groups) continue;
+    const { open, number, roman } = first.groups;
+    if (roman && !(isCapital(printed, word.index) && isCapital(printed, FIRST.lastIndex - roman.length))) continue;
+    if (word[0].length > 1 && word[0].endsWith('식') && !open) continue;
+    const before = text.slice(Math.max(0, word.index - CONTEXT), word.index);
+    if (ELSEWHERE_BEFORE.test(before) || CITED_BEFORE.test(before)) continue;
+    const korean = /\p{Script=Hangul}/u.test(word[0]);
+    const plural = !korean && /s\.?$/.test(word[0]);
+    if (!korean && ARTICLE_BEFORE.test(before)) continue;
+    const read = readNumber(text, FIRST.lastIndex, (number || roman).length, !!open, korean);
+    if (!read || matchAt(AMOUNT, text, read.to) || (kind === 'equation' && !open && matchAt(SUM, text, read.to)))
+      continue;
+    const named = [];
+    const range = plural && !open ? /^(\d+)(- ?)(\d+)$/.exec(number || '') : null;
+    if (range && Number(range[1]) < Number(range[3]) && !matchAt(COMPOUND_NEXT, text, read.to)) {
+      const start = FIRST.lastIndex - number.length;
+      const end = start + range[1].length;
+      named.push({ from: word.index, to: end, number: start, kind, labels: [range[1]] });
+      const last = end + range[2].length;
+      named.push({ from: last, to: read.to, number: last, kind, labels: [range[3]] });
+    } else {
+      named.push({ from: word.index, to: read.to, number: read.number, kind, labels: read.labels });
+    }
+    let place = read.to;
+    while (plural || korean || (kind === 'equation' && open)) {
+      const join = matchAt(plural ? PLURAL_JOIN : KOREAN_JOIN, text, place);
+      if (!join) break;
+      const start = place + join[0].length;
+      const next = matchAt(NEXT, text, start);
+      if (!next?.groups || !!next.groups.open !== !!open || !!next.groups.roman !== !!roman) break;
+      const digits = next.groups.number || next.groups.roman;
+      if (roman && !isCapital(printed, NEXT.lastIndex - digits.length)) break;
+      const more = readNumber(text, NEXT.lastIndex, digits.length, !!open, korean);
+      if (!more || (korean && !open && !matchAt(LIST_END, text, more.to))) break;
+      if (matchAt(AMOUNT, text, more.to) || matchAt(LIST_COUNTED, text, more.to)) break;
+      named.push({ from: start, to: more.to, number: more.number, kind, labels: more.labels });
+      place = more.to;
+    }
+    if (!matchAt(ELSEWHERE_AFTER, text, place) && !matchAt(AUTHORS_AFTER, printed, place)) found.push(...named);
+    WORD.lastIndex = place;
+  }
+  return found;
+}
+
+function readNumber(text, end, length, open, korean) {
+  const label = labelOf(text.slice(end - length, end));
+  let to = end;
+  const after = matchAt(PART, text, to);
+  const part = after?.groups?.letter && /[ivxlc]/.test(after.groups.letter) && !/\d/.test(label) ? null : after;
+  const letter = part?.groups?.letter ?? part?.groups?.inside;
+  if (part && !(open && part.groups?.inside)) to += part[0].length;
+  if (open) {
+    if (text[to] !== ')') return null;
+    to += 1;
+  }
+  if (/^(?:[-.]?\d|,\d{3}(?!\d)|%)/.test(text.slice(to, to + 5))) return null;
+  if (korean && !open && matchAt(COUNTED, text, to)) return null;
+  const labels = letter && to > end ? [label + letter, label] : [label];
+  return { to, number: end - length, labels };
+}
+
+const BARE = new RegExp(
+  '^[ ,;(\\[]*(?:' +
+    KIND_WORDS +
+    SPACE +
+    '?)?\\(?(?:(?<number>' +
+    NUMBER +
+    ')(?<part>[a-z])?|(?<roman>' +
+    ROMAN +
+    '))[ .,;:)\\]]*$',
+  'u',
+);
+function bareLabels(text) {
+  const found = BARE.exec(text)?.groups;
+  if (!found) return null;
+  const label = labelOf(found.number || found.roman);
+  return found.part ? [label + found.part, label] : [label];
+}
+
+
+
+const OPENING = '<[(【〈《「『{';
+const CLOSING = '>])】〉》」』}';
+const START = new RegExp(
+  '^ ?(?<open>[' + OPENING + ']) ?|^ ?',
+  'u',
+);
+const NAMED = new RegExp(
+  KIND_WORDS + '\\.? ?(?:(?<number>' + NUMBER + ')(?<part>[a-z](?![\\p{L}\\p{N}]))?|(?<roman>' + ROMAN + '))',
+  'uy',
+);
+const SENTENCE = new RegExp('^ ?(?:' + PARTICLE + '|(?:참조|참고|같이)(?![\\p{L}\\p{N}]))', 'u');
+const SAYS_AFTER_BRACKET = /^(?:[\p{L}\p{N}.,;:)]| ?(?:은|는|을|를|과|와|의|에|에서|참조|참고)(?![\p{L}\p{N}]))/u;
+const CONTINUED = /^[\s.:|(<[-]*(?:continued|cont[.']|cont(?![a-z])|계속|이어서)/u;
+const CONTINUED_END = /(?:\(|[-–—] ?)(?:continued|cont(?:['’]?d)?\.?|계속|이어서)\)?\.?$/u;
+const LEADERS = /(?:[.·…‥] ?){3,} ?[\divxlc-]{0,8}$/u;
+const PAGE_NUMBER = /^[-( ]*(?:\d{1,4}|[ivxlc]{1,7})[-) ]*$/;
+const EQUATION_NUMBER = new RegExp('^\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+const EQUATION_TAIL = new RegExp('(?<= )\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
+const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
+const SIGN = /[=+−∑∫∏<>≤≥≈±\u00d7·∂√∞∈∉\u2282⊆∪\u2229|]/u;
+const FUNCTION_WORD =
+  /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
+
+function endOf(text) {
+  return text.trimEnd().slice(-40);
+}
+
+function isFormula(text) {
+  return MATH.test(text) && !/\p{L}{3,}|\p{Script=Hangul}{2,}/u.test(text.replace(FUNCTION_WORD, ''));
+}
+
+function leastGap(text) {
+  if (isFormula(text)) return 0.3;
+  const words = text.replace(FUNCTION_WORD, '').match(/\p{L}{3,}|\p{Script=Hangul}{2,}/gu) ?? [];
+  return SIGN.test(text) && words.length <= 1 ? 0.8 : 1.2;
+}
+
+function onOneLine(one, other) {
+  return one.turn === other.turn && Math.abs(one.base - other.base) <= 0.35 * Math.max(one.size, other.size);
+}
+
+function quantile(values, share) {
+  const sorted = [...values].sort((one, other) => one - other);
+  return sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
+}
+
+function pageColumns(rows, pageWidth) {
+  const wide = rows.filter(
+    (row) => row.turn === 0 && row.right - row.left >= 0.25 * pageWidth && row.text.length >= 12,
+  );
+  if (wide.length < 2) return [];
+  const middle = pageWidth / 2;
+  const before = wide.filter((row) => row.right <= middle + 6),
+    after = wide.filter((row) => row.left >= middle - 6);
+  const most = Math.max(before.length, after.length);
+  if (most >= 4 && before.length + after.length >= 0.7 * wide.length) {
+    const left =
+      before.length >= 4
+        ? {
+            left: quantile(
+              before.map((row) => row.left),
+              0.1,
+            ),
+            right: quantile(
+              before.map((row) => row.right),
+              0.9,
+            ),
+          }
+        : null;
+    const right =
+      after.length >= 4
+        ? {
+            left: quantile(
+              after.map((row) => row.left),
+              0.1,
+            ),
+            right: quantile(
+              after.map((row) => row.right),
+              0.9,
+            ),
+          }
+        : null;
+    const mirror = (column) => ({ left: pageWidth - column.right, right: pageWidth - column.left });
+    const pair = left ? [left, right ?? mirror(left)] : right && [mirror(right), right];
+    if (pair && pair[1].left - pair[0].right > 0.12 * pageWidth) return [{ left: pair[0].left, right: pair[1].right }];
+    if (pair) return pair;
+  }
+  return [
+    {
+      left: quantile(
+        wide.map((row) => row.left),
+        0.1,
+      ),
+      right: quantile(
+        wide.map((row) => row.right),
+        0.9,
+      ),
+    },
+  ];
+}
+
+function columnOf(columns, left, right) {
+  if (!columns.length) return null;
+  const all = { left: columns[0].left, right: columns[columns.length - 1].right };
+  if (columns.length === 1) return all;
+  if (left < columns[0].right - 6 && right > columns[1].left + 6) return all;
+  return (left + right) / 2 <= (columns[0].right + columns[1].left) / 2 ? columns[0] : columns[1];
+}
+
+function isAcross(columns, row, other) {
+  if (columns.length < 2) return false;
+  const [first, second] = columns;
+  return (
+    (row.right <= second.left - 6 && other.left >= second.left - 6) ||
+    (row.left >= first.right + 6 && other.right <= first.right + 6)
+  );
+}
+
+function rowAbove(rows, row) {
+  let above = null;
+  for (const other of rows) {
+    if (other === row || other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
+    const drop = row.base - other.base;
+    if (drop > 0.6 * row.size && drop <= 2.6 * row.size && (!above || other.base > above.base)) above = other;
+  }
+  return above;
+}
+
+function linePitch(rows) {
+  const drops = rows.flatMap((row) => {
+    const above = row.right - row.left >= 12 * row.size ? rowAbove(rows, row) : null;
+    return above && Math.abs(above.size - row.size) <= 0.6 ? [(row.base - above.base) / row.size] : [];
+  });
+  return drops.length ? quantile(drops, 0.5) : 2.6;
+}
+
+function goesOn(rows, index, pitch) {
+  const row = rows[index];
+  const above = rowAbove(rows, row);
+  if (!above || Math.abs(above.size - row.size) > 0.6 || above.right - above.left < 8 * row.size) return false;
+  if (row.base - above.base > 1.4 * pitch * row.size) return false;
+  let edge = row.right;
+  for (const other of rows) {
+    if (other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
+    if (Math.abs(other.base - row.base) < 8 * row.size && Math.abs(other.size - row.size) <= 0.6)
+      edge = Math.max(edge, other.right);
+  }
+  const inset = row.left - above.left;
+  return above.right >= edge - 1.2 * row.size && inset >= -2.2 * row.size && inset <= 2.6 * row.size;
+}
+
+function isListed(rows, index, starts, columns) {
+  const row = rows[index];
+  if (LEADERS.test(endOf(row.text))) return true;
+  const numbered = (line) =>
+    rows.some(
+      (other) =>
+        other.left > line.right &&
+        onOneLine(line, other) &&
+        PAGE_NUMBER.test(other.text.trim()) &&
+        !isAcross(columns, line, other),
+    ) || LEADERS.test(endOf(line.text));
+  if (!numbered(row)) return false;
+  return [...starts].some((other) => {
+    const line = rows[other];
+    const distance = Math.abs(line.base - row.base);
+    return other !== index && distance > 0 && distance <= 4 * row.size && numbered(line);
+  });
+}
+
+function captionAt(rows, index, columns) {
+  const { text, printed } = rows[index];
+  const start = START.exec(text);
+  const open = start?.groups?.open;
+  const found = matchAt(NAMED, text, start?.[0].length ?? 0);
+  if (!found?.groups || found.groups.equation) return null;
+  const { figure, number, part, roman } = found.groups;
+  const end = NAMED.lastIndex;
+  const digits = number ? number + (part || '') : roman;
+  if (roman && !(isCapital(printed, found.index) && isCapital(printed, end - roman.length))) return null;
+  const target = {
+    row: index,
+    kind: figure ? ('figure') : ('table'),
+    label: labelOf(digits),
+    printed: labelOf(printed.slice(end - digits.length, end)),
+    end,
+  };
+  let rest = text.slice(end);
+  if (/^[-.]?\d/.test(rest)) return null;
+  let sure = false,
+    form = (open ?? '') + printed.slice(found.index, end - digits.length);
+  if (open) {
+    const close = CLOSING[OPENING.indexOf(open)];
+    const closed = /^ ?(.)/u.exec(rest);
+    if (closed?.[1] !== close) return null;
+    rest = rest.slice(closed[0].length);
+    if (SAYS_AFTER_BRACKET.test(rest)) return null;
+    sure = open !== '(';
+  } else {
+    const mark = /^(?: ?[:|]|\.(?= |$)| ?- (?=[^\s\d]))/u.exec(rest);
+    if (mark) {
+      rest = rest.slice(mark[0].length);
+      form += mark[0];
+      sure = mark[0] !== '.';
+    } else {
+      if (/^[^\s]/u.test(rest) || SENTENCE.test(rest)) return null;
+      const title = printed.slice(end).trimStart();
+      if (title && !/^[\p{Lu}\p{Lo}\p{N}<"“‘'[]/u.test(title)) return null;
+    }
+  }
+  if (CONTINUED.test(rest) || CONTINUED_END.test(endOf(rest))) return null;
+  if (
+    !rest.trim() &&
+    (!titled(rows, index, columns) ||
+      endsParagraph(rows, index) ||
+      (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index)))
+  )
+    return null;
+  return { ...target, sure, form: form.replace(/ /g, '') };
+}
+
+function endsParagraph(rows, index) {
+  const row = rows[index];
+  const above = rowAbove(rows, row);
+  return (
+    !!above &&
+    Math.abs(above.size - row.size) <= 0.1 * row.size &&
+    Math.abs(above.left - row.left) <= 0.3 * row.size &&
+    above.right - above.left >= 8 * row.size &&
+    /\p{L}{2,} \p{L}/u.test(above.text) &&
+    row.base - above.base <= 1.1 * linePitch(rows) * row.size
+  );
+}
+
+function titled(rows, index, columns) {
+  const row = rows[index];
+  const beside = rows.filter(
+    (other) =>
+      other !== row &&
+      onOneLine(row, other) &&
+      Math.abs(other.left - row.left) < 40 * row.size &&
+      !isAcross(columns, row, other),
+  );
+  const next = beside.filter((other) => other.left >= row.right);
+  if (!beside.length) return true;
+  return next.some((other) => other.left - row.right <= 3 * row.size && /\p{L} ?\p{L}/u.test(other.text));
+}
+
+function numberSide(row, column) {
+  const slack = Math.max(4, 0.6 * row.size);
+  if (Math.abs(row.right - column.right) <= slack) return 'right';
+  return Math.abs(row.left - column.left) <= slack ? 'left' : null;
+}
+
+function equationAt(rows, index, columns) {
+  const row = rows[index];
+  if (row.turn !== 0) return null;
+  const text = row.text.trim();
+  const alone = EQUATION_NUMBER.exec(text);
+  const tail = alone ? null : EQUATION_TAIL.exec(endOf(text));
+  const found =
+    alone ?? EQUATION_END.exec(endOf(text)) ?? (tail && isFormula(text.slice(0, -tail[0].length)) ? tail : null);
+  if (!found?.groups) return null;
+  let side = null;
+  for (const at of alone ? ['right', 'left'] : ['right']) {
+    const column =
+      at === 'right'
+        ? columnOf(columns, row.right - row.size, row.right)
+        : columnOf(columns, row.left, row.left + row.size);
+    if (!column || numberSide(row, column) !== at) continue;
+    if (!alone || hasEquation(rows, row, column, at)) side = at;
+    if (side) break;
+  }
+  if (!side) return null;
+  const start = row.text.lastIndexOf('(' + found.groups.label + ')') + 1;
+  const end = start + found.groups.label.length;
+  const printed = labelOf(row.printed.slice(start, end));
+  return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, form: '', end };
+}
+
+function hasEquation(rows, row, column, side) {
+  const right = side === 'right';
+  const beside = rows.filter(
+    (other) =>
+      other !== row &&
+      other.turn === row.turn &&
+      (right
+        ? other.right <= row.left && other.left >= column.left - 6
+        : other.left >= row.right && other.right <= column.right + 6),
+  );
+  const gap = (other) => (right ? row.left - other.right : other.left - row.right);
+  const line = beside.filter((other) => onOneLine(row, other));
+  const crowds = (other) => gap(other) < leastGap(other.text) * row.size;
+  if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || crowds(other))) return false;
+  const near = beside.filter((other) => Math.abs(other.base - row.base) <= 1.5 * row.size);
+  if (right) return near.some((other) => gap(other) >= 2 * row.size || leastGap(other.text) < 1);
+  return (
+    near.some((other) => isFormula(other.text)) && !line.some((other) => /\p{L}{3,} \p{L}{2,} \p{L}/u.test(other.text))
+  );
+}
+
+function targetsOn(rows, pageWidth) {
+  const columns = pageColumns(rows, pageWidth);
+  const captions = rows.flatMap((_, index) => captionAt(rows, index, columns) ?? []);
+  const starts = new Set(captions.map((target) => target.row));
+  const pitch = captions.length ? linePitch(rows) : 0;
+  const kept = captions.filter(
+    (target) => !isListed(rows, target.row, starts, columns) && !goesOn(rows, target.row, pitch),
+  );
+  const alike = (target) => kept.filter((other) => other.form === target.form).length;
+  const own = kept.filter((target) =>
+    kept.every(
+      (other) => other.kind !== target.kind || other.label !== target.label || alike(other) <= alike(target),
+    ),
+  );
+  const equations = rows.flatMap((_, index) => equationAt(rows, index, columns) ?? []);
+  return [...own, ...equations, ...wholeEquations(equations)].sort((one, other) => one.row - other.row);
+}
+
+function wholeEquations(equations) {
+  const groups = new Map();
+  for (const target of equations) {
+    if (!/\d[a-z]$/.test(target.label)) continue;
+    const whole = target.label.slice(0, -1);
+    groups.set(whole, [...(groups.get(whole) ?? []), target]);
+  }
+  return [...groups].flatMap(([label, parts]) => {
+    const letters = new Set(parts.map((part) => part.label));
+    if (letters.size < 2 || letters.size < parts.length || equations.some((target) => target.label === label))
+      return [];
+    const [first] = parts;
+    return [{ ...first, label, printed: first.printed.slice(0, -1), parts: parts.map((part) => part.row) }];
+  });
+}
+
+function likeliest(
+  targets,
+  uses,
+) {
+  if (targets.length === 1) return targets[0];
+  const single = targets.filter((target) => !target.parts);
+  if (!single.length) return targets[0];
+  if (single.length < targets.length) return likeliest(single, uses);
+  const count = (target) => uses.get(target.kind + target.form) ?? 0;
+  const most = targets.reduce((least, target) => Math.max(least, count(target)), 0);
+  const usual = targets.filter((target) => count(target) === most),
+    sure = targets.filter((target) => target.sure);
+  const fitting = sure.length ? usual.filter((target) => target.sure) : usual;
+  return fitting.length === 1 ? fitting[0] : null;
+}
+
+function nameTargets(targets) {
+  const uses = new Map(),
+    groups = new Map();
+  for (const target of targets) {
+    const form = target.kind + target.form,
+      name = target.kind + ' ' + target.label;
+    uses.set(form, (uses.get(form) ?? 0) + 1);
+    const group = groups.get(name);
+    if (group) group.push(target);
+    else groups.set(name, [target]);
+  }
+  return new Map([...groups].map(([name, group]) => [name, likeliest(group, uses)]));
+}
+
+function chooseTarget(
+  named,
+  kind,
+  labels,
+) {
+  for (const label of labels) {
+    const target = named.get(kind + ' ' + label);
+    if (target !== undefined) return target;
+  }
+  return null;
+}
+
+
 const IDENTITY = [1, 0, 0, 1, 0, 0];
 const SAME_SPOT = 0.05;
 const SAME_END = 0.05;
@@ -11905,6 +11980,1080 @@ async function readGlyphPage(
   } finally {
     releasePageData(page);
   }
+}
+
+
+
+const REFERENCE_LIMIT = Object.freeze({
+  PAGES: 1000,
+  LETTERS: 4_000_000,
+  READING: 60_000,
+});
+const REST = 250,
+  RECHECK = 120;
+const INDEXES = new WeakMap();
+let touched = 0;
+
+function pageRows(page) {
+  const rows = [],
+    lines = [],
+    places = [];
+  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = page.vt;
+  page.lines.forEach((line, index) => {
+    const { box } = line;
+    if (!box || !(box.x1 > box.x0)) return;
+    const angle = (box.ang * Math.PI) / 180;
+    const shown = (along, up) => {
+      const x = along * Math.cos(angle) - up * Math.sin(angle),
+        y = along * Math.sin(angle) + up * Math.cos(angle);
+      return [scaleX * x + skewX * y + offsetX, skewY * x + scaleY * y + offsetY];
+    };
+    const [startX, startY] = shown(box.x0, box.y),
+      [endX, endY] = shown(box.x1, box.y);
+    const length = Math.hypot(endX - startX, endY - startY),
+      size = (box.size * length) / (box.x1 - box.x0);
+    const runX = (endX - startX) / length,
+      runY = (endY - startY) / length;
+    const [topX, topY] = shown(box.x1, box.y + box.size);
+    const letters = line.parts.map((part) => page.items[part.i].str).join('');
+    rows.push({
+      text: line.t,
+      printed: line.at
+        .slice(0, line.t.length)
+        .map((place) => letters[place] ?? ' ')
+        .join(''),
+      left: startX * runX + startY * runY,
+      right: endX * runX + endY * runY,
+      base: startY * runX - startX * runY,
+      size,
+      turn: Math.round((Math.atan2(-runY, runX) * 180) / Math.PI) || 0,
+    });
+    lines.push(index);
+    places.push({
+      left: Math.min(startX, endX, topX),
+      right: Math.max(startX, endX, topX),
+      top: Math.min(startY, endY, topY),
+      bottom: Math.max(startY, endY, topY),
+    });
+  });
+  return { rows, lines, places };
+}
+
+function pageMentions(page, { rows, lines }) {
+  const printed = page.flow.t.split('');
+  rows.forEach((row, index) => {
+    const { at, cut, n: length } = page.flow.rows[lines[index]];
+    for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
+  });
+  return mentionsIn(page.flow.t, printed.join(''));
+}
+
+function pageReferences(page, number) {
+  const { rows, lines, places } = pageRows(page);
+  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
+  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
+  let line = 0;
+  const mentions = pageMentions(page, { rows, lines }).flatMap((mention) => {
+    while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
+    const { at, cut, n: length } = page.flow.rows[line];
+    const from = Math.max(mention.from, at) - at + cut,
+      to = Math.min(mention.to, at + length) - at + cut;
+    if (to <= from || mention.number - at + cut < (labelled.get(line) ?? 0)) return [];
+    const box = searchPieceBox(page, [line, from, to]);
+    return box[2] > 0 && box[3] > 0 ? [{ kind: mention.kind, labels: mention.labels, box }] : [];
+  });
+  const shown = places.map(({ left, right, top, bottom }) => [
+    left / page.w,
+    top / page.h,
+    (right - left) / page.w,
+    (bottom - top) / page.h,
+  ]);
+  return { mentions, targets, lines: mentions.length ? shown : [] };
+}
+
+async function restOn(doc) {
+  for (;;) {
+    if (doc !== VECTOR_PDF.doc) return false;
+    if (isResting(doc)) {
+      await new Promise((resolve) =>
+        'requestIdleCallback' in window ? requestIdleCallback(resolve, { timeout: 1000 }) : setTimeout(resolve, 30),
+      );
+      if (doc === VECTOR_PDF.doc && isResting(doc)) return true;
+    } else await new Promise((resolve) => setTimeout(resolve, RECHECK));
+  }
+}
+function isResting(doc) {
+  return !VECTOR_PDF.pumping && !VECTOR_PDF.cur && SEARCH.reading !== doc && performance.now() - touched >= REST;
+}
+
+async function readPrinted(doc, number) {
+  const known = searchPages(doc)[number - 1];
+  let text = known;
+  if (!text) {
+    text = await readTextPage(doc, number, true).catch(() => null);
+    releasePageData(await doc.getPage(number));
+  }
+  return {
+    found: text ? pageReferences(text, number) : { mentions: [], targets: [], lines: [] },
+    letters: text?.flow.t.length ?? 0,
+  };
+}
+
+async function indexReferences(doc) {
+  let index = INDEXES.get(doc);
+  if (!index) {
+    const over = doc.numPages > REFERENCE_LIMIT.PAGES;
+    index = { pages: [], letters: 0, spent: 0, reading: false, over, named: new Map(), links: null };
+    INDEXES.set(doc, index);
+  }
+  if (index.reading || index.over || index.links) return false;
+  index.reading = true;
+  try {
+    while (index.pages.length < doc.numPages) {
+      if (!(await restOn(doc))) return false;
+      const started = performance.now();
+      const { found, letters } = await readPrinted(doc, index.pages.length + 1);
+      index.pages.push(found);
+      index.letters += letters;
+      index.spent += performance.now() - started;
+      if (index.letters > REFERENCE_LIMIT.LETTERS || index.spent > REFERENCE_LIMIT.READING) {
+        index.over = true;
+        index.pages = [];
+        return false;
+      }
+    }
+    const named = nameTargets(index.pages.flatMap((page) => page.targets));
+    index.named = named;
+    index.links = index.pages.map(({ mentions, lines }) => ({
+      lines,
+      links: mentions.flatMap(({ kind, labels, box }) => {
+        const target = chooseTarget(named, kind, labels);
+        return target ? [{ box, target }] : [];
+      }),
+    }));
+  } catch {
+    return false;
+  } finally {
+    index.reading = false;
+  }
+  return doc === VECTOR_PDF.doc;
+}
+
+function printedLinks(doc, number) {
+  return INDEXES.get(doc)?.links?.[number - 1] ?? { links: [], lines: [] };
+}
+
+function printedElsewhere(doc, kind, labels, number) {
+  const index = INDEXES.get(doc);
+  if (!index?.links) return null;
+  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind && !target.parts);
+  if (alike.some(({ label }) => labels.includes(label))) return null;
+  const target = chooseTarget(index.named, kind, labels);
+  return target && (target.sure || alike.length) ? target : null;
+}
+
+async function mentionAt(doc, number, x, y) {
+  const page = INDEXES.get(doc)?.pages[number - 1] ?? (await readPrinted(doc, number)).found;
+  return (
+    page.mentions.find(
+      ({ box: [left, top, width, height] }) => x >= left && x <= left + width && y >= top && y <= top + height,
+    ) ?? null
+  );
+}
+
+const MEASURED = new WeakMap();
+
+function printedPage(doc, number) {
+  const known = MEASURED.get(doc);
+  if (known?.number === number) return known.page;
+  const library = VECTOR_PDF.lib;
+  const page = readTextPage(doc, number, true).then(
+    async (text) => (library && (await readGlyphPage(library, doc, number, text).catch(() => null))) || text,
+  );
+  MEASURED.set(doc, { number, page });
+  return page;
+}
+
+function flowUnder(page, [left, top, width, height]) {
+  const middle = top + height / 2;
+  for (const [index, line] of page.lines.entries()) {
+    const { at, cut, n: length } = page.flow.rows[index];
+    if (!length) continue;
+    const [lineLeft, lineTop, lineWidth, lineHeight] = searchPieceBox(page, [index, 0, line.t.length]);
+    if (middle < lineTop || middle > lineTop + lineHeight || lineLeft > left + width || lineLeft + lineWidth < left)
+      continue;
+    const under = [];
+    for (let place = cut; place < cut + length; place++) {
+      const [x, , letter] = searchPieceBox(page, [index, place, place + 1]);
+      if (letter > 0 && x + letter / 2 >= left && x + letter / 2 <= left + width) under.push(at + place - cut);
+    }
+    if (under.length) return { from: under[0], to: under[under.length - 1] + 1 };
+  }
+  return null;
+}
+
+async function labelsUnder(doc, number, kind, box) {
+  const page = await printedPage(doc, number);
+  const under = flowUnder(page, box);
+  if (!under) return null;
+  const { from, to } = under;
+  const near = pageMentions(page, pageRows(page)).filter((mention) => mention.from < to && mention.to > from);
+  const numbered = (mention) => mention.number >= from && mention.number < to;
+  const mention = near.find(numbered) ?? near[0];
+  if (mention) return mention.kind === kind ? mention.labels : null;
+  return bareLabels(page.flow.t.slice(from, to));
+}
+
+function watchReaderActivity() {
+  for (const type of ['scroll', 'wheel', 'pointerdown', 'touchmove', 'keydown'])
+    window.addEventListener(type, () => (touched = performance.now()), { capture: true, passive: true });
+}
+
+
+let headings = [];
+
+function lineLetters(page, index) {
+  return page.lines[index].parts.map((part) => page.items[part.i].str).join('');
+}
+
+function pageParagraphs(page) {
+  const paragraphs = [];
+  let above = null;
+  for (const index of page.flow.order) {
+    const { box, margin } = page.lines[index],
+      words = lineLetters(page, index)
+        .replace(/(?:\s?\.){4,}/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (margin || !words) continue;
+    const mark = page.flow.t.charAt(page.flow.rows[index].at - 1),
+      before = paragraphs[paragraphs.length - 1],
+      isSameRow = !!above && !!box && above.ang === box.ang && Math.abs(above.y - box.y) < 1;
+    above = box;
+    if (before === undefined || (mark === SEARCH_BREAK.HARD && !isSameRow)) paragraphs.push(words);
+    else if (mark === SEARCH_BREAK.HYPH) paragraphs[paragraphs.length - 1] = before.slice(0, -1) + words;
+    else paragraphs[paragraphs.length - 1] = before + (mark === SEARCH_BREAK.DASH ? '' : ' ') + words;
+  }
+  return paragraphs;
+}
+
+function headingLevel(paragraph, onPage) {
+  const squash = (text) => text.normalize('NFKC').replace(/\s+/g, '').toLowerCase(),
+    text = squash(paragraph);
+  const heading = onPage.find(({ title }) => {
+    const name = squash(title);
+    if (!name || !text.endsWith(name)) return false;
+    const number = text.slice(0, text.length - name.length);
+    return !number || /^(?:제|부록|appendix|chapter|section)?(?:[\d.]+|[a-z][\d.]*)[):장절]?$/.test(number);
+  });
+  return heading ? Math.min(6, heading.depth + 2) : 0;
+}
+
+function markHeadings(text) {
+  const onPage = headings.filter(({ page }) => page === Number(text.dataset.of));
+  for (const paragraph of text.children) {
+    const level = onPage.length ? headingLevel(paragraph.getAttribute('data-words') || '', onPage) : 0;
+    if (level) {
+      paragraph.setAttribute('role', 'heading');
+      paragraph.setAttribute('aria-level', String(level));
+    } else {
+      paragraph.removeAttribute('role');
+      paragraph.removeAttribute('aria-level');
+    }
+  }
+}
+
+function setPageHeadings(entries) {
+  headings = entries;
+  findAll(document, '#doc .pg-text', HTMLElement).forEach(markHeadings);
+}
+
+function showPageText(host, page) {
+  const text = document.createElement('div');
+  text.className = 'pg-text sr-only';
+  text.dataset.of = host.dataset.page;
+  for (const words of pageParagraphs(page)) {
+    const paragraph = document.createElement('p');
+    paragraph.dataset.words = words;
+    text.append(paragraph);
+  }
+  markHeadings(text);
+  const picture = host.querySelector(':scope>img');
+  if (picture) picture.after(text);
+  else host.append(text);
+}
+
+function wordsIn(page, areas) {
+  const boxes = page.lines.map((line, index) => searchPieceBox(page, [index, 0, line.t.length])),
+    middles = new Map();
+  const middlesOf = (index) => {
+    let known = middles.get(index);
+    if (!known) {
+      known = Array.from({ length: page.lines[index].t.length }, (_, at) => {
+        const [left, , width] = searchPieceBox(page, [index, at, at + 1]);
+        return left + width / 2;
+      });
+      middles.set(index, known);
+    }
+    return known;
+  };
+  return areas.map(([left, top, width, height]) => {
+    const found = page.flow.order.flatMap((index) => {
+      const [lineLeft, lineTop, lineWidth, lineHeight] = boxes[index],
+        middle = lineTop + lineHeight / 2;
+      if (middle < top || middle > top + height || lineLeft > left + width || lineLeft + lineWidth < left) return [];
+      const letters = lineLetters(page, index),
+        { at } = page.lines[index],
+        centres = middlesOf(index),
+        inside = centres.map((x, place) => (x >= left && x <= left + width ? (letters[at[place]] ?? '') : '')).join('');
+      if (inside.trim()) return [inside];
+      const off = (x) => Math.abs(x - left - width / 2),
+        nearest = at[centres.reduce((best, x, place) => (off(x) < off(centres[best]) ? place : best), 0)];
+      return [(/\S*$/.exec(letters.slice(0, nearest))?.[0] ?? '') + (/^\S*/.exec(letters.slice(nearest))?.[0] ?? '')];
+    });
+    return found
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s,.;:()[\]]+/, '')
+      .replace(/[\s,.;:()[\]]+$/, '')
+      .slice(0, 80);
+  });
+}
+
+async function readPageWords(host, doc) {
+  const number = Number(host.dataset.page),
+    gone = () => doc !== VECTOR_PDF.doc || !host.isConnected || !VECTOR_PDF.near.has(number);
+  if (!(await restOn(doc)) || gone()) return null;
+  let page = searchPages(doc)[number - 1];
+  if (!page) {
+    page = await readTextPage(doc, number, true).catch(() => null);
+    if (gone()) {
+      await doc.getPage(number).then(releasePageData, () => {});
+      return null;
+    }
+  }
+  if (page && !host.querySelector(':scope>.pg-text')) showPageText(host, page);
+  return page;
+}
+
+const OUTLINE_PICK_GAP = 8;
+function spotTop(pageBox, frac, gap) {
+  const pdfArea = $('#left'),
+    rect = pageBox.getBoundingClientRect(),
+    y = rect.top + frac * rect.height,
+    read = pdfArea.getBoundingClientRect().top + readingDepth(pdfArea);
+  const want = Math.max(popoverFreeArea().top + gap, read + 2 - (rect.bottom - y));
+  return Math.max(0, Math.min(pdfArea.scrollHeight - pdfArea.clientHeight, Math.round(pdfArea.scrollTop + y - want)));
+}
+function arrivePage(pageNumber) {
+  const pageBox = document.getElementById('p' + pageNumber);
+  if (!pageBox) return;
+  const to = figureTop(pageNumber),
+    pdfArea = $('#left');
+  const pageTop = () => {
+    const currentBox = document.getElementById('p' + pageNumber);
+    return currentBox ? scrollTopFor(currentBox) : null;
+  };
+  if (to === null) {
+    glideInto(pageBox);
+    arrivalWatch(pageTop);
+    return;
+  }
+  const top = !isAutoScrolling() && Math.abs(pdfArea.scrollTop - to) <= FIGURE_REST_PX;
+  if (top) glideInto(pageBox);
+  else glideTo(to);
+  arrivalWatch(top ? pageTop : () => figureTop(pageNumber));
+}
+const FIGURE_ROOM_POINTS = 24;
+function jumpOnItsWay() {
+  return JUMP_TARGET !== null || isAutoScrolling() || (ARRIVAL !== null && ARRIVAL.at === null);
+}
+function figureTop(pageNumber) {
+  const pageBox = document.getElementById('p' + pageNumber),
+    pageFacts = META && META.pages ? META.pages[pageNumber - 1] : null;
+  if (!pageBox || !pageFacts || typeof pageFacts.figure_top !== 'number' || !(pageFacts.pt_h > 0)) return null;
+  const height = pageBox.getBoundingClientRect().height,
+    free = (pageFacts.figure_top - (typeof pageFacts.figure_above === 'number' ? pageFacts.figure_above : 0)) * height;
+  return spotTop(
+    pageBox,
+    pageFacts.figure_top,
+    Math.max(OUTLINE_PICK_GAP, Math.min((FIGURE_ROOM_POINTS * height) / pageFacts.pt_h, free)),
+  );
+}
+function clampPage(entry, pageCount) {
+  const text = String(entry == null ? '' : entry).trim();
+  if (!/^-?\d+$/.test(text) || !(pageCount >= 1)) return null;
+  return Math.min(pageCount, Math.max(1, parseInt(text, 10)));
+}
+
+const OUTLINE_MAX_ENTRIES = 2000,
+  OUTLINE_MAX_DEPTH = 4;
+let OUTLINE_DOC = null,
+  OUTLINE_BUILD = '';
+function applyPdfOutline(entries, cut, docName, build) {
+  OUTLINE_ENTRIES = entries;
+  OUTLINE_CUT = cut;
+  OUTLINE_DOC = docName;
+  OUTLINE_BUILD = build;
+  OUTLINE_SELECTED = -1;
+  OUTLINE_ACTIVE_PAGE = 0;
+  OUTLINE_PINNED = null;
+  setPageHeadings(entries);
+  renderOutline();
+  updateSectionStrip();
+}
+function outlineForget() {
+  if (OUTLINE_DOC === DOC) return;
+  OUTLINE_ENTRIES = [];
+  OUTLINE_CUT = 0;
+  OUTLINE_DOC = DOC;
+  OUTLINE_BUILD = '';
+  OUTLINE_SELECTED = -1;
+  OUTLINE_ACTIVE_PAGE = 0;
+  OUTLINE_PINNED = null;
+  OUTLINE_MARKED = -1;
+  OUTLINE_SNAP = true;
+  OUTLINE_AIM = null;
+  setPageHeadings([]);
+  $('#ns-outline').hidden = true;
+}
+function outlineOnScreen() {
+  return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
+}
+function outlineUnread() {
+  if (!META || isMarkdownDoc()) return;
+  const missing = noPdfYet();
+  if (!missing && (OUTLINE_ENTRIES.length || outlineOnScreen())) return;
+  const box = $('#outline-items');
+  box.className = 'outline-empty';
+  box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
+}
+function outlineTitleKey(text) {
+  return String(text || '')
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+function outlineTitleNumbered(title, label) {
+  const own = outlineTitleKey(label.title),
+    bare = (word) => word.replace(/[.:)]+$/, ''),
+    number = bare(outlineTitleKey(label.number));
+  if (!number || title === own) return false;
+  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number;
+  return title.slice(0, -own.length).split(' ').map(bare).includes(number);
+}
+function mergeOutlineLabels(entries, labels) {
+  const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
+  const top = new Set(entries.filter((entry) => entry.depth === 0).map((entry) => outlineTitleKey(entry.title)));
+  const keys = labels.map((label) => outlineTitleKey(label.title));
+  const depthGuard = labels.some((label, index) => label.level === 'section' && top.has(keys[index]));
+  const anchored = new Map();
+  labels.forEach((label, index) => {
+    if (label.anchor) anchored.set(label.anchor, (anchored.get(label.anchor) || []).concat(index));
+  });
+  let cursor = 0;
+  return entries.map((entry) => {
+    const title = outlineTitleKey(entry.title),
+      there = (entry.anchor && anchored.get(entry.anchor)) || [];
+    let found = there.find((index) => keys[index] === title) ?? there[0] ?? -1;
+    if (found >= 0) {
+      there.splice(there.indexOf(found), 1);
+      cursor = Math.max(cursor, found + 1);
+    } else if (title)
+      for (let i = cursor; i < labels.length; i++) {
+        const label = labels[i];
+        if (keys[i] !== title) continue;
+        if (/^\d+$/.test(String(label.page || '')) && Number(label.page) !== entry.page) continue;
+        if (depthGuard && levels.includes(label.level) && levels.indexOf(label.level) !== entry.depth) continue;
+        found = i;
+        cursor = i + 1;
+        break;
+      }
+    const matched = found >= 0 ? labels[found] : null,
+      page = matched ? String(matched.page || '') : '';
+    return Object.assign({}, entry, {
+      number: matched && !outlineTitleNumbered(title, matched) ? String(matched.number || '') : '',
+      pageLabel: /[\\{}]/.test(page) ? '' : page,
+    });
+  });
+}
+let OUTLINE_ENTRIES = [],
+  OUTLINE_CUT = 0,
+  OUTLINE_SELECTED = -1,
+  OUTLINE_ACTIVE_PAGE = 0;
+function renderOutline() {
+  outlineList($('#outline-items'), $('#outline-search').value);
+  outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
+  $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
+}
+let OUTLINE_FOLDED = { for: null, texts: [] };
+function outlineFound(entries, query) {
+  if (!query) return entries.map((entry, index) => index);
+  if (OUTLINE_FOLDED.for !== entries)
+    OUTLINE_FOLDED = {
+      for: entries,
+      texts: entries.map((entry) => searchFold((entry.number || '') + ' ' + entry.title).t),
+    };
+  const rows = [];
+  OUTLINE_FOLDED.texts.forEach((text, index) => {
+    if (text.includes(query)) rows.push(index);
+  });
+  return rows;
+}
+function outlineList(box, filterText) {
+  const query = searchFold(filterText || '').t.trim();
+  if (!OUTLINE_ENTRIES.length) {
+    box.className = 'outline-empty';
+    const note = outlineCutNote(false);
+    if (note) setHtml(box, note);
+    else
+      box.textContent = isMarkdownDoc()
+        ? '이 문서에는 이동할 수 있는 제목이 없습니다.'
+        : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
+    return;
+  }
+  const rows = outlineFound(OUTLINE_ENTRIES, query);
+  const note = outlineCutNote(!!query);
+  if (!rows.length) {
+    box.className = 'outline-empty';
+    if (note) setHtml(box, html`${translate('찾은 장·절이 없습니다.')}${note}`);
+    else box.textContent = '찾은 장·절이 없습니다.';
+    return;
+  }
+  box.className = '';
+  const grouped = query ? outlineGrouped(OUTLINE_ENTRIES) : null;
+  setHtml(
+    box,
+    html`${rows.map((index) => {
+      const entry = OUTLINE_ENTRIES[index],
+        on = index === OUTLINE_SELECTED;
+      const page = entry.pageLabel || String(entry.page),
+        groupName = grouped && grouped.has(index) ? outlineGroupName(OUTLINE_ENTRIES[entry.up]) : '';
+      const isMarkdown = isMarkdownDoc(),
+        line = isMarkdown
+          ? translateTemplate('원문 {line}번째 줄', { line: String(entry.pageLabel || '').replace(/^L/, '') })
+          : null;
+      return html`<button translate="no" class="ol-depth-${Math.min(entry.depth, 4)}${on ? ' ol-active' : ''}${groupName ? ' ol-grouped' : ''}" data-act="outline-page" data-index="${index}" data-page="${entry.page}" data-close="1" aria-current="${on ? 'location' : 'false'}" title="${groupName ? groupName + ' › ' + entry.title : entry.title}"${isMarkdown ? html` aria-description="${line}"` : ''}>${groupName ? html`<span class="ol-grp">${groupName} ›</span>` : ''}<span class="ol-no"${entry.number ? '' : html` aria-hidden="true"`}>${entry.number || '·'}</span><span class="ol-name">${entry.title}</span><span class="ol-page"${isMarkdown ? html` aria-hidden="true"` : ''}>${page}</span></button>`;
+    })}${note}`,
+  );
+}
+function outlineGroupName(entry) {
+  return entry ? (entry.number ? entry.number + ' ' : '') + entry.title : '';
+}
+let OUTLINE_GROUPED = { for: null, set: new Set() };
+function outlineGrouped(entries) {
+  if (OUTLINE_GROUPED.for === entries) return OUTLINE_GROUPED.set;
+  const under = new Map(),
+    several = new Set(),
+    set = new Set();
+  entries.forEach((entry) => {
+    const key = outlineTitleKey((entry.number || '') + ' ' + entry.title),
+      up = typeof entry.up === 'number' ? entry.up : -1;
+    if (!under.has(key)) under.set(key, up);
+    else if (under.get(key) !== up) several.add(key);
+  });
+  entries.forEach((entry, index) => {
+    if (
+      typeof entry.up === 'number' &&
+      entry.up >= 0 &&
+      several.has(outlineTitleKey((entry.number || '') + ' ' + entry.title))
+    )
+      set.add(index);
+  });
+  OUTLINE_GROUPED = { for: entries, set };
+  return set;
+}
+function outlineCutNote(filtered) {
+  if (!OUTLINE_CUT) return '';
+  const values = {
+    n: OUTLINE_CUT.toLocaleString('en-US'),
+    max: OUTLINE_MAX_ENTRIES.toLocaleString('en-US'),
+    depth: OUTLINE_MAX_DEPTH + 1,
+  };
+  return html`<p class="ol-more" role="note">${
+    filtered
+      ? translateTemplate(
+          '생략한 목차 항목 {n}개는 검색하지 않았습니다 — 읽는 한도는 {max}개, {depth}단계입니다',
+          values,
+        )
+      : translateTemplate('목차 항목 {n}개를 생략했습니다 — 읽는 한도는 {max}개, {depth}단계입니다', values)
+  }</p>`;
+}
+function markOutline() {
+  for (const box of [$('#outline-items'), $('#ns-outline-items')]) {
+    for (const button of box.querySelectorAll('.ol-active')) {
+      button.classList.remove('ol-active');
+      button.setAttribute('aria-current', 'false');
+    }
+    const on = OUTLINE_SELECTED >= 0 ? box.querySelector('[data-index="' + OUTLINE_SELECTED + '"]') : null;
+    if (on) {
+      on.classList.add('ol-active');
+      on.setAttribute('aria-current', 'location');
+    }
+  }
+  if (OUTLINE_SELECTED !== OUTLINE_MARKED) {
+    OUTLINE_MARKED = OUTLINE_SELECTED;
+    outlineFollow();
+  }
+}
+const OUTLINE_FOLLOW_HOLD_MS = 3000;
+const OUTLINE_FOLLOW_MARGIN = 48;
+const OUTLINE_FOLLOW_ROWS_UP = 2;
+const OUTLINE_FOLLOW_FLIGHT_MS = 600;
+let OUTLINE_MARKED = -1,
+  OUTLINE_SNAP = true,
+  OUTLINE_FOLLOW_DUE = false,
+  OUTLINE_FOLLOW_TIMER = 0,
+  OUTLINE_OVER = false,
+  OUTLINE_HANDLED = -Infinity,
+  OUTLINE_SHOWN = false,
+  OUTLINE_AIM = null;
+function outlineRevealTop(
+  scrollTop,
+  viewHeight,
+  contentHeight,
+  top,
+  bottom,
+  margin,
+  head,
+  cover = 0,
+  near = top,
+  group = top,
+) {
+  const room = Math.max(0, Math.min(margin, (viewHeight - cover - (bottom - top)) / 2)),
+    edge = scrollTop + cover;
+  if (top >= edge + room - 0.5 && bottom <= scrollTop + viewHeight - room + 0.5) return null;
+  const fits = (landing) => landing < top - room && bottom + room - landing <= viewHeight - cover;
+  const up = top < edge + room || bottom - top > viewHeight - cover,
+    want = up
+      ? Math.min(top - room, fits(near) ? near : top, fits(group) ? group : top) - cover
+      : bottom - viewHeight + room;
+  const to = Math.round(
+    Math.max(
+      0,
+      Math.min(contentHeight - viewHeight, up && want <= head && bottom + room <= viewHeight + 0.5 ? 0 : want),
+    ),
+  );
+  return to === Math.round(scrollTop) ? null : to;
+}
+function outlineFiltered() {
+  return !!$('#outline-search').value.trim();
+}
+function outlineHeld() {
+  const focused = document.activeElement;
+  const onRow = !!focused && !!focused.closest('#outline-items');
+  return (
+    outlineFiltered() ||
+    OUTLINE_OVER ||
+    $('#outline-grip').classList.contains('on') ||
+    performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS ||
+    (onRow && document.documentElement.dataset.input === 'key')
+  );
+}
+function outlineFollow(open) {
+  if (document.body.classList.contains('outline-collapsed') || BAND === LAYOUT_BAND.PHONE) return;
+  if (open ? outlineFiltered() : outlineHeld()) {
+    OUTLINE_FOLLOW_DUE = true;
+    outlineFollowLater();
+    return;
+  }
+  const list = $('#outline-items'),
+    row = list.querySelector('.ol-active');
+  if (!row) return;
+  const jump = !!open || OUTLINE_SNAP || REDUCED_MOTION_QUERY.matches;
+  OUTLINE_FOLLOW_DUE = false;
+  OUTLINE_SNAP = false;
+  const box = $('#outline'),
+    panelRect = box.getBoundingClientRect(),
+    rowRect = row.getBoundingClientRect(),
+    now = performance.now(),
+    scrollTop = box.scrollTop;
+  const from = panelRect.top + box.clientTop - scrollTop,
+    at = !jump && OUTLINE_AIM && now - OUTLINE_AIM.at < OUTLINE_FOLLOW_FLIGHT_MS ? OUTLINE_AIM.top : scrollTop;
+  const over = (start) => {
+    for (let k = 0; k < OUTLINE_FOLLOW_ROWS_UP && start.previousElementSibling; k++)
+      start = start.previousElementSibling;
+    return start.getBoundingClientRect().top - from;
+  };
+  const entry = OUTLINE_ENTRIES[Number(row instanceof HTMLElement ? row.dataset.index : undefined)],
+    sectionHead = entry && entry.up >= 0 ? list.querySelector('[data-index="' + entry.up + '"]') : null;
+  const foot = outlineFoot(panelRect),
+    viewHeight = box.clientHeight,
+    to = outlineRevealTop(
+      at,
+      viewHeight - foot,
+      box.scrollHeight - foot,
+      rowRect.top - from,
+      rowRect.bottom - from,
+      OUTLINE_FOLLOW_MARGIN,
+      list.getBoundingClientRect().top - from,
+      $('#outline-find').offsetHeight,
+      over(row),
+      sectionHead ? over(sectionHead) : undefined,
+    );
+  if (to === null) return;
+  const land = jump || Math.abs(to - scrollTop) > viewHeight;
+  OUTLINE_AIM = land ? null : { top: to, at: now };
+  box.scrollTo({ top: to, behavior: land ? 'auto' : scrollMotion() });
+}
+function outlineFoot(panelRect) {
+  if (BAND !== LAYOUT_BAND.TABLET_SHEET) return 0;
+  const rect = $('#right').getBoundingClientRect();
+  if (!rect.height || rect.left >= panelRect.right || rect.right <= panelRect.left || rect.bottom <= panelRect.top)
+    return 0;
+  return Math.max(0, panelRect.bottom - rect.top);
+}
+function outlineFollowLater() {
+  clearTimeout(OUTLINE_FOLLOW_TIMER);
+  const left = OUTLINE_HANDLED + OUTLINE_FOLLOW_HOLD_MS - performance.now();
+  if (left > 0) OUTLINE_FOLLOW_TIMER = setTimeout(outlineCatchUp, left + 16);
+}
+function outlineCatchUp() {
+  if (OUTLINE_FOLLOW_DUE) outlineFollow();
+}
+function destinationTop(destination) {
+  const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
+  return typeof top === 'number' ? top : null;
+}
+function destinationFraction(destination, view) {
+  const top = destinationTop(destination);
+  if (top === null || !view) return 0;
+  const [, at] = viewportPoint(view, destinationLeft(destination) ?? 0, top);
+  return Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0;
+}
+function destinationLeft(destination) {
+  const left = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[2] : null;
+  return typeof left === 'number' ? left : null;
+}
+function outlineIndexAt(entries, page, frac) {
+  const at = (entry) => entry.frac || 0,
+    deep = (entry) => entry.depth || 0,
+    above = (entry) => entry.page < page || (entry.page === page && at(entry) <= frac + 1e-6);
+  const leftEdge = (entry) => (typeof entry.x === 'number' ? entry.x : null),
+    edgeAt = (entry) => (typeof entry.x === 'number' ? entry.x : NaN),
+    sameLeftEdge = (first, second) => {
+      const firstEdge = leftEdge(first),
+        secondEdge = leftEdge(second);
+      return firstEdge === null || secondEdge === null
+        ? firstEdge === secondEdge
+        : Math.abs(firstEdge - secondEdge) <= 1e-3;
+    };
+  let top = 0;
+  for (const entry of entries) if (above(entry) && entry.page > top) top = entry.page;
+  if (!top) {
+    let first = -1;
+    entries.forEach((entry, index) => {
+      if (first < 0 || entry.page < entries[first].page) first = index;
+    });
+    return first;
+  }
+  const spotWinner = new Map();
+  entries.forEach((entry, index) => {
+    if (entry.page !== top || !above(entry)) return;
+    const key = at(entry) + '|' + (leftEdge(entry) === null ? '-' : leftEdge(entry)),
+      winner = spotWinner.get(key);
+    if (winner === undefined || deep(entry) > deep(entries[winner])) spotWinner.set(key, index);
+  });
+  const winners = [...spotWinner.values()].sort((first, second) => second - first);
+  const byAt = winners.slice().sort((first, second) => at(entries[first]) - at(entries[second]) || first - second),
+    byLeftEdge = winners
+      .filter((index) => Number.isFinite(leftEdge(entries[index])))
+      .sort((first, second) => edgeAt(entries[first]) - edgeAt(entries[second]) || first - second);
+  const near = (list, key, value, tolerance) => {
+    const lower = (target) => {
+      let low = 0,
+        high = list.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (key(entries[list[middle]]) < target) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    };
+    return [lower(value - tolerance * 1.001), lower(value + tolerance * 1.001)];
+  };
+  const beats = (other, index) =>
+    deep(entries[other]) > deep(entries[index]) || (deep(entries[other]) === deep(entries[index]) && other < index);
+  const outranked = (index) => {
+    const entry = entries[index];
+    let list = byAt,
+      [low, high] = near(byAt, at, at(entry), 1e-6);
+    if (Number.isFinite(leftEdge(entry))) {
+      const [edgeLow, edgeHigh] = near(byLeftEdge, edgeAt, edgeAt(entry), 1e-3);
+      if (edgeHigh - edgeLow < high - low) {
+        list = byLeftEdge;
+        low = edgeLow;
+        high = edgeHigh;
+      }
+    }
+    for (let position = low; position < high; position++) {
+      const other = list[position];
+      if (
+        other !== index &&
+        Math.abs(at(entry) - at(entries[other])) <= 1e-6 &&
+        sameLeftEdge(entry, entries[other]) &&
+        beats(other, index)
+      )
+        return true;
+    }
+    return false;
+  };
+  for (const i of winners) if (!outranked(i)) return i;
+  return -1;
+}
+let OUTLINE_PINNED = null,
+  OUTLINE_PICK_WAIT = 0;
+const OUTLINE_PICK_SETTLE_MS = 250;
+function pickOutline(index) {
+  if (isMarkdownDoc()) {
+    pageMarkdown().goToHeading(index);
+    return;
+  }
+  const entry = OUTLINE_ENTRIES[index];
+  if (!entry) return;
+  OUTLINE_SELECTED = index;
+  OUTLINE_ACTIVE_PAGE = entry.page;
+  OUTLINE_PINNED = { index: index, page: entry.page, reached: false };
+  outlinePickWait();
+  markOutline();
+  updateSectionStrip();
+  pageChanges().setMode('manuscript');
+  const top = outlinePickTop(entry);
+  if (top === null) {
+    arrivePage(entry.page);
+    return;
+  }
+  glideTo(top);
+  arrivalWatch(() => outlinePickTop(entry));
+}
+function outlinePickTop(entry) {
+  const pageBox = document.getElementById('p' + entry.page),
+    docEntry = docInfo(DOC);
+  if (!pageBox || !(entry.frac > 0) || (docEntry && isFigureKind(docEntry.kind))) return null;
+  return spotTop(pageBox, entry.frac, OUTLINE_PICK_GAP);
+}
+function outlinePickWait() {
+  clearTimeout(OUTLINE_PICK_WAIT);
+  if (OUTLINE_PINNED && !OUTLINE_PINNED.reached)
+    OUTLINE_PICK_WAIT = setTimeout(outlinePickRest, OUTLINE_PICK_SETTLE_MS);
+}
+function outlinePickRest() {
+  const pin = OUTLINE_PINNED;
+  if (!pin || pin.reached) return;
+  if (jumpOnItsWay()) {
+    outlinePickWait();
+    return;
+  }
+  updateSectionStrip();
+  if (!pin.reached) dropOutlinePick();
+}
+function dropOutlinePick() {
+  clearTimeout(OUTLINE_PICK_WAIT);
+  if (!OUTLINE_PINNED || OUTLINE_PINNED.reached) return;
+  OUTLINE_PINNED = null;
+  updateSectionStrip();
+}
+function updateSectionStrip() {
+  if (isMarkdownDoc()) {
+    pageMarkdown().updateStrip();
+    return;
+  }
+  const spot = readingSpot(),
+    page = spot ? spot.page : 1,
+    frac = spot ? spot.frac : 0;
+  const pin = OUTLINE_PINNED;
+  if (pin && pin.page === page) {
+    pin.reached = true;
+    clearTimeout(OUTLINE_PICK_WAIT);
+  } else if (pin && pin.reached && !jumpOnItsWay()) OUTLINE_PINNED = null;
+  const selected =
+    OUTLINE_PINNED && OUTLINE_PINNED.page === page ? OUTLINE_PINNED.index : outlineIndexAt(OUTLINE_ENTRIES, page, frac);
+  if (selected !== OUTLINE_SELECTED || page !== OUTLINE_ACTIVE_PAGE) {
+    OUTLINE_ACTIVE_PAGE = page;
+    OUTLINE_SELECTED = selected;
+    markOutline();
+  }
+  const entry = OUTLINE_ENTRIES[OUTLINE_SELECTED];
+  $('#section-current').textContent = entry
+    ? (entry.number ? entry.number + '  ' : '') + entry.title
+    : translate('원고');
+  const pageCount = META && META.pages ? META.pages.length : 0,
+    pageText = translateTemplate('{page} / {n}쪽', { page, n: pageCount });
+  $('#section-page-t').textContent = pageText;
+  $('#nav-page-text').textContent = pageText;
+  const name = translateTemplate('쪽 번호로 이동 · {page} / {n}쪽', { page, n: pageCount });
+  $('#section-page').setAttribute('aria-label', name);
+  $('#nav-page').setAttribute('aria-label', name);
+  drawPos();
+}
+function updateSectionStripSoon() {
+  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
+}
+function outlineRows(box) {
+  return findAll(box, 'button[data-act="outline-page"]', HTMLElement);
+}
+function outlineFilter(field, box, status) {
+  const input = field,
+    keyed = () => {
+      document.documentElement.dataset.input = 'key';
+    },
+    mine = (event) =>
+      !(imeKey(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey);
+  field.addEventListener('input', () => {
+    outlineList(box, input.value);
+    outlineSay(box, input.value, status);
+  });
+  field.addEventListener('keydown', (event) => {
+    if (!mine(event) || (event.key !== 'Enter' && event.key !== 'ArrowDown')) return;
+    if (event.key === 'Enter' && !input.value.trim()) return;
+    const first = outlineRows(box)[0];
+    if (!first) return;
+    event.preventDefault();
+    keyed();
+    first.focus();
+    if (event.key === 'Enter') first.click();
+  });
+  box.addEventListener('keydown', (event) => {
+    const target = eventElement(event),
+      row = target ? target.closest('button[data-act="outline-page"]') : null;
+    if (!(row instanceof HTMLElement) || !mine(event)) return;
+    const rows = outlineRows(box),
+      at = rows.indexOf(row);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      keyed();
+      field.focus();
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      keyed();
+      if (rows[at + 1]) rows[at + 1].focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      keyed();
+      if (at > 0) rows[at - 1].focus();
+      else field.focus();
+    }
+  });
+}
+function outlineSay(box, filterText, status) {
+  const count = outlineRows(box).length,
+    words = !String(filterText || '').trim()
+      ? ''
+      : count
+        ? translateTemplate('결과 {n}개', { n: count })
+        : translate('찾은 장·절이 없습니다.');
+  if (status.textContent !== words) status.textContent = words;
+}
+outlineFilter($('#outline-search'), $('#outline-items'), $('#outline-sr'));
+outlineFilter($('#ns-outline-search'), $('#ns-outline-items'), $('#ns-outline-sr'));
+$('#ns-outline-search').addEventListener('input', () => {
+  refitFilteredSheet();
+});
+(function () {
+  const box = $('#outline'),
+    grip = $('#outline-grip'),
+    handled = () => {
+      OUTLINE_HANDLED = performance.now();
+      OUTLINE_AIM = null;
+    };
+  for (const eventType of ['wheel', 'pointerdown', 'touchstart', 'touchmove', 'keydown'])
+    box.addEventListener(eventType, handled, { passive: true });
+  box.addEventListener(
+    'scroll',
+    () => {
+      if (performance.now() - OUTLINE_HANDLED < OUTLINE_FOLLOW_HOLD_MS) handled();
+    },
+    { passive: true },
+  );
+  box.addEventListener(
+    'scrollend',
+    () => {
+      OUTLINE_AIM = null;
+    },
+    { passive: true },
+  );
+  box.addEventListener('pointerenter', (event) => {
+    if (event.pointerType !== 'touch') OUTLINE_OVER = true;
+  });
+  box.addEventListener('pointerleave', (event) => {
+    if (event.pointerType !== 'touch') {
+      OUTLINE_OVER = false;
+      outlineCatchUp();
+    }
+  });
+  box.addEventListener('focusout', () => {
+    setTimeout(outlineCatchUp, 0);
+  });
+  for (const eventType of ['pointerdown', 'pointerup', 'pointercancel', 'keydown'])
+    grip.addEventListener(eventType, () => {
+      handled();
+      if (OUTLINE_FOLLOW_DUE) outlineFollowLater();
+    });
+  document.addEventListener(
+    'pointerdown',
+    () => {
+      if (OUTLINE_FOLLOW_DUE) setTimeout(outlineCatchUp, 0);
+    },
+    true,
+  );
+  $('#outline-search').addEventListener('input', () => {
+    handled();
+    OUTLINE_FOLLOW_DUE = true;
+    outlineFollowLater();
+  });
+  if (window.ResizeObserver)
+    new ResizeObserver(([event]) => {
+      const shown = event.contentRect.height > 0;
+      if (!shown) {
+        OUTLINE_OVER = false;
+        OUTLINE_AIM = null;
+      }
+      if (shown && !OUTLINE_SHOWN) outlineFollow(true);
+      OUTLINE_SHOWN = shown;
+    }).observe(box);
+  if (window.ResizeObserver) {
+    const find = $('#outline-find');
+    new ResizeObserver(() => {
+      box.style.scrollPaddingTop = find.offsetHeight + 'px';
+    }).observe(find);
+  }
+})();
+$('#left').addEventListener(
+  'scroll',
+  () => {
+    if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
+    updateSectionStripSoon();
+  },
+  { passive: true },
+);
+for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
+  $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
+window.addEventListener('keydown', (event) => {
+  const focused = document.activeElement;
+  if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
+    dropOutlinePick();
+});
+function setOutlineBuild(value) {
+  OUTLINE_BUILD = value;
+  return value;
+}
+function setOutlineCut(value) {
+  OUTLINE_CUT = value;
+  return value;
+}
+function setOutlineDoc(value) {
+  OUTLINE_DOC = value;
+  return value;
+}
+function setOutlineEntries(value) {
+  OUTLINE_ENTRIES = value;
+  return value;
+}
+function setOutlineSelected(value) {
+  OUTLINE_SELECTED = value;
+  return value;
 }
 
 
@@ -12683,31 +13832,58 @@ function pinQuotePieces(pin) {
 
 const publicationYear = /\b[12]\d{3}[a-z]?\b/;
 const dateField = /(?:^|[.,]\s+|\()(?:18|19|20)\d{2}[a-z]?(?:[.,](?!\d)|[;)]|$)/;
-const numberedStart = /^\d{1,5}[.)]\s/;
+const numberedStart = /^(?:\d{1,3}[.)]|\(\d{1,3}\))\s/;
+const authorLabel = /^\[[\p{L}\p{M}+*'’-]{1,12}\d{2}(?:\d{2})?[a-z]?\]/u;
 
 function mayCite(name) {
   return name === undefined || (name.startsWith('cite.') && name.length > 5);
 }
 
-const UNLABELLED_INSET = 2.2;
+const UNLABELLED_INSET = 2.8;
+const LABELLED_INSET = 3.5;
+const WIDE_PITCH = 2.4;
 
 
-function continuationRows(rows, first, right) {
+function marked(row) {
+  return !!row.label || authorLabel.test(row.text);
+}
+
+function flushEnd(rows, { x0, y, size }) {
+  const flush = rows
+    .filter(({ box }) => Math.abs(box.x0 - x0) <= 0.65 * size && Math.abs(box.size - size) <= 0.15 * size)
+    .sort((one, other) => other.box.y - one.box.y);
+  const first = flush.findIndex(({ box }) => box.y <= y + 0.1 * size);
+  const entry = flush.slice(first, first + 12);
+  const pitches = entry.slice(1).map((row, index) => (entry[index].box.y - row.box.y) / size);
+  const [pitch] = pitches;
+  if (!(pitch >= 0.9 && pitch <= WIDE_PITCH) || pitches.some((other) => other >= 0.9 && pitch > 1.25 * other))
+    return null;
+  if (first > 0 && (flush[first - 1].box.y - y) / size < 1.25 * pitch) return null;
+  if (entry.slice(0, 2).every((row) => publicationYear.test(row.text))) return null;
+  if (entry.slice(1).some((row) => row.label || numberedStart.test(row.text))) return null;
+  const wide = pitches.findIndex((other) => other > 1.25 * pitch);
+  if (wide >= 0) return entry[wide].box.y;
+  return first + entry.length === flush.length && entry.length <= 6 ? entry[entry.length - 1].box.y : null;
+}
+
+function continuationRows(rows, first, right, hang = first.x0) {
   const { size, x0, y } = first;
+  const furthest = Math.max(x0 + (rows.some((row) => row.box === first && marked(row)) ? 5.5 : 4) * size, hang + size);
+  const flushTo = flushEnd(rows, first);
   const below = rows
-    .filter(
-      (row) => row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(right, x0 + 4 * size),
-    )
+    .filter((row) => row.box.y < y - size * 0.2 && row.box.x0 >= x0 - size && row.box.x0 < Math.min(right, furthest))
     .sort((one, other) => other.box.y - one.box.y);
   const found = [];
   for (const row of below) {
     const next = row.box;
     const pitch = ((found.at(-1)?.box.y ?? y) - next.y) / size;
+    const flush = flushTo !== null && next.y >= flushTo - 0.1 * size;
+    if (found.length && pitch < 0.2) continue;
     if (
       pitch < 0.9 ||
-      pitch > 1.6 ||
+      pitch > (found.length ? Math.max(1.6, (y - found[0].box.y) / size + 0.1) : WIDE_PITCH) ||
       Math.abs(next.size - size) > size * 0.15 ||
-      next.x0 < x0 + size * 0.65 ||
+      (next.x0 < x0 + size * 0.65 && !flush) ||
       row.label ||
       numberedStart.test(row.text) ||
       (found.length && Math.abs(next.x0 - found[0].box.x0) > size * 0.25)
@@ -12716,6 +13892,18 @@ function continuationRows(rows, first, right) {
     found.push(row);
   }
   return found;
+}
+
+function wholeLine(rows, box) {
+  let { x1 } = box;
+  const pieces = rows
+    .filter((row) => Math.abs(row.box.y - box.y) < 0.2 * box.size && row.box.x0 >= x1 - 0.1 * box.size && !row.label)
+    .sort((one, other) => one.box.x0 - other.box.x0);
+  for (const piece of pieces) {
+    if (piece.box.x0 - x1 > 1.2 * box.size) break;
+    ({ x1 } = piece.box);
+  }
+  return x1 === box.x1 ? box : { ...box, x1 };
 }
 
 function citationLines(lines, point, name) {
@@ -12733,25 +13921,31 @@ function citationLines(lines, point, name) {
     const label = /^\[\s*(\d{1,6})\s*\]/.exec(text);
     return [{ box, text, label }];
   });
+  const stands = (box, lowest) => {
+    const inset = (box.x0 - point.x) / box.size,
+      drop = (point.y - box.y) / box.size;
+    return drop >= 0.6 && drop <= lowest && inset >= -0.3 && inset <= LABELLED_INSET;
+  };
+  const reach = rows.some(({ box }) => stands(box, 1.95)) ? 1.95 : WIDE_PITCH + 0.2;
   const starts = rows.filter(({ box, text, label }) => {
     const inset = (box.x0 - point.x) / box.size;
     if (!name) {
       const ascent = (point.y - 10 - box.y) / box.size;
       return label && Math.abs(inset) <= 0.3 && ascent >= 0.45 && ascent <= 0.9;
     }
-    const drop = (point.y - box.y) / box.size;
-    if (!(drop >= 0.6 && drop <= 1.95 && inset >= -0.3 && inset <= UNLABELLED_INSET)) return false;
-    if (label) return inset <= 1.6;
-    if (inset <= 0.3 && numberedStart.test(text)) return true;
+    if (!stands(box, reach)) return false;
+    if (label || authorLabel.test(text)) return inset <= LABELLED_INSET;
+    if (inset <= 0.8 && numberedStart.test(text)) return true;
     return (
-      /^\p{L}/u.test(text) &&
+      inset <= UNLABELLED_INSET &&
+      /^[\p{L}—–]/u.test(text) &&
       [text, ...continuationRows(rows, box, box.x1).map((row) => row.text)].some((words) => publicationYear.test(words))
     );
   });
   const wrapped = new Set(
-    starts.flatMap((row) => (row.label ? [] : continuationRows(rows, row.box, row.box.x1).map((next) => next.box))),
+    starts.flatMap((row) => (marked(row) ? [] : continuationRows(rows, row.box, row.box.x1).map((next) => next.box))),
   );
-  const labelled = starts.filter((row) => row.label);
+  const labelled = starts.filter(marked);
   const candidates = labelled.length ? labelled : starts.filter((row) => !wrapped.has(row.box));
   if (candidates.length !== 1) return null;
   const { box, text, label } = candidates[0];
@@ -12759,17 +13953,25 @@ function citationLines(lines, point, name) {
   const boxes = [box];
   const result = { boxes, number: label?.[1] ?? null };
   let dated = dateField.test(text);
-  if (label && label[0] === text) {
-    const title = rows.find(
-      (row) =>
-        Math.abs(row.box.y - y) < size * 0.2 && row.box.x0 >= box.x1 && row.box.x0 - box.x1 < size * 2 && !row.label,
-    );
+  let hang = x0;
+  if ((label ?? authorLabel.exec(text))?.[0] === text) {
+    const [title] = rows
+      .filter(
+        (row) =>
+          Math.abs(row.box.y - y) < size * 0.2 &&
+          row.box.x0 >= box.x1 &&
+          row.box.x0 - box.x1 < size * (name ? 5 : 2) &&
+          !row.label,
+      )
+      .sort((one, other) => one.box.x0 - other.box.x0);
     if (!title) return name ? result : null;
     boxes[0] = { ...box, x1: title.box.x1 };
+    hang = title.box.x0;
     dated = dateField.test(title.text);
   }
-  for (const row of continuationRows(rows, box, boxes[0].x1)) {
-    boxes.push(row.box);
+  boxes[0] = wholeLine(rows, boxes[0]);
+  for (const row of continuationRows(rows, box, boxes[0].x1, hang)) {
+    boxes.push(wholeLine(rows, row.box));
     dated ||= dateField.test(row.text);
   }
   if (!name) {
@@ -12788,637 +13990,6 @@ function citationLines(lines, point, name) {
 }
 
 
-
-const SPACE = '[ \\n\\u0002]';
-const NUMBER = '(?:(?:[a-z]{1,2}|[ivxlc]{3,6})(?:- ?|\\.)|[a-z]{1,2})?\\d{1,3}(?:(?:- ?|\\.)\\d{1,3}){0,3}(?!\\d)';
-const ROMAN = '[ivxlc]{1,6}(?![\\p{L}\\p{N}])';
-const KIND_WORDS =
-  '(?:(?<figure>그 ?림|fig(?:ure)?s?(?![a-z])\\.?)|(?<table>표|tables?(?![a-z]))|(?<equation>(?:수|방정)?식|eqn?s?(?![a-z])\\.?|equations?(?![a-z])))';
-const WORD = new RegExp('(?<![\\p{L}\\p{N}])(?<!별 )' + KIND_WORDS, 'gu');
-const FIRST = new RegExp(SPACE + '?(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
-const NEXT = new RegExp('(?<open>\\()?(?:(?<number>' + NUMBER + ')|(?<roman>' + ROMAN + '))', 'uy');
-const PART = /(?: ?\((?<inside>[a-z가나다라마바사])\)|-?(?<letter>[a-z])(?![\p{L}\p{N}]))/uy;
-const COUNTED_END = '(?:[은는이가을를의에로와과도만씩]|(?![\\p{L}\\p{N}]))';
-const COUNTED = new RegExp(
-  '(?:' +
-    SPACE +
-    '?(?:개|장|종|점|건|편|컷|매|칸|줄|행|열|단|쪽|명|가지|페이지|번째|월|일|년|차)|회|배|번|차원|단계|시간|분|초|살|권|곳|문항|종류)' +
-    COUNTED_END,
-  'uy',
-);
-const AMOUNT = new RegExp(
-  SPACE +
-    '?(?:(?:[kmcg]?(?:hz|pa|wh)|kg|mg|km|cm|mm|ml|kw|mw|db|ppm)(?![\\p{L}\\p{N}])|[℃°])|' +
-    SPACE +
-    '(?:times|percent|people)(?![a-z])',
-  'uy',
-);
-const LIST_COUNTED = new RegExp(
-  SPACE +
-    '(?:others?|more|further|additional|participants|patients|subjects|samples|cases|years|days|hours|minutes|seconds)(?![a-z])',
-  'uy',
-);
-const SUM = /[ \n\u0002]?[+\u00d7*\u00f7=]/uy;
-const PARTICLE =
-  '(?:은|는|이|가|을|를|과|와|의|에|에서|에는|에서는|으로|로|도|만|및|부터|까지|처럼|보다|이나|나)(?![\\p{L}\\p{N}])';
-const LIST_END = new RegExp(
-  '(?:$|(?!' + SPACE + '?[\\p{L}\\p{N}])|' + SPACE + '?(?:' + PARTICLE + '|참조|참고))',
-  'uy',
-);
-const PLURAL_JOIN = new RegExp(
-  '(?:,?' + SPACE + '?(?:and|or|to|&)' + SPACE + '|,' + SPACE + '?|' + SPACE + '?[-~]' + SPACE + '?)',
-  'uy',
-);
-const COMPOUND_NEXT = new RegExp(PLURAL_JOIN.source + '\\d{1,3}[-.]\\d', 'uy');
-const KOREAN_JOIN = new RegExp(
-  '(?:,' + SPACE + '?|~|-(?=\\()|' + SPACE + '?및' + SPACE + '|[과와]' + SPACE + ')',
-  'uy',
-);
-const ELSEWHERE_BEFORE = new RegExp(
-  '(?:(?<!\\p{L})(?:supp(?:l|lement(?:ary|al)?)?\\.?|supporting|extended data|online|보충)' +
-    '(?: ?(?:information|materials?|data|자료))?|[\\])]의|et al\\.?의|등의|\\[\\d[\\d, -]*\\]|\\((?:19|20)\\d\\d[a-z]?\\))' +
-    SPACE +
-    '?$',
-  'u',
-);
-const CITED_BEFORE = /(?:\[(?:\d|[\p{L}+]+\d\d(?!\d))[^[\];]*|\([^();]*\p{L}\.?,? ?(?:19|20)\d\d(?!\d)[^();]*)$/u;
-const ARTICLE_BEFORE = /(?<!\p{L})(?:an?|per|each|every)[ \n\u0002]$/u;
-const CONTEXT = 80;
-const ELSEWHERE_AFTER = new RegExp(
-  SPACE +
-    '(?:of|in|from)' +
-    SPACE +
-    '(?:\\[|(?:the' +
-    SPACE +
-    '|our' +
-    SPACE +
-    ')?(?:refs?|references?|supplement(?:ary|al)?|supporting|extended data|online|their)(?![a-z]))',
-  'uy',
-);
-const AUTHOR = "\\p{Lu}[\\p{L}'’-]*";
-const AUTHORS_AFTER = new RegExp(
-  SPACE +
-    '(?:of|in|from)' +
-    SPACE +
-    AUTHOR +
-    '(?:(?:,|,?' +
-    SPACE +
-    '(?:and|&))?' +
-    SPACE +
-    AUTHOR +
-    '){0,4}(?:,?' +
-    SPACE +
-    'et al|,?' +
-    SPACE +
-    '?(?:\\(?(?:19|20)\\d\\d|\\[\\d))',
-  'uy',
-);
-
-function matchAt(pattern, text, place) {
-  pattern.lastIndex = place;
-  return pattern.exec(text);
-}
-
-function labelOf(number) {
-  return number.replace(/ /g, '');
-}
-
-function isCapital(printed, place) {
-  return /^\p{Lu}/u.test(printed.slice(place, place + 2));
-}
-
-function mentionsIn(text, printed = text) {
-  const found = [];
-  WORD.lastIndex = 0;
-  for (let word = WORD.exec(text); word; word = WORD.exec(text)) {
-    const kind = word.groups?.figure ? 'figure' : word.groups?.table ? 'table' : 'equation';
-    const after = WORD.lastIndex;
-    const first = matchAt(FIRST, text, after);
-    if (!first?.groups) continue;
-    const { open, number, roman } = first.groups;
-    if (roman && !(isCapital(printed, word.index) && isCapital(printed, FIRST.lastIndex - roman.length))) continue;
-    if (word[0].length > 1 && word[0].endsWith('식') && !open) continue;
-    const before = text.slice(Math.max(0, word.index - CONTEXT), word.index);
-    if (ELSEWHERE_BEFORE.test(before) || CITED_BEFORE.test(before)) continue;
-    const korean = /\p{Script=Hangul}/u.test(word[0]);
-    const plural = !korean && /s\.?$/.test(word[0]);
-    if (!korean && ARTICLE_BEFORE.test(before)) continue;
-    const read = readNumber(text, FIRST.lastIndex, (number || roman).length, !!open, korean);
-    if (!read || matchAt(AMOUNT, text, read.to) || (kind === 'equation' && !open && matchAt(SUM, text, read.to)))
-      continue;
-    const named = [];
-    const range = plural && !open ? /^(\d+)(- ?)(\d+)$/.exec(number || '') : null;
-    if (range && Number(range[1]) < Number(range[3]) && !matchAt(COMPOUND_NEXT, text, read.to)) {
-      const start = FIRST.lastIndex - number.length;
-      const end = start + range[1].length;
-      named.push({ from: word.index, to: end, number: start, kind, labels: [range[1]] });
-      const last = end + range[2].length;
-      named.push({ from: last, to: read.to, number: last, kind, labels: [range[3]] });
-    } else {
-      named.push({ from: word.index, to: read.to, number: read.number, kind, labels: read.labels });
-    }
-    let place = read.to;
-    while (plural || korean || (kind === 'equation' && open)) {
-      const join = matchAt(plural ? PLURAL_JOIN : KOREAN_JOIN, text, place);
-      if (!join) break;
-      const start = place + join[0].length;
-      const next = matchAt(NEXT, text, start);
-      if (!next?.groups || !!next.groups.open !== !!open || !!next.groups.roman !== !!roman) break;
-      const digits = next.groups.number || next.groups.roman;
-      if (roman && !isCapital(printed, NEXT.lastIndex - digits.length)) break;
-      const more = readNumber(text, NEXT.lastIndex, digits.length, !!open, korean);
-      if (!more || (korean && !open && !matchAt(LIST_END, text, more.to))) break;
-      if (matchAt(AMOUNT, text, more.to) || matchAt(LIST_COUNTED, text, more.to)) break;
-      named.push({ from: start, to: more.to, number: more.number, kind, labels: more.labels });
-      place = more.to;
-    }
-    if (!matchAt(ELSEWHERE_AFTER, text, place) && !matchAt(AUTHORS_AFTER, printed, place)) found.push(...named);
-    WORD.lastIndex = place;
-  }
-  return found;
-}
-
-function readNumber(text, end, length, open, korean) {
-  const label = labelOf(text.slice(end - length, end));
-  let to = end;
-  const after = matchAt(PART, text, to);
-  const part = after?.groups?.letter && /[ivxlc]/.test(after.groups.letter) && !/\d/.test(label) ? null : after;
-  const letter = part?.groups?.letter ?? part?.groups?.inside;
-  if (part && !(open && part.groups?.inside)) to += part[0].length;
-  if (open) {
-    if (text[to] !== ')') return null;
-    to += 1;
-  }
-  if (/^(?:[-.]?\d|,\d{3}(?!\d)|%)/.test(text.slice(to, to + 5))) return null;
-  if (korean && !open && matchAt(COUNTED, text, to)) return null;
-  const labels = letter && to > end ? [label + letter, label] : [label];
-  return { to, number: end - length, labels };
-}
-
-
-
-const OPENING = '<[(【〈《「『{';
-const CLOSING = '>])】〉》」』}';
-const START = new RegExp(
-  '^ ?(?<open>[' + OPENING + ']) ?|^ ?',
-  'u',
-);
-const NAMED = new RegExp(
-  KIND_WORDS + '\\.? ?(?:(?<number>' + NUMBER + ')(?<part>[a-z](?![\\p{L}\\p{N}]))?|(?<roman>' + ROMAN + '))',
-  'uy',
-);
-const SENTENCE = new RegExp('^ ?(?:' + PARTICLE + '|(?:참조|참고|같이)(?![\\p{L}\\p{N}]))', 'u');
-const SAYS_AFTER_BRACKET = /^(?:[\p{L}\p{N}.,;:)]| ?(?:은|는|을|를|과|와|의|에|에서|참조|참고)(?![\p{L}\p{N}]))/u;
-const CONTINUED = /^[\s.:|(<[-]*(?:continued|cont[.']|cont(?![a-z])|계속|이어서)/u;
-const CONTINUED_END = /(?:\(|[-–—] ?)(?:continued|cont(?:['’]?d)?\.?|계속|이어서)\)?\.?$/u;
-const LEADERS = /(?:[.·…‥] ?){3,} ?[\divxlc-]{0,8}$/u;
-const PAGE_NUMBER = /^[-( ]*(?:\d{1,4}|[ivxlc]{1,7})[-) ]*$/;
-const EQUATION_NUMBER = new RegExp('^\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
-const EQUATION_END = new RegExp('(?:[.·…‥] ?){3,}\\((?<label>' + NUMBER + '[a-z]?)\\)$', 'u');
-
-function endOf(text) {
-  return text.trimEnd().slice(-40);
-}
-
-function onOneLine(one, other) {
-  return one.turn === other.turn && Math.abs(one.base - other.base) <= 0.35 * Math.max(one.size, other.size);
-}
-
-function quantile(values, share) {
-  const sorted = [...values].sort((one, other) => one - other);
-  return sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
-}
-
-function pageColumns(rows, pageWidth) {
-  const wide = rows.filter(
-    (row) => row.turn === 0 && row.right - row.left >= 0.25 * pageWidth && row.text.length >= 12,
-  );
-  if (wide.length < 2) return [];
-  const middle = pageWidth / 2;
-  const before = wide.filter((row) => row.right <= middle + 6),
-    after = wide.filter((row) => row.left >= middle - 6);
-  const most = Math.max(before.length, after.length);
-  if (most >= 4 && before.length + after.length >= 0.7 * wide.length) {
-    const left =
-      before.length >= 4
-        ? {
-            left: quantile(
-              before.map((row) => row.left),
-              0.1,
-            ),
-            right: quantile(
-              before.map((row) => row.right),
-              0.9,
-            ),
-          }
-        : null;
-    const right =
-      after.length >= 4
-        ? {
-            left: quantile(
-              after.map((row) => row.left),
-              0.1,
-            ),
-            right: quantile(
-              after.map((row) => row.right),
-              0.9,
-            ),
-          }
-        : null;
-    const mirror = (column) => ({ left: pageWidth - column.right, right: pageWidth - column.left });
-    if (left) return [left, right ?? mirror(left)];
-    if (right) return [mirror(right), right];
-  }
-  return [
-    {
-      left: quantile(
-        wide.map((row) => row.left),
-        0.1,
-      ),
-      right: quantile(
-        wide.map((row) => row.right),
-        0.9,
-      ),
-    },
-  ];
-}
-
-function columnOf(columns, left, right) {
-  if (!columns.length) return null;
-  const all = { left: columns[0].left, right: columns[columns.length - 1].right };
-  if (columns.length === 1) return all;
-  if (left < columns[0].right - 6 && right > columns[1].left + 6) return all;
-  return (left + right) / 2 <= (columns[0].right + columns[1].left) / 2 ? columns[0] : columns[1];
-}
-
-function rowAbove(rows, row) {
-  let above = null;
-  for (const other of rows) {
-    if (other === row || other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
-    const drop = row.base - other.base;
-    if (drop > 0.6 * row.size && drop <= 2.6 * row.size && (!above || other.base > above.base)) above = other;
-  }
-  return above;
-}
-
-function linePitch(rows) {
-  const drops = rows.flatMap((row) => {
-    const above = row.right - row.left >= 12 * row.size ? rowAbove(rows, row) : null;
-    return above && Math.abs(above.size - row.size) <= 0.6 ? [(row.base - above.base) / row.size] : [];
-  });
-  return drops.length ? quantile(drops, 0.5) : 2.6;
-}
-
-function goesOn(rows, index, pitch) {
-  const row = rows[index];
-  const above = rowAbove(rows, row);
-  if (!above || Math.abs(above.size - row.size) > 0.6 || above.right - above.left < 8 * row.size) return false;
-  if (row.base - above.base > 1.4 * pitch * row.size) return false;
-  let edge = row.right;
-  for (const other of rows) {
-    if (other.turn !== row.turn || other.left >= row.right || other.right <= row.left) continue;
-    if (Math.abs(other.base - row.base) < 8 * row.size && Math.abs(other.size - row.size) <= 0.6)
-      edge = Math.max(edge, other.right);
-  }
-  const inset = row.left - above.left;
-  return above.right >= edge - 1.2 * row.size && inset >= -2.2 * row.size && inset <= 2.6 * row.size;
-}
-
-function isListed(rows, index, starts) {
-  const row = rows[index];
-  if (LEADERS.test(endOf(row.text))) return true;
-  const numbered = (line) =>
-    rows.some((other) => other.left > line.right && onOneLine(line, other) && PAGE_NUMBER.test(other.text.trim())) ||
-    LEADERS.test(endOf(line.text));
-  if (!numbered(row)) return false;
-  return [...starts].some((other) => {
-    const line = rows[other];
-    const distance = Math.abs(line.base - row.base);
-    return other !== index && distance > 0 && distance <= 4 * row.size && numbered(line);
-  });
-}
-
-function captionAt(rows, index) {
-  const { text, printed } = rows[index];
-  const start = START.exec(text);
-  const open = start?.groups?.open;
-  const found = matchAt(NAMED, text, start?.[0].length ?? 0);
-  if (!found?.groups || found.groups.equation) return null;
-  const { figure, number, part, roman } = found.groups;
-  const end = NAMED.lastIndex;
-  const digits = number ? number + (part || '') : roman;
-  if (roman && !(isCapital(printed, found.index) && isCapital(printed, end - roman.length))) return null;
-  const target = {
-    row: index,
-    kind: figure ? ('figure') : ('table'),
-    label: labelOf(digits),
-    printed: labelOf(printed.slice(end - digits.length, end)),
-    end,
-  };
-  let rest = text.slice(end);
-  if (/^[-.]?\d/.test(rest)) return null;
-  let sure = false,
-    form = (open ?? '') + printed.slice(found.index, end - digits.length);
-  if (open) {
-    const close = CLOSING[OPENING.indexOf(open)];
-    const closed = /^ ?(.)/u.exec(rest);
-    if (closed?.[1] !== close) return null;
-    rest = rest.slice(closed[0].length);
-    if (SAYS_AFTER_BRACKET.test(rest)) return null;
-    sure = open !== '(';
-  } else {
-    const mark = /^(?: ?[:|]|\.(?= |$)| ?- (?=[^\s\d]))/u.exec(rest);
-    if (mark) {
-      rest = rest.slice(mark[0].length);
-      form += mark[0];
-      sure = mark[0] !== '.';
-    } else {
-      if (/^[^\s]/u.test(rest) || SENTENCE.test(rest)) return null;
-      const title = printed.slice(end).trimStart();
-      if (title && !/^[\p{Lu}\p{Lo}\p{N}<"“‘'[]/u.test(title)) return null;
-    }
-  }
-  if (CONTINUED.test(rest) || CONTINUED_END.test(endOf(rest))) return null;
-  if (!rest.trim() && (!titled(rows, index) || (/[a-z]/.test(text[found.index]) && !isCapital(printed, found.index))))
-    return null;
-  return { ...target, sure, form: form.replace(/ /g, '') };
-}
-
-function titled(rows, index) {
-  const row = rows[index];
-  const beside = rows.filter(
-    (other) => other !== row && onOneLine(row, other) && Math.abs(other.left - row.left) < 40 * row.size,
-  );
-  const next = beside.filter((other) => other.left >= row.right);
-  if (!beside.length) return true;
-  return next.some((other) => other.left - row.right <= 3 * row.size && /\p{L} ?\p{L}/u.test(other.text));
-}
-
-function equationAt(rows, index, columns) {
-  const row = rows[index];
-  if (row.turn !== 0) return null;
-  const text = row.text.trim();
-  const alone = EQUATION_NUMBER.exec(text);
-  const found = alone ?? EQUATION_END.exec(endOf(text));
-  const column = columnOf(columns, row.right - row.size, row.right);
-  if (!found?.groups || !column || Math.abs(row.right - column.right) > Math.max(4, 0.6 * row.size)) return null;
-  if (alone) {
-    const line = rows.filter(
-      (other) => other !== row && onOneLine(row, other) && other.right <= row.left && other.left >= column.left - 6,
-    );
-    if (line.some((other) => EQUATION_NUMBER.test(other.text.trim()) || row.left - other.right < 1.2 * row.size))
-      return null;
-    const near = rows.some(
-      (other) =>
-        other !== row &&
-        other.turn === row.turn &&
-        other.right <= row.left - 2 * row.size &&
-        other.left >= column.left - 6 &&
-        Math.abs(other.base - row.base) <= 1.5 * row.size,
-    );
-    if (!near) return null;
-  }
-  const start = row.text.lastIndexOf('(' + found.groups.label + ')') + 1;
-  const end = start + found.groups.label.length;
-  const printed = labelOf(row.printed.slice(start, end));
-  return { row: index, kind: 'equation', label: labelOf(found.groups.label), printed, sure: true, form: '', end };
-}
-
-function targetsOn(rows, pageWidth) {
-  const columns = pageColumns(rows, pageWidth);
-  const captions = rows.flatMap((_, index) => captionAt(rows, index) ?? []);
-  const starts = new Set(captions.map((target) => target.row));
-  const pitch = captions.length ? linePitch(rows) : 0;
-  const kept = captions.filter(
-    (target) => !isListed(rows, target.row, starts) && !goesOn(rows, target.row, pitch),
-  );
-  const alike = (target) => kept.filter((other) => other.form === target.form).length;
-  const own = kept.filter((target) =>
-    kept.every(
-      (other) => other.kind !== target.kind || other.label !== target.label || alike(other) <= alike(target),
-    ),
-  );
-  const equations = rows.flatMap((_, index) => equationAt(rows, index, columns) ?? []);
-  return [...own, ...equations].sort((one, other) => one.row - other.row);
-}
-
-function likeliest(targets, uses) {
-  if (targets.length === 1) return targets[0];
-  const count = (target) => uses.get(target.kind + target.form) ?? 0;
-  const most = targets.reduce((least, target) => Math.max(least, count(target)), 0);
-  const usual = targets.filter((target) => count(target) === most),
-    sure = targets.filter((target) => target.sure);
-  const fitting = sure.length ? usual.filter((target) => target.sure) : usual;
-  return fitting.length === 1 ? fitting[0] : null;
-}
-
-function nameTargets(targets) {
-  const uses = new Map(),
-    groups = new Map();
-  for (const target of targets) {
-    const form = target.kind + target.form,
-      name = target.kind + ' ' + target.label;
-    uses.set(form, (uses.get(form) ?? 0) + 1);
-    const group = groups.get(name);
-    if (group) group.push(target);
-    else groups.set(name, [target]);
-  }
-  return new Map([...groups].map(([name, group]) => [name, likeliest(group, uses)]));
-}
-
-function chooseTarget(
-  named,
-  kind,
-  labels,
-) {
-  for (const label of labels) {
-    const target = named.get(kind + ' ' + label);
-    if (target !== undefined) return target;
-  }
-  return null;
-}
-
-
-
-const REFERENCE_LIMIT = Object.freeze({
-  PAGES: 1000,
-  LETTERS: 4_000_000,
-  READING: 60_000,
-});
-const REST = 250,
-  RECHECK = 120;
-const INDEXES = new WeakMap();
-let touched = 0;
-
-function pageRows(page) {
-  const rows = [],
-    lines = [],
-    places = [];
-  const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = page.vt;
-  page.lines.forEach((line, index) => {
-    const { box } = line;
-    if (!box || !(box.x1 > box.x0)) return;
-    const angle = (box.ang * Math.PI) / 180;
-    const shown = (along, up) => {
-      const x = along * Math.cos(angle) - up * Math.sin(angle),
-        y = along * Math.sin(angle) + up * Math.cos(angle);
-      return [scaleX * x + skewX * y + offsetX, skewY * x + scaleY * y + offsetY];
-    };
-    const [startX, startY] = shown(box.x0, box.y),
-      [endX, endY] = shown(box.x1, box.y);
-    const length = Math.hypot(endX - startX, endY - startY),
-      size = (box.size * length) / (box.x1 - box.x0);
-    const runX = (endX - startX) / length,
-      runY = (endY - startY) / length;
-    const [topX, topY] = shown(box.x1, box.y + box.size);
-    const letters = line.parts.map((part) => page.items[part.i].str).join('');
-    rows.push({
-      text: line.t,
-      printed: line.at
-        .slice(0, line.t.length)
-        .map((place) => letters[place] ?? ' ')
-        .join(''),
-      left: startX * runX + startY * runY,
-      right: endX * runX + endY * runY,
-      base: startY * runX - startX * runY,
-      size,
-      turn: Math.round((Math.atan2(-runY, runX) * 180) / Math.PI) || 0,
-    });
-    lines.push(index);
-    places.push({
-      left: Math.min(startX, endX, topX),
-      right: Math.max(startX, endX, topX),
-      top: Math.min(startY, endY, topY),
-      bottom: Math.max(startY, endY, topY),
-    });
-  });
-  return { rows, lines, places };
-}
-
-function pageReferences(page, number) {
-  const { rows, lines, places } = pageRows(page);
-  const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
-  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
-  const printed = page.flow.t.split('');
-  rows.forEach((row, index) => {
-    const { at, cut, n: length } = page.flow.rows[lines[index]];
-    for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
-  });
-  let line = 0;
-  const mentions = mentionsIn(page.flow.t, printed.join('')).flatMap((mention) => {
-    while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
-    const { at, cut, n: length } = page.flow.rows[line];
-    const from = Math.max(mention.from, at) - at + cut,
-      to = Math.min(mention.to, at + length) - at + cut;
-    if (to <= from || mention.number - at + cut < (labelled.get(line) ?? 0)) return [];
-    const box = searchPieceBox(page, [line, from, to]);
-    return box[2] > 0 && box[3] > 0 ? [{ kind: mention.kind, labels: mention.labels, box }] : [];
-  });
-  const shown = places.map(({ left, right, top, bottom }) => [
-    left / page.w,
-    top / page.h,
-    (right - left) / page.w,
-    (bottom - top) / page.h,
-  ]);
-  return { mentions, targets, lines: mentions.length ? shown : [] };
-}
-
-async function restOn(doc) {
-  for (;;) {
-    if (doc !== VECTOR_PDF.doc) return false;
-    if (isResting(doc)) {
-      await new Promise((resolve) =>
-        'requestIdleCallback' in window ? requestIdleCallback(resolve, { timeout: 1000 }) : setTimeout(resolve, 30),
-      );
-      if (doc === VECTOR_PDF.doc && isResting(doc)) return true;
-    } else await new Promise((resolve) => setTimeout(resolve, RECHECK));
-  }
-}
-function isResting(doc) {
-  return !VECTOR_PDF.pumping && !VECTOR_PDF.cur && SEARCH.reading !== doc && performance.now() - touched >= REST;
-}
-
-async function readPrinted(doc, number) {
-  const known = searchPages(doc)[number - 1];
-  let text = known;
-  if (!text) {
-    text = await readTextPage(doc, number, true).catch(() => null);
-    releasePageData(await doc.getPage(number));
-  }
-  return {
-    found: text ? pageReferences(text, number) : { mentions: [], targets: [], lines: [] },
-    letters: text?.flow.t.length ?? 0,
-  };
-}
-
-async function indexReferences(doc) {
-  let index = INDEXES.get(doc);
-  if (!index) {
-    const over = doc.numPages > REFERENCE_LIMIT.PAGES;
-    index = { pages: [], letters: 0, spent: 0, reading: false, over, named: new Map(), links: null };
-    INDEXES.set(doc, index);
-  }
-  if (index.reading || index.over || index.links) return false;
-  index.reading = true;
-  try {
-    while (index.pages.length < doc.numPages) {
-      if (!(await restOn(doc))) return false;
-      const started = performance.now();
-      const { found, letters } = await readPrinted(doc, index.pages.length + 1);
-      index.pages.push(found);
-      index.letters += letters;
-      index.spent += performance.now() - started;
-      if (index.letters > REFERENCE_LIMIT.LETTERS || index.spent > REFERENCE_LIMIT.READING) {
-        index.over = true;
-        index.pages = [];
-        return false;
-      }
-    }
-    const named = nameTargets(index.pages.flatMap((page) => page.targets));
-    index.named = named;
-    index.links = index.pages.map(({ mentions, lines }) => ({
-      lines,
-      links: mentions.flatMap(({ kind, labels, box }) => {
-        const target = chooseTarget(named, kind, labels);
-        return target ? [{ box, target }] : [];
-      }),
-    }));
-  } catch {
-    return false;
-  } finally {
-    index.reading = false;
-  }
-  return doc === VECTOR_PDF.doc;
-}
-
-function printedLinks(doc, number) {
-  return INDEXES.get(doc)?.links?.[number - 1] ?? { links: [], lines: [] };
-}
-
-function printedElsewhere(doc, kind, labels, number) {
-  const index = INDEXES.get(doc);
-  if (!index?.links) return null;
-  const alike = index.pages[number - 1].targets.filter((target) => target.kind === kind);
-  if (alike.some(({ label }) => labels.includes(label))) return null;
-  const target = chooseTarget(index.named, kind, labels);
-  return target && (target.sure || alike.length) ? target : null;
-}
-
-async function mentionAt(doc, number, x, y) {
-  const page = INDEXES.get(doc)?.pages[number - 1] ?? (await readPrinted(doc, number)).found;
-  return (
-    page.mentions.find(
-      ({ box: [left, top, width, height] }) => x >= left && x <= left + width && y >= top && y <= top + height,
-    ) ?? null
-  );
-}
-
-function watchReaderActivity() {
-  for (const type of ['scroll', 'wheel', 'pointerdown', 'touchmove', 'keydown'])
-    window.addEventListener(type, () => (touched = performance.now()), { capture: true, passive: true });
-}
-
-
 function destinationKind(name) {
   const found = /^(?:(sub)?(figure|table)\*?\.|(?:sub)?equation(?:group)?\*?\.|ams\.|(fig|tab|tbl|eqn?)[:-])/i.exec(
     name ?? '',
@@ -13426,6 +13997,10 @@ function destinationKind(name) {
   if (!found) return null;
   const word = (found[2] || found[3] || 'equation').toLowerCase();
   return word.startsWith('fig') ? 'figure' : word.startsWith('t') ? 'table' : 'equation';
+}
+
+function isOtherObject(name) {
+  return /^[a-z]+\*?\.[^ ]/i.test(name ?? '') && !destinationKind(name);
 }
 
 function destinationTarget(
@@ -14036,10 +14611,8 @@ function withoutInk(grid, areas) {
 
 
 const NOTE = /^(?:\*|※|†|‡|notes?\b|sources?\b|주 ?\d{0,2} ?[).:]|주석|자료|출처|비고)/u;
+const LETTERED_NOTE = /^[a-z]\p{Lu}/u;
 const PART_LABEL = /^\(?[a-z가-힣]\)/u;
-const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
-const FUNCTION_WORD =
-  /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 
 function rowArea({ left, right, base, size }) {
   return { left, right, top: base - 0.95 * size, bottom: base + 0.28 * size };
@@ -14056,6 +14629,10 @@ function contains(outer, inner, slack) {
   );
 }
 
+function middle({ left, right }) {
+  return (left + right) / 2;
+}
+
 function captionRows(rows, target, starts, pitch) {
   const first = rows[target.row];
   const block = [first];
@@ -14063,7 +14640,21 @@ function captionRows(rows, target, starts, pitch) {
     (row) =>
       row !== first && onOneLine(first, row) && row.left >= first.right && row.left - first.right <= 3 * first.size,
   );
-  if (title && !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '')) block.push(title);
+  const bare = !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '');
+  if (title && bare) block.push(title);
+  for (let end = first.right; !bare;) {
+    const piece = rows.find(
+      (row) =>
+        !block.includes(row) &&
+        row.right > end &&
+        onOneLine(first, row) &&
+        Math.abs(row.left - end) <= first.size &&
+        Math.abs(row.size - first.size) <= 0.4,
+    );
+    if (!piece) break;
+    block.push(piece);
+    end = piece.right;
+  }
   let last = areaAround(block.map(rowArea)),
     base = first.base;
   for (let count = 0; count < 12; count++) {
@@ -14072,21 +14663,20 @@ function captionRows(rows, target, starts, pitch) {
         (row) =>
           row.turn === first.turn &&
           row.base - base > 0.6 * first.size &&
-          row.base - base <= Math.max(1.5, 1.1 * pitch) * first.size &&
+          row.base - base <= Math.max(1.5, 1.2 * pitch) * first.size &&
           across(row, last) > 0,
       )
       .sort((one, other) => one.base - other.base);
     const next = under.filter((row) => onOneLine(under[0], row));
     const [row] = next;
-    if (
-      next.length !== 1 ||
-      starts.has(row) ||
-      Math.abs(row.size - first.size) > 0.4 ||
-      row.right > last.right + first.size ||
-      row.left < last.left - 2 * first.size ||
-      last.right - last.left < 16 * first.size
-    )
-      break;
+    if (next.length !== 1 || starts.has(row) || Math.abs(row.size - first.size) > 0.4) break;
+    const centred = Math.abs(middle(row) - middle(last)) <= first.size;
+    const flush = target.kind === 'table' && Math.abs(row.left - last.left) <= 0.5 * first.size;
+    const titles = bare && block.length === 1 && (centred || flush);
+    const full = last.right - last.left >= (Math.abs(row.left - last.left) <= 0.5 * first.size ? 8 : 16) * first.size;
+    const aligned = row.left >= last.left - 0.5 * first.size || centred;
+    const wraps = full && aligned && row.right <= last.right + first.size && row.left >= last.left - 2 * first.size;
+    if (!wraps && !(titles && /\p{L}{2}/u.test(row.text))) break;
     block.push(row);
     base = row.base;
     last = rowArea(row);
@@ -14133,6 +14723,19 @@ function isJustified(rows, row, pitch) {
   return row.text.trim().split(' ').length >= 4 && alike(1) + alike(-1) >= 2;
 }
 
+function besideEdge(rows, caption, size, side) {
+  const edges = rows.flatMap((row) => {
+    const { left, right, top, bottom } = rowArea(row);
+    const near = bottom > caption.top - 8 * size && top < caption.bottom + 8 * size && right - left >= 8 * size;
+    if (!near || row.text.trim().split(' ').length < 3) return [];
+    if (side === 'left') return right <= caption.left ? [right] : [];
+    return left >= caption.right ? [left] : [];
+  });
+  const met = edges.filter((edge) => edges.filter((other) => Math.abs(other - edge) <= 0.5 * size).length >= 3);
+  if (!met.length) return null;
+  return side === 'left' ? Math.max(...met) : Math.min(...met);
+}
+
 function proseRows(rows, frames, columns, pitch) {
   const prose = new Set();
   const inCells = (row, column) =>
@@ -14143,11 +14746,24 @@ function proseRows(rows, frames, columns, pitch) {
         across(other, column) > 0 &&
         (other.text.match(/\p{L}/gu)?.length ?? 0) >= 2,
     );
+  const celled = [];
+  const goesOnInCell = (row, column) =>
+    row.left > column.left + 3 * row.size &&
+    celled.some(
+      (other) =>
+        other.base < row.base &&
+        row.base - other.base <= 1.3 * pitch * row.size &&
+        Math.abs(other.left - row.left) <= 0.3 * row.size,
+    );
   const order = rows.map((row, index) => ({ row, index })).sort((one, other) => one.row.base - other.row.base);
   for (const { row, index } of order) {
-    if (row.turn !== 0 || frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
-    const column = columnOf(columns, row.left, row.right);
-    if (!column || inCells(row, column)) continue;
+    const column = row.turn === 0 ? columnOf(columns, row.left, row.right) : null;
+    if (!column) continue;
+    if (inCells(row, column) || goesOnInCell(row, column)) {
+      celled.push(row);
+      continue;
+    }
+    if (frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
     const letters = row.text.match(/\p{L}/gu)?.length ?? 0;
     const long =
       letters >= 16 && (row.right - row.left >= 0.6 * (column.right - column.left) || isJustified(rows, row, pitch));
@@ -14199,6 +14815,9 @@ function layoutOf(
     const lines = block.map(rowArea);
     const area = areaAround(lines);
     const span = { ...(columnOf(columns, area.left, area.right) ?? { left: 0.04 * width, right: 0.96 * width }) };
+    const { size } = block[0];
+    span.left = Math.max(span.left, besideEdge(rest, area, size, 'left') ?? span.left);
+    span.right = Math.min(span.right, besideEdge(rest, area, size, 'right') ?? span.right);
     for (const row of [...prose, ...taken]) {
       const other = rowArea(row);
       if (block.includes(row) || other.bottom <= area.top || other.top >= area.bottom) continue;
@@ -14207,9 +14826,9 @@ function layoutOf(
       else if (other.left >= area.right)
         span.right = Math.min(span.right, other.left - share * (other.left - area.right));
     }
-    return { target, area, lines, size: block[0].size, span };
+    return { target, area, lines, size, span };
   });
-  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height };
+  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height, pitch };
 }
 
 function opposite(side) {
@@ -14290,10 +14909,24 @@ function likelyRooms(layout, caption) {
     ]);
   };
   const second = holds(caption, other) && gap(other) <= 2.5 * size ? [other] : [];
-  if (!holds(caption, usual))
-    return { rooms: usual.open && usual.limit < 0.3 * layout.height ? [] : second, sure: true };
+  const atPageEnd = usual.open && usual.limit < 0.3 * layout.height && !usual.rows.length;
+  if (!holds(caption, usual)) return { rooms: atPageEnd ? [] : second, sure: true };
   if (second.length && gap(usual) > 2.5 * size && gap(other) < 1.5 * size) {
-    const between = usual.rows.filter((row) => !/^[(<[]/.test(row.text)).map(rowArea);
+    const labels = (area) =>
+      usual.parts.some(
+        (part) =>
+          part.right - part.left >= 3 * size &&
+          area.left >= part.left - 1.5 * size &&
+          area.right <= part.right + 1.5 * size &&
+          area.top - part.bottom < 1.5 * size &&
+          part.top - area.bottom < 1.5 * size,
+      );
+    const between = usual.rows
+      .filter((row) => !/^[(<[]/.test(row.text))
+      .flatMap((row) => {
+        const area = rowArea(row);
+        return labels(area) ? [] : [area];
+      });
     if (near(usual, between) < gap(usual) - size) return { rooms: second, sure: true };
     return { rooms: [usual, other], sure: false };
   }
@@ -14368,10 +15001,16 @@ function tableReach(layout, caption, side) {
   const { size } = caption;
   const items = outward(layout, caption, side);
   const cells = new Set(celledRows(items.flatMap(({ row }) => row ?? [])));
+  const lefts = [...cells].map((row) => row.left);
+  const edge = Math.min(...lefts);
+  const isCell = (row) =>
+    cells.has(row) ||
+    (row.left > edge + size && lefts.filter((left) => Math.abs(left - row.left) <= 0.3 * size).length >= 3);
   let first = null,
     end = null,
     last = 0,
     rules = 0,
+    ruled = false,
     text = false;
   for (const { area, row, near, far } of items) {
     if (near - last > (end === null ? 6 : 1.8) * size) break;
@@ -14381,8 +15020,10 @@ function tableReach(layout, caption, side) {
       if (!first || !rules || rules > 2) break;
       text = true;
     } else if (row) {
-      if (cells.has(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
+      if (isCell(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
         end = Math.max(end ?? 0, far);
+      else if ((ruled && rules > 2) || (first && first.bottom - first.top >= 4 * size && near >= (end ?? 0) - 1))
+        text = true;
     } else if (!first) {
       if (!wide) continue;
       first = area;
@@ -14391,10 +15032,12 @@ function tableReach(layout, caption, side) {
     } else {
       const same = Math.abs(area.left - first.left) <= 5 && Math.abs(area.right - first.right) <= 5;
       if (text && !(same && thin)) continue;
+      if (ruled && rules > 1 && !same && !thin && near - last > 0.5 * size) break;
       end = Math.max(end ?? 0, far);
       if (same && thin) rules++;
       text = false;
     }
+    ruled = !row && !!first && area.bottom - area.top <= 3 * size && Math.abs(area.right - first.right) <= 5;
     last = Math.max(last, far);
   }
   return end;
@@ -14409,7 +15052,12 @@ function noteRows(layout, table, size) {
     const last = notes[notes.length - 1];
     const gap = area.top - end;
     if (gap > 1.6 * size || notes.length >= 6) break;
-    if (!NOTE.test(row.text.trim()) && !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= 0.5 * size)) break;
+    if (
+      !NOTE.test(row.text.trim()) &&
+      !LETTERED_NOTE.test(row.printed.trim()) &&
+      !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= Math.max(0.5, layout.pitch - 0.8) * size)
+    )
+      break;
     notes.push(row);
     end = area.bottom;
   }
@@ -14473,7 +15121,11 @@ function captionedExtent(layout, target) {
     const side = opposite(room.side);
     const table = room.rival?.target.kind === 'table' && rooms.get(room.rival)?.side === side ? room.rival : null;
     const end = table && tableReach(layout, table, side);
-    const free = (area) => !table || end === null || reachOf(table, side, area).near >= end - 1;
+    const free = (area) => {
+      if (!table || end === null) return true;
+      const { near, far } = reachOf(table, side, area);
+      return near >= end - 1 && far > end + 0.5;
+    };
     areas = figureAreas(caption, {
       ...room,
       parts: room.parts.filter(free),
@@ -14505,7 +15157,11 @@ function equationExtent(
 ) {
   const row = rows[target.row];
   const { size, base } = row;
-  const column = columnOf(pageColumns(rows, width), row.right - size, row.right);
+  const columns = pageColumns(rows, width);
+  const alone = row.text.trim().length === target.label.length + 2;
+  const from = alone ? columnOf(columns, row.left, row.left + size) : null;
+  const atLeft = !!from && numberSide(row, from) === 'left';
+  const column = atLeft ? from : columnOf(columns, row.right - size, row.right);
   const numberLeft = Math.max(row.left, row.right - 0.62 * size * (target.printed.length + 2));
   const number = { ...rowArea(row), left: numberLeft };
   const unknown = { area: null, marked: [number], blank: null };
@@ -14538,7 +15194,8 @@ function equationExtent(
   while (last < bands.length - 1 && bands[last + 1].top - bands[last].bottom < 1.6 * size) last++;
   for (const other of targets) {
     const sibling = rows[other.row];
-    if (other === target || other.kind !== 'equation' || Math.abs(sibling.right - row.right) > 2 * size) continue;
+    const aside = atLeft ? sibling.left - row.left : sibling.right - row.right;
+    if (other.row === target.row || other.kind !== 'equation' || Math.abs(aside) > 2 * size) continue;
     if (sibling.base < bands[first].top || sibling.base > bands[last].bottom) continue;
     const between = [];
     const under = sibling.base > base;
@@ -14555,12 +15212,26 @@ function equationExtent(
     else first = Math.max(first, between[0].index + 1);
   }
   const lines = { ...area, top: bands[first].top, bottom: bands[last].bottom };
-  const formula = inkWithin(grid, { ...lines, right: number.left - 1 });
+  const formula = inkWithin(grid, atLeft ? { ...lines, left: number.right + 1 } : { ...lines, right: number.left - 1 });
   if (!formula || formula.right - formula.left < 0.5 * size) return unknown;
+  const [before, after] = atLeft ? [number, formula] : [formula, number];
   return {
     area: areaAround([formula, number]),
     marked: [number],
-    blank: number.left - formula.right > 2 * size ? { left: formula.right, right: number.left } : null,
+    blank: after.left - before.right > 2 * size ? { left: before.right, right: after.left } : null,
+  };
+}
+
+function partsExtent(extents) {
+  const marked = extents.flatMap((extent) => extent.marked);
+  const areas = extents.flatMap((extent) => extent.area ?? []);
+  const blanks = extents.flatMap((extent) => extent.blank ?? []);
+  const left = Math.max(...blanks.map((blank) => blank.left)),
+    right = Math.min(...blanks.map((blank) => blank.right));
+  return {
+    area: areas.length ? areaAround([...areas, ...marked]) : null,
+    marked,
+    blank: blanks.length === extents.length && left < right ? { left, right } : null,
   };
 }
 
@@ -14572,6 +15243,10 @@ function objectExtent(
   width,
   height,
 ) {
+  if (target.parts) {
+    const parts = targets.filter((other) => !other.parts && target.parts?.includes(other.row));
+    return partsExtent(parts.map((part) => equationExtent(rows, grid, targets, part, width, height)));
+  }
   return target.kind === 'equation'
     ? equationExtent(rows, grid, targets, target, width, height)
     : captionedExtent(layoutOf(rows, grid, targets, width, height), target);
@@ -14619,7 +15294,7 @@ function findObject(
   const { rows, places } = pageRows(text);
   const targets = targetsOn(rows, text.w);
   const target =
-    targets.find((known) => known.row === row) ??
+    targets.find((known) => known.row === row && (meant.labels?.includes(known.label) ?? true)) ??
     destinationTarget(rows, targets, meant.kind, meant.labels, point, text.w);
   if (!target) return null;
   const { size, turn } = rows[target.row];
@@ -14857,17 +15532,18 @@ async function meantObject({ source, doc, destination, target }) {
   if (target) return { kind: target.kind, labels: [target.label] };
   const host = source.closest('.pg');
   if (!(host instanceof HTMLElement)) return null;
-  const kind = destinationKind(typeof destination === 'string' ? destination : undefined);
+  const name = typeof destination === 'string' ? destination : undefined;
+  if (isOtherObject(name)) return null;
+  const kind = destinationKind(name);
   const page = host.getBoundingClientRect(),
     box = source.getBoundingClientRect();
-  const mention = await mentionAt(
-    doc,
-    Number(host.dataset.page),
-    (box.left + box.width / 2 - page.left) / page.width,
-    (box.top + box.height / 2 - page.top) / page.height,
-  );
-  if (!kind) return mention;
-  return { kind, labels: mention?.kind === kind ? mention.labels : null };
+  const number = Number(host.dataset.page),
+    left = (box.left - page.left) / page.width,
+    top = (box.top - page.top) / page.height,
+    width = box.width / page.width,
+    height = box.height / page.height;
+  if (!kind) return mentionAt(doc, number, left + width / 2, top + height / 2);
+  return { kind, labels: await labelsUnder(doc, number, kind, [left, top, width, height]).catch(() => null) };
 }
 
 async function drawReference(current) {
@@ -15209,20 +15885,25 @@ function markHitRooms(boxes, reach) {
   const cut = (room, side, value) => {
     room[side] = room[side] === null ? value : Math.min(room[side], value);
   };
-  boxes.forEach((box, index) => {
-    for (let j = index + 1; j < boxes.length; j++) {
-      const other = boxes[j];
+  const middle = (at) => boxes[at].y + boxes[at].h / 2;
+  const down = boxes.map((_, at) => at).sort((first, second) => middle(first) - middle(second));
+  down.forEach((upper, place) => {
+    for (let next = place + 1; next < down.length && middle(down[next]) - middle(upper) < reach; next++) {
+      const index = Math.min(upper, down[next]),
+        later = Math.max(upper, down[next]),
+        box = boxes[index],
+        other = boxes[later];
       const apartX = other.x + other.w / 2 - (box.x + box.w / 2),
         apartY = other.y + other.h / 2 - (box.y + box.h / 2);
-      if (Math.abs(apartX) >= reach || Math.abs(apartY) >= reach) continue;
+      if (Math.abs(apartX) >= reach) continue;
       if (Math.abs(apartY) >= Math.abs(apartX)) {
         const room = Math.max(0, (Math.abs(apartY) - (box.h + other.h) / 2) / 2);
         cut(rooms[index], apartY >= 0 ? 'b' : 't', room);
-        cut(rooms[j], apartY >= 0 ? 't' : 'b', room);
+        cut(rooms[later], apartY >= 0 ? 't' : 'b', room);
       } else {
         const room = Math.max(0, (Math.abs(apartX) - (box.w + other.w) / 2) / 2);
         cut(rooms[index], apartX >= 0 ? 'r' : 'l', room);
-        cut(rooms[j], apartX >= 0 ? 'l' : 'r', room);
+        cut(rooms[later], apartX >= 0 ? 'l' : 'r', room);
       }
     }
   });
@@ -15261,11 +15942,19 @@ function markHitSides() {
   const start = pane.getBoundingClientRect().left + pane.clientLeft - pane.scrollLeft;
   const end = start + pane.scrollWidth;
   const printed = new Map();
-  const placed = [];
+  const placedOn = new Map();
+  const pageRects = new Map();
+  const pageRect = (page) => {
+    const rect = pageRects.get(page) ?? page.getBoundingClientRect();
+    pageRects.set(page, rect);
+    return rect;
+  };
   const linked = new Map();
   for (const box of [...boxes].sort((left, right) => left.origin - right.origin)) {
+    const placed = placedOn.get(box.page) ?? [];
+    placedOn.set(box.page, placed);
     if (box.page && /^p[1-9]\d*$/.test(box.page.id)) {
-      const page = box.page.getBoundingClientRect();
+      const page = pageRect(box.page);
       let text = printed.get(box.page);
       if (!text) {
         text = pageInk(Number(box.page.id.slice(1))).map(([x, y, width, height]) => ({
@@ -15276,22 +15965,19 @@ function markHitSides() {
         }));
         printed.set(box.page, text);
       }
-      const others = placed.filter((other) => other.page === box.page);
       const aside = text.length
-        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(others))
+        ? badgeStep(box, Math.max(start, page.left - box.w), Math.min(end, page.right + box.w), text.concat(placed))
         : null;
       if (aside !== null) box.x = aside;
     }
-    const neighbours = placed.filter(
-      (other) => other.page === box.page && other.x < box.x + box.w && box.x < other.x + other.w,
-    );
+    const neighbours = placed.filter((other) => other.x < box.x + box.w && box.x < other.x + other.w);
     const overlaps = (top, other) => top + 0.5 < other.y + other.h && top + box.h > other.y + 0.5;
     let below = box.origin;
     for (const other of neighbours) if (overlaps(below, other)) below = other.y + other.h + 2;
     if (below !== box.origin && box.page) {
       let above = box.origin;
       for (const other of neighbours.reverse()) if (overlaps(above, other)) above = other.y - box.h - 2;
-      const page = box.page.getBoundingClientRect();
+      const page = pageRect(box.page);
       const distance = (top) => Math.abs(top - box.origin);
       const free = [below, above]
         .sort((left, right) => distance(left) - distance(right))
@@ -15307,10 +15993,9 @@ function markHitSides() {
         });
         linked.set(box.page, links);
       }
-      const { x, y, width, height } = box.page.getBoundingClientRect();
-      const others = placed.filter((other) => other.page === box.page);
+      const { x, y, width, height } = pageRect(box.page);
       const from = Math.max(start, x - box.w);
-      const aside = stepOffLinks(box, links, others, { x: from, y, w: x + width - from, h: height });
+      const aside = stepOffLinks(box, links, placed, { x: from, y, w: x + width - from, h: height });
       if (aside) Object.assign(box, { x: aside.x, y: aside.y });
     }
     const next = placed.findIndex((other) => other.y > box.y);
@@ -15421,19 +16106,30 @@ function linkArea(view, data) {
 
 const layers = new Map();
 
+function buttonPlace(button) {
+  return button instanceof HTMLElement
+    ? [button.style.left, button.style.top, button.style.width, button.style.height].map(
+        (part) => parseFloat(part) / 100,
+      )
+    : [0, 0, 0, 0];
+}
+
+async function describePage(host, { layer, doc }) {
+  const own = [...layer.children],
+    page = await readPageWords(host, doc);
+  if (!page || !layer.isConnected) return;
+  wordsIn(page, own.map(buttonPlace)).forEach((words, at) => {
+    if (words) own[at].setAttribute('aria-label', translateTemplate('{words} 참조 미리보기', { words }));
+  });
+}
+
 function addPrintedReferences(host, { layer, doc, taken }) {
   if (!taken || layer.dataset.printed) return;
   const { links, lines } = printedLinks(doc, Number(host.dataset.page));
   if (!links.length) return;
   layer.dataset.printed = '1';
   const own = [...layer.children];
-  const places = own.map((button) =>
-    button instanceof HTMLElement
-      ? [button.style.left, button.style.top, button.style.width, button.style.height].map(
-          (part) => parseFloat(part) / 100,
-        )
-      : [0, 0, 0, 0],
-  );
+  const places = own.map(buttonPlace);
   for (const { box, target } of links) {
     if (isTaken(box, taken)) continue;
     const name = translateTemplate('{name} 미리보기', { name: objectName(target) });
@@ -15461,6 +16157,7 @@ async function readReferences(host, doc, page, view) {
       return area ? [area] : [];
     });
     if (layer.childElementCount) markHitSides();
+    void describePage(host, entry);
     addPrintedReferences(host, entry);
   } catch {
     layer.remove();
@@ -15474,6 +16171,9 @@ function releaseReferences(host) {
   dismissReferenceOf(layer);
   layer.remove();
   layers.delete(host);
+}
+function releaseAllReferences() {
+  for (const host of [...layers.keys()]) releaseReferences(host);
 }
 
 function closeVectorDocument(doc) {
@@ -15535,6 +16235,7 @@ function releaseAllVectorPages() {
   dismissReference();
   cancelVectorDraw();
   Array.from(VECTOR_PDF.st.keys()).forEach(releasePageCanvases);
+  releaseAllReferences();
 }
 function cancelVectorDraw() {
   const drawing = VECTOR_PDF.cur;
@@ -15918,9 +16619,12 @@ function buildDoc() {
     pageBox.dataset.ptw = String(widths[index]);
     pageBox.style.width = pageWidth(widths[index], PAGE_SCALE) + 'px';
     pageBox.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
+    const name = translateTemplate('{page}쪽', { page: index + 1 });
+    pageBox.setAttribute('role', 'group');
+    pageBox.setAttribute('aria-label', name);
     setHtml(
       pageBox,
-      html`<span class="no">${index + 1}</span><img loading="lazy" draggable="false" alt="${translateTemplate('{page}쪽', { page: index + 1 })}" src="${pageSrc(page)}">`,
+      html`<span class="no" aria-hidden="true">${index + 1}</span><img loading="lazy" draggable="false" alt="${name}" src="${pageSrc(page)}">`,
     );
     const wrapper = document.createElement('div');
     wrapper.className = 'pgw';
@@ -15973,11 +16677,11 @@ function sizePages() {
   pageWidthVars();
 }
 function pageWidthVars() {
-  const widest = widestPagePoints();
-  $('#doc').style.setProperty('--pg-max', pageWidth(widest, PAGE_SCALE) + 'px');
+  const widest = pageWidth(widestPagePoints(), PAGE_SCALE);
   findAll(document, '#doc .pgw>.pg', HTMLElement).forEach((pageBox) => {
-    const holder = pageBox.parentElement;
-    if (holder) holder.style.setProperty('--pg-w', pageBox.style.width);
+    const style = pageBox.parentElement?.style,
+      short = widest - parseFloat(pageBox.style.width) + 'px';
+    if (style && style.getPropertyValue('--pg-short') !== short) style.setProperty('--pg-short', short);
   });
 }
 let SCALE_UNBOUNDED = false;
@@ -16391,6 +17095,7 @@ async function loadOutline(doc, gen) {
           up: -1,
           frac: destinationFraction(destination, shown && shown.getViewport({ scale: 1 })),
           x: destinationLeft(destination),
+          anchor: typeof item.dest === 'string' ? item.dest : '',
         };
       } catch (error) {
         return null;
@@ -16442,7 +17147,9 @@ async function loadOutline(doc, gen) {
 }
 
 const PDFJS_VERSION = '__PDFJS_VERSION__';
-const VECTOR_CACHE_MAX = 3;
+const VECTOR_CACHE_MAX = 3,
+  VECTOR_CACHE_BYTES = 128 << 20;
+const PDF_BYTES = new WeakMap();
 function vectorCacheKey(docName, build) {
   return (docName || '') + '|' + (build || '');
 }
@@ -16457,7 +17164,8 @@ function cacheVectorDocument(key, doc) {
       if (cachedDoc !== VECTOR_PDF.doc) closeVectorDocument(cachedDoc);
     }
   });
-  while (cache.size > VECTOR_CACHE_MAX) {
+  const held = () => Array.from(cache.values()).reduce((sum, cachedDoc) => sum + (PDF_BYTES.get(cachedDoc) || 0), 0);
+  while (cache.size > VECTOR_CACHE_MAX || (cache.size > 1 && held() > VECTOR_CACHE_BYTES)) {
     const [cachedKey, cachedDoc] = Array.from(cache)[0];
     cache.delete(cachedKey);
     if (cachedDoc !== VECTOR_PDF.doc && cachedDoc !== doc) closeVectorDocument(cachedDoc);
@@ -16495,7 +17203,8 @@ async function loadPdfBuild(
     { signal },
   );
   if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-  const data = new Uint8Array(await response.arrayBuffer());
+  const data = new Uint8Array(await response.arrayBuffer()),
+    bytes = data.length;
   if (!current() || signal?.aborted) return null;
   const task = library.getDocument({ data, isEvalSupported: false, useWasm: false, enableXfa: false });
   const release = () => {
@@ -16503,7 +17212,9 @@ async function loadPdfBuild(
   };
   signal?.addEventListener('abort', release, { once: true });
   try {
-    return await task.promise;
+    const opened = await task.promise;
+    PDF_BYTES.set(opened, bytes);
+    return opened;
   } catch (error) {
     signal?.removeEventListener('abort', release);
     if (!signal?.aborted) release();
@@ -16815,6 +17526,7 @@ async function mountRevisionPdf(pdf, seq, docKey, id) {
     const pageElement = document.createElement('div');
     pageElement.className = 'revision-page';
     pageElement.dataset.page = String(pageNumber);
+    pageElement.setAttribute('role', 'group');
     pageElement.setAttribute('aria-label', translateTemplate('비교 PDF {page}쪽', { page: pageNumber }));
     pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null, read: false });
   }
@@ -19767,9 +20479,23 @@ function quotedPassage(leaves, quote, pick) {
 
 
 let HEADING_JUMP = null;
+let LINE_COLUMN = null,
+  LINE_ELEMENTS = null;
+const LINE_CHANGES = new MutationObserver(() => {
+  LINE_ELEMENTS = null;
+});
 function lineElements() {
-  const column = $('#md');
-  return column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
+  const column = findMaybe(document, '#md', HTMLElement);
+  if (LINE_CHANGES.takeRecords().length || column !== LINE_COLUMN) LINE_ELEMENTS = null;
+  if (LINE_ELEMENTS) return LINE_ELEMENTS;
+  if (column !== LINE_COLUMN) {
+    LINE_CHANGES.disconnect();
+    LINE_COLUMN = column;
+    if (column)
+      LINE_CHANGES.observe(column, { childList: true, subtree: true, attributeFilter: ['data-line', 'data-lo'] });
+  }
+  LINE_ELEMENTS = column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
+  return LINE_ELEMENTS;
 }
 function scrollingBlock(element) {
   const pre = element.dataset.line ? findClosest(element, 'pre', HTMLElement) : null;
@@ -19943,7 +20669,8 @@ function isColumnShown() {
   return $('#left').getClientRects().length > 0;
 }
 function isChosenSeen() {
-  const chosen = chosenPassage() || document.querySelector('#md .md-sel');
+  const column = findMaybe(document, '#md', HTMLElement),
+    chosen = chosenPassage() || column?.getElementsByClassName('md-sel')[0];
   if (!chosen) return false;
   const rect = chosen.getBoundingClientRect(),
     room = selectionRoom();
@@ -20548,7 +21275,7 @@ let MARKDOWN_JOB = null;
 let MARKDOWN_SEQUENCE = 0;
 function isMarkdownToken(value) {
   if (!isRecord(value)) return false;
-  const { map, attrs, children } = value;
+  const { map, attrs, children, ends, cuts } = value;
   return (
     typeof value.type === 'string' &&
     typeof value.tag === 'string' &&
@@ -20568,7 +21295,9 @@ function isMarkdownToken(value) {
             typeof attribute[0] === 'string' &&
             (typeof attribute[1] === 'string' || typeof attribute[1] === 'number'),
         ))) &&
-    (children === null || (Array.isArray(children) && children.every(isMarkdownToken)))
+    (children === null || (Array.isArray(children) && children.every(isMarkdownToken))) &&
+    (ends === undefined || typeof ends === 'number') &&
+    (cuts === undefined || (Array.isArray(cuts) && cuts.every((cut) => typeof cut === 'number')))
   );
 }
 function markdownParseAnswer(value) {
@@ -21090,6 +21819,7 @@ function onImageError(event) {
   const plainPath = markHiddenPlain(path);
   fallback.dataset.tip = translateTemplate('그림을 불러오지 못했습니다 · {src}', { src: plainPath });
   fallback.dataset.tipUrl = plainPath;
+  for (const key of ['lo', 'hi', 'kind']) if (box.dataset[key]) fallback.dataset[key] = box.dataset[key];
   const here = isMarkdownDoc() && !!box.closest('#md');
   if (here) refreshMovedSpot();
   box.replaceWith(fallback);
@@ -21100,13 +21830,27 @@ function onImageError(event) {
 function inlineLines(token) {
   const first = token.map ? token.map[0] + 1 : 0,
     ends = (String(token.content || '').match(/\n/g) || []).length;
-  let breaks = 0;
+  let passed = 0;
   const lines = (token.children || []).map((child) => {
-    const at = first + breaks;
-    if (child.type === 'softbreak' || child.type === 'hardbreak') breaks++;
+    const at = first + passed;
+    passed += child.type === 'softbreak' || child.type === 'hardbreak' ? 1 : child.ends || 0;
     return at;
   });
-  return { exact: first > 0 && breaks === ends, lo: first, hi: first ? first + ends : 0, lines };
+  return { exact: first > 0 && passed === ends, lo: first, hi: first ? first + ends : 0, lines };
+}
+function linePieces(content, cuts) {
+  let from = 0;
+  const pieces = cuts.map((cut) => {
+    const piece = content.slice(from, cut + 1);
+    from = Math.max(from, cut + 1);
+    return piece;
+  });
+  return [...pieces, content.slice(from)];
+}
+function coverLines(element, first, last) {
+  element.dataset.lo = String(first);
+  element.dataset.hi = String(last);
+  element.dataset.kind = 'lines';
 }
 function* drawInline(
   token,
@@ -21116,50 +21860,72 @@ function* drawInline(
 ) {
   const lineInfo = inlineLines(token),
     children = token.children || [];
-  const makeLineSpan = (line) => {
+  const makeSpan = (line) => {
     const span = countedElement('span', context);
     span.className = 'ln';
-    if (lineInfo.exact) span.dataset.line = String(line);
-    else if (lineInfo.lo) {
-      span.dataset.lo = String(lineInfo.lo);
-      span.dataset.hi = String(lineInfo.hi);
-      span.dataset.kind = 'lines';
-    }
-    parent.appendChild(span);
+    if (line) span.dataset.line = String(line);
     return span;
   };
-  let stack = [makeLineSpan(lineInfo.lo)];
+  let stack = [makeSpan(lineInfo.exact ? lineInfo.lo : 0)],
+    drawnLine = lineInfo.lo;
+  if (!lineInfo.exact && lineInfo.lo) {
+    stack[0].dataset.lo = String(lineInfo.lo);
+    stack[0].dataset.hi = String(lineInfo.hi);
+    stack[0].dataset.kind = 'lines';
+  }
+  parent.appendChild(stack[0]);
+  const goTo = (line) => {
+    const [left] = stack,
+      next = [makeSpan(line)];
+    for (const open of stack.slice(1)) {
+      const copy = open.cloneNode(false);
+      if (!(copy instanceof HTMLElement)) continue;
+      ++context.els;
+      next[next.length - 1].appendChild(copy);
+      next.push(copy);
+    }
+    parent.appendChild(next[0]);
+    if (!left.textContent && !left.querySelector('img,br')) left.remove();
+    stack = next;
+    drawnLine = line;
+  };
+  function* drawCode(child, line, className) {
+    const isCut = lineInfo.exact && !!child.cuts;
+    if (isCut) goTo(0);
+    const element = countedElement('code', context);
+    if (className) element.className = className;
+    stack[stack.length - 1].appendChild(element);
+    if (!isCut) {
+      yield* drawText(element, child.content, work, context);
+      return;
+    }
+    for (const [i, piece] of linePieces(child.content, child.cuts || []).entries()) {
+      if (!piece) continue;
+      const span = makeSpan(line + i);
+      element.appendChild(span);
+      yield* drawText(span, piece, work, context);
+      if (isPauseDue(work)) yield;
+    }
+  }
   let skip = 0;
   let deferredTails;
   for (let i = 0; i < children.length; i++) {
     const child = children[i],
-      top = stack[stack.length - 1];
+      line = lineInfo.lines[i];
+    if (lineInfo.exact && line !== drawnLine && !skip && !/break$|_close$/.test(child.type)) goTo(line);
+    const top = stack[stack.length - 1];
     switch (child.type) {
       case 'text':
         if (isPlainText(child.content, context)) top.appendChild(document.createTextNode(child.content));
         else yield* drawText(top, child.content, work, context);
         break;
-      case 'code_inline': {
-        const element = countedElement('code', context);
-        top.appendChild(element);
-        yield* drawText(element, child.content, work, context);
+      case 'code_inline':
+        yield* drawCode(child, line, '');
         break;
-      }
       case 'softbreak':
       case 'hardbreak':
         if (!skip)
           top.appendChild(child.type === 'hardbreak' ? countedElement('br', context) : document.createTextNode('\n'));
-        if (lineInfo.exact) {
-          const next = [makeLineSpan(lineInfo.lines[i] + 1)];
-          for (const open of stack.slice(1)) {
-            const copy = open.cloneNode(false);
-            if (!(copy instanceof HTMLElement)) continue;
-            ++context.els;
-            next[next.length - 1].appendChild(copy);
-            next.push(copy);
-          }
-          stack = next;
-        }
         break;
       case 'strong_open':
       case 'em_open':
@@ -21189,11 +21955,7 @@ function* drawInline(
           top.appendChild(drawn);
           if (run.last > i) {
             skip = (run.last - i) / 2;
-            if (lineInfo.exact) {
-              drawn.dataset.lo = String(lineInfo.lines[i]);
-              drawn.dataset.hi = String(lineInfo.lines[run.last]);
-              drawn.dataset.kind = 'lines';
-            }
+            if (lineInfo.exact) coverLines(drawn, line, lineInfo.lines[run.last]);
           }
           break;
         }
@@ -21213,16 +21975,15 @@ function* drawInline(
       case 'link_close':
         if (stack.length > 1) stack.pop();
         break;
-      case 'image':
-        top.appendChild(yield* drawImage(child, work, context));
-        break;
-      case 'html_inline': {
-        const element = countedElement('code', context);
-        element.className = 'md-html-in';
-        top.appendChild(element);
-        yield* drawText(element, child.content, work, context);
+      case 'image': {
+        const picture = yield* drawImage(child, work, context);
+        if (lineInfo.exact && child.ends) coverLines(picture, line, line + child.ends);
+        top.appendChild(picture);
         break;
       }
+      case 'html_inline':
+        yield* drawCode(child, line, 'md-html-in');
+        break;
       default:
         if (child.content) yield* drawText(top, child.content, work, context);
     }
@@ -21505,9 +22266,9 @@ function drawPinMarks() {
   const open = [],
     review = [];
   const rows = new Map(),
-    top = column.getBoundingClientRect().top;
+    top = pins.length ? column.getBoundingClientRect().top : 0;
   const index = sourceIndex(MARKDOWN_VIEW.lines),
-    leavesOf = lineLeafFinder();
+    leavesOf = pins.length ? lineLeafFinder() : () => [];
   const placed = pins.flatMap((pin) => {
     const found = locateSourceLines(pin, MARKDOWN_VIEW.lines, index);
     const range = found && !found.context ? found : pinState(pin) !== PIN_STATE.REVIEW && !pin.stale ? pin : null;
@@ -21545,7 +22306,7 @@ function drawPinMarks() {
     badge.dataset.id = String(pin.id);
     badge.dataset.pin = String(pin.id);
     badge.textContent = String(pin.id);
-    badge.setAttribute('aria-label', translateTemplate('핀 #{id} 카드로 이동', { id: pin.id }));
+    badge.setAttribute('aria-label', lineMarks().badgeName(pin));
     const note = String(pin.note || '')
         .replace(/\s+/g, ' ')
         .trim(),
@@ -25157,7 +25918,7 @@ async function loadRevisionPdf(id, seq, docKey) {
     findElement(warningBox, 'summary', HTMLElement).textContent = translateTemplate('빌드 경고 {n}건 보기', {
       n: warnings.length,
     });
-    findElement(warningBox, 'pre', HTMLPreElement).textContent = warnings.join('\n');
+    findElement(warningBox, 'pre', HTMLPreElement).textContent = serverLines(warnings.join('\n'));
     warningBox.open = false;
     statusBox.textContent = '비교 PDF를 읽는 중입니다.';
     const response = await fetch(withDocQuery('/api/revision-pdf?commit=' + encodeURIComponent(id) + query, docKey));
@@ -26955,8 +27716,20 @@ function mentionBadSettled(bad, text, typing) {
   return bad.filter((badWord) => badWord !== typed.normalize('NFC') || before.includes('@' + typed));
 }
 function mentionClose() {
+  if (MENTION.ta) mentionPoint(MENTION.ta, null);
   MENTION.ta = null;
   $('#mention-pop').hidden = true;
+}
+function mentionPoint(field, chosen) {
+  const open = chosen !== null;
+  for (const [name, value] of [
+    ['aria-autocomplete', open && 'list'],
+    ['aria-controls', open && 'mention-pop'],
+    ['aria-activedescendant', open && chosen >= 0 && 'mention-' + chosen],
+  ]) {
+    if (value) field.setAttribute(name, value);
+    else field.removeAttribute(name);
+  }
 }
 function mentionScan(text, hints) {
   return mentionResolve(text, hints || [], PEOPLE, false);
@@ -27184,6 +27957,7 @@ function mentionUpdate(field) {
     return;
   }
   const me = META && META.me && META.me.login;
+  if (MENTION.ta && MENTION.ta !== field) mentionPoint(MENTION.ta, null);
   MENTION.ta = field;
   MENTION.start = query.start;
   MENTION.q = query.q;
@@ -27203,12 +27977,13 @@ function mentionUpdate(field) {
           (
             person,
             index,
-          ) => html`<button type="button" role="option" aria-selected="${index === MENTION.sel}" data-act="mention-pick" data-i="${index}">\
+          ) => html`<button type="button" id="mention-${index}" role="option" aria-selected="${index === MENTION.sel}" data-act="mention-pick" data-i="${index}">\
 ${avatar(person)}<span>${person.name}</span><span class="ml">${person.login}</span></button>`,
         )}`
       : html`<div class="dim">${none}</div>`,
   );
   pop.hidden = false;
+  mentionPoint(field, MENTION.items.length ? MENTION.sel : -1);
   mentionPlace();
 }
 function mentionPlace() {
@@ -29220,6 +29995,24 @@ function locText(pin) {
 function locCopy(pin) {
   const name = pinFileName(pin);
   return isRegion(pin) ? name + ' 쪽 ' + pinPlace(pin).page : name + ' L' + pin.lo + '-L' + pin.hi;
+}
+function badgeName(pin) {
+  const state =
+    pinState(pin) === PIN_STATE.REVIEW
+      ? '검토 대기'
+      : pin.stale
+        ? '위치 잃음'
+        : claimActive(pin)
+          ? '처리 중'
+          : reopenedTurn(pin)
+            ? '다시 열림'
+            : '열림';
+  return [
+    translateTemplate('핀 #{id} 카드로 이동', { id: pin.id }),
+    translate(state),
+    ...(isQuestion(pin) ? [translate('질문')] : []),
+    ...(isRegion(pin) ? [] : [locText(pin)]),
+  ].join(' · ');
 }
 const PLACE_WORDS_MAX = 40;
 function placeWords(pin) {
@@ -31717,6 +32510,14 @@ async function restoreDroppedPin(
 }
 
 const LIST_CARDS = '.pin.card,#done-list>[data-id]';
+const MANY_CARDS = 200,
+  CARDS_AT_ONCE = 60,
+  TURN_CARDS = 20,
+  TURNS_ASKED = 2,
+  TURN_MS = 8;
+let CARD_GUESS = '120px',
+  MEASURE_TIMER = 0;
+const GUESSED = new Set();
 let LAZY_IO = null,
   LAZY_ROOT = null,
   LAZY_WIDTH = 0,
@@ -31724,17 +32525,32 @@ let LAZY_IO = null,
   LAZY_HEIGHT = -1;
 const CARD_MARKUP = new WeakMap();
 function drawCards(box, rows, cards) {
-  const heights = new Map();
-  if ($('#list').clientWidth === LAZY_WIDTH && document.body.className === LAZY_LOOK)
-    for (const card of findAll(box, '.lazy', HTMLElement))
-      heights.set(CARD_MARKUP.get(card) || '', card.style.getPropertyValue('--card-h'));
+  const atTop = cards.size > MANY_CARDS && !listScroller().scrollTop;
+  const heights = new Map(),
+    guesses = new Set(),
+    skipped = findAll(box, '.lazy', HTMLElement);
+  if (skipped.length && document.body.className === LAZY_LOOK && $('#list').clientWidth === LAZY_WIDTH)
+    for (const card of skipped) {
+      const markup = CARD_MARKUP.get(card) || '';
+      heights.set(markup, card.style.getPropertyValue('--card-h'));
+      if (GUESSED.has(card)) guesses.add(markup);
+    }
   setHtml(box, rows);
-  for (const card of findAll(box, LIST_CARDS, HTMLElement)) {
+  const unknown = [];
+  findAll(box, LIST_CARDS, HTMLElement).forEach((card, index) => {
     const markup = cards.get(Number(card.dataset.id)) || '',
       height = markup && heights.get(markup);
     CARD_MARKUP.set(card, markup);
-    if (height) skipCard(card, height);
-  }
+    if (height) {
+      skipCard(card, height);
+      if (guesses.has(markup)) GUESSED.add(card);
+    } else if (index >= CARDS_AT_ONCE) unknown.push(card);
+  });
+  if (atTop && unknown.length > MANY_CARDS)
+    for (const card of unknown) {
+      skipCard(card, CARD_GUESS);
+      GUESSED.add(card);
+    }
 }
 function drawDoneRows(pins, row) {
   const rows = pins.map(row);
@@ -31750,6 +32566,9 @@ function lazyCards(keep) {
     break;
   }
   const list = $('#list');
+  for (const held of findAll(list, '.lazy.editing,.lazy .reply-box', HTMLElement))
+    held.closest('.lazy')?.classList.remove('lazy');
+  measureSoon();
   LAZY_WIDTH = list.getClientRects().length ? list.clientWidth : 0;
   LAZY_LOOK = document.body.className;
   lazyWatch();
@@ -31782,24 +32601,65 @@ function lazySort(entries) {
       card.querySelector('.reply-box')
     )
       continue;
-    const style = getComputedStyle(card);
-    const height =
-      entry.boundingClientRect.height -
-      parseFloat(style.paddingTop) -
-      parseFloat(style.paddingBottom) -
-      parseFloat(style.borderTopWidth) -
-      parseFloat(style.borderBottomWidth);
-    far.push({ card, height: height + 'px' });
+    far.push({ card, height: contentHeight(card, entry.boundingClientRect) });
   }
   for (const { card, height } of far) skipCard(card, height);
+}
+function contentHeight(card, drawn) {
+  const style = getComputedStyle(card);
+  const height =
+    drawn.height -
+    parseFloat(style.paddingTop) -
+    parseFloat(style.paddingBottom) -
+    parseFloat(style.borderTopWidth) -
+    parseFloat(style.borderBottomWidth);
+  return height + 'px';
+}
+function readHeights(cards) {
+  for (const card of cards) card.classList.remove('lazy');
+  const heights = cards.map((card) => contentHeight(card, card.getBoundingClientRect()));
+  cards.forEach((card, index) => {
+    CARD_GUESS = heights[index];
+    skipCard(card, heights[index]);
+    GUESSED.delete(card);
+  });
+}
+function measureSoon() {
+  if (GUESSED.size && !MEASURE_TIMER) MEASURE_TIMER = window.setTimeout(measureCards, 16);
+}
+function measureCards() {
+  MEASURE_TIMER = 0;
+  if (!$('#list').getClientRects().length) return;
+  const foot = listScroller().getBoundingClientRect().bottom,
+    end = performance.now() + TURN_MS,
+    next = [];
+  for (const card of GUESSED) {
+    if (next.length >= TURN_CARDS * TURNS_ASKED) break;
+    if (!card.isConnected || !card.classList.contains('lazy') || card.getBoundingClientRect().top < foot)
+      GUESSED.delete(card);
+    else next.push(card);
+  }
+  for (let from = 0; from < next.length && performance.now() < end; from += TURN_CARDS)
+    readHeights(next.slice(from, from + TURN_CARDS));
+  measureSoon();
+}
+function measureAround(row) {
+  if (!GUESSED.size) return;
+  const cards = findAll($('#list'), LIST_CARDS, HTMLElement),
+    at = cards.indexOf(row);
+  if (at < 0) return;
+  const near = cards.slice(Math.max(0, at - CARDS_AT_ONCE), at + CARDS_AT_ONCE);
+  readHeights(near.filter((card) => GUESSED.has(card)));
 }
 function skipCard(card, height) {
   card.style.setProperty('--card-h', height);
   card.classList.add('lazy');
 }
 function lazyAgain() {
-  const keep = listKeep();
-  $$('#list .lazy').forEach((card) => card.classList.remove('lazy'));
+  const keep = listKeep(),
+    skipped = findAll($('#list'), '.lazy', HTMLElement);
+  if (skipped.length > MANY_CARDS && !listScroller().scrollTop) for (const card of skipped) GUESSED.add(card);
+  else for (const card of skipped) card.classList.remove('lazy');
   lazyCards(keep);
 }
 function listScroller() {
@@ -31899,6 +32759,7 @@ function syncPinWalk(id = readingPin) {
 }
 
 function revealListRow(row) {
+  measureAround(row);
   const list = listScroller(),
     bounds = list.getBoundingClientRect(),
     rect = row.getBoundingClientRect();
@@ -33409,12 +34270,19 @@ function markWay(
     slid = { left: badge.left - slide, top: badge.top, right: badge.right - slide, bottom: badge.bottom };
   return { slide, shift: markShift(slid, view, covers, reach.up, reach.down) };
 }
-function markCoverSkip() {
+let COVERED_PAGES = [];
+const MARK_PAST = 200;
+function markCoverSkip(scrolled = false) {
   if (!$('#left')) return;
   const view = markView(),
     covers = markCoverBoxes(view),
     reach = markReach();
-  const badges = findAll(document, '.mark button.mark-jump', HTMLElement);
+  const pages = pagesBetween(view.top - MARK_PAST, view.bottom + MARK_PAST),
+    drawn = '.mark button.mark-jump';
+  const badges = scrolled
+    ? [...new Set([...COVERED_PAGES, ...pages])].flatMap((page) => findAll(page, drawn, HTMLElement))
+    : findAll(document, drawn, HTMLElement);
+  COVERED_PAGES = pages;
   const at = badges.map((badge) => {
     const rect = badge.getBoundingClientRect();
     if (!rect.width) return { stop: 0, hid: false };
@@ -33469,16 +34337,19 @@ function markCoversMoved() {
 }
 
 
+function peopleOnCards() {
+  return JSON.stringify(PEOPLE.map((person) => ({ ...person, last_seen: '' })));
+}
 async function loadPeople() {
   try {
     const answer = (await api('GET /api/people', { what: '사람 목록', silent: true })).data;
     if (Array.isArray(answer.people)) {
-      const was = JSON.stringify(PEOPLE),
+      const was = peopleOnCards(),
         first = !PEOPLE_KNOWN;
       setPeople(answer.people);
       setPeopleKnown(true);
-      const changed = JSON.stringify(PEOPLE) !== was;
-      if (changed) drawPins();
+      const changed = peopleOnCards() !== was;
+      if (changed && PINS_APPLIED_SEQ) drawPins();
       if (changed || first) renderAssignNew();
     }
   } catch (error) {}
@@ -33924,6 +34795,46 @@ function unplacedReviews(pins) {
   }
 }
 
+const MARKS_DRAWN = new WeakMap();
+function holdsMarks(page, old, marks) {
+  if (old.length !== marks.length || MARKS_DRAWN.get(page) !== JSON.stringify(marks)) return false;
+  return old.every((mark, index) => mark.nextElementSibling === (old[index + 1] ?? null));
+}
+function placeMarks(wanted) {
+  const drawn = new Map();
+  for (const mark of findAll(document, '.mark', HTMLElement)) {
+    const onPage = drawn.get(mark.parentElement) ?? [];
+    drawn.set(mark.parentElement, onPage);
+    onPage.push(mark);
+  }
+  const kept = new Set();
+  for (const [page, old] of drawn) {
+    const marks = page && wanted.get(page);
+    if (page && marks && holdsMarks(page, old, marks)) {
+      kept.add(page);
+      old.forEach((mark) => mark.classList.remove('hi', 'flash'));
+    } else old.forEach((mark) => mark.remove());
+  }
+  for (const [page, marks] of wanted) {
+    if (kept.has(page)) continue;
+    for (const { pin, look, frac, number } of marks) {
+      const mark = document.createElement('div');
+      mark.className = look;
+      mark.dataset.pin = String(pin);
+      mark.dataset.fx = String(frac[0]);
+      Object.assign(mark.style, {
+        left: frac[0] * 100 + '%',
+        top: frac[1] * 100 + '%',
+        width: frac[2] * 100 + '%',
+        height: frac[3] * 100 + '%',
+      });
+      if (number) setHtml(mark, number);
+      page.appendChild(mark);
+    }
+    MARKS_DRAWN.set(page, JSON.stringify(marks));
+  }
+}
+
 function marks() {
   if (isMarkdownDoc()) {
     syncReviewRoute(null);
@@ -33934,7 +34845,7 @@ function marks() {
   const lit = $$('.reading-passage').map((passage) => ({ passage, page: passage.parentElement }));
   const undo = noticeFocus(),
     badge = badgeFocus();
-  $$('.mark').forEach((mark) => mark.remove());
+  const wanted = new Map();
   pinVerdicts().drawLines();
   const missing = [];
   const unplaced = [];
@@ -33995,8 +34906,7 @@ function marks() {
             : '') +
       (isElementLost(pin) ? ' · ' + translate('요소 잃음') : '');
     places.forEach((place, index) => {
-      const mark = document.createElement('div');
-      mark.className =
+      const look =
         'mark' +
         (sentence ? ' sentence' : focus && pin.quote ? ' quoted' : '') +
         (rangeOnly ? ' range-only' : '') +
@@ -34004,22 +34914,16 @@ function marks() {
         (est ? ' est' : '') +
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
         (movingPin() === pin.id ? ' moving' : '');
-      mark.dataset.pin = String(pin.id);
-      mark.dataset.fx = String(place.frac[0]);
-      Object.assign(mark.style, {
-        left: place.frac[0] * 100 + '%',
-        top: place.frac[1] * 100 + '%',
-        width: place.frac[2] * 100 + '%',
-        height: place.frac[3] * 100 + '%',
-      });
-      if (index === 0)
-        setHtml(
-          mark,
-          html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id: pin.id })}" data-tip="${tip}">${pin.id}</button>`,
-        );
-      place.page.appendChild(mark);
+      const number =
+        index === 0
+          ? html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${badgeName(pin)}" data-tip="${tip}">${pin.id}</button>`
+          : null;
+      const onPage = wanted.get(place.page) ?? [];
+      wanted.set(place.page, onPage);
+      onPage.push({ pin: pin.id, look, frac: place.frac, number });
     });
   });
+  placeMarks(wanted);
   syncReviewRoute(unplaced);
   if (unplaced.length || $$('#doc .review-unplaced').length) unplacedReviews(unplaced);
   if (missing.length)
@@ -34263,7 +35167,7 @@ function watchPinPlacement() {
       if (MARK_COVER_TICK) return;
       MARK_COVER_TICK = requestAnimationFrame(() => {
         MARK_COVER_TICK = 0;
-        markCoverSkip();
+        markCoverSkip(true);
       });
     },
     { passive: true },
@@ -38209,9 +39113,13 @@ function listenToScrollKeys(handOnPages) {
 function zoomKey(event) {
   const key = event.key,
     code = event.code;
-  if (key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd') return 'in';
-  if (key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract') return 'out';
-  if (key === '0' || code === 'Digit0' || code === 'Numpad0') return 'fit';
+  if (key === '=' || key === '+') return 'in';
+  if (key === '-' || key === '_') return 'out';
+  if (key === '0') return 'fit';
+  if (/^[ -~]$/.test(key)) return null;
+  if (code === 'Equal' || code === 'NumpadAdd') return 'in';
+  if (code === 'Minus' || code === 'NumpadSubtract') return 'out';
+  if (code === 'Digit0' || code === 'Numpad0') return 'fit';
   return null;
 }
 (function () {
@@ -38716,23 +39624,11 @@ function pickSelection(tapTarget) {
     const selected = selection.getRangeAt(0),
       range = documentPart(selected, column);
     if (!range) return false;
-    let start = range.startContainer,
+    const start = shownIn(range) || range.startContainer,
+      end = shownIn(range, true) || start,
       startLines = linesAt(start),
-      endLines = linesAt(range.endContainer);
+      endLines = linesAt(end);
     if (!startLines || !endLines) return false;
-    const cut = range !== selected && !column.contains(selected.endContainer);
-    if (endLines.lo > startLines.hi && !cut && takesNothingOfEnd(range)) {
-      const before = endLines.lo - 1;
-      endLines = { lo: Math.max(startLines.lo, before), hi: Math.max(startLines.lo, before) };
-    }
-    if (endLines.lo > startLines.hi && takesNothingOfStart(range)) {
-      const next = lineAfter(start),
-        nextLines = next ? linesAt(next) : null;
-      if (next && nextLines && nextLines.lo <= endLines.lo) {
-        start = next;
-        startLines = nextLines;
-      }
-    }
     let first = Math.min(startLines.lo, endLines.lo),
       last = Math.max(startLines.hi, endLines.hi);
     while (last > first && !String(MARKDOWN_VIEW.lines[last - 1] || '').trim()) last--;
@@ -38744,7 +39640,7 @@ function pickSelection(tapTarget) {
     pickLines(
       { lo: first, hi: last },
       blockAt(start),
-      blockAt(range.endContainer),
+      blockAt(end),
       range === selected &&
         !MARKDOWN_VIEW.tex &&
         !crossesBadge &&
@@ -38785,11 +39681,10 @@ function documentPart(range, column) {
   const elements = lineElements();
   if (!elements.length) return null;
   const first = elements.find((element) => !element.querySelector('[data-line],[data-lo]')) || elements[0];
-  const part = range.cloneRange();
+  const part = copyRange(range);
   if (!column.contains(range.startContainer)) part.setStart(first, 0);
   if (!column.contains(range.endContainer)) {
-    const last = elements[elements.length - 1];
-    part.setEnd(last, last.childNodes.length);
+    part.setEndAfter(elements[elements.length - 1]);
   }
   return part.collapsed ? null : part;
 }
@@ -38830,6 +39725,12 @@ function rangeText(range) {
     box.remove();
   }
 }
+function copyRange(range) {
+  const copy = document.createRange();
+  copy.setStart(range.startContainer, range.startOffset);
+  copy.setEnd(range.endContainer, range.endOffset);
+  return copy;
+}
 function widenToFormulas(range) {
   const formulaAt = (node) => {
     const element = node && (node instanceof Element ? node : node.parentElement);
@@ -38838,7 +39739,7 @@ function widenToFormulas(range) {
   const startFormula = formulaAt(range.startContainer),
     endFormula = formulaAt(range.endContainer);
   if (!startFormula && !endFormula) return range;
-  const widened = range.cloneRange();
+  const widened = copyRange(range);
   if (startFormula) widened.setStartBefore(startFormula);
   if (endFormula) widened.setEndAfter(endFormula);
   return widened;
@@ -38858,39 +39759,26 @@ function showInertTip(element) {
     if (!TIP.hidden && TIP.textContent === shown) hideTip();
   }, 4000);
 }
-function lineHost(node) {
-  const element = node instanceof Element ? node : node.parentElement;
-  return element && (element.closest('[data-line]') || element.closest('[data-lo]'));
-}
-function showsNothing(part, host) {
-  if (part.toString().trim()) return false;
-  return !Array.from(host.querySelectorAll('img,svg,canvas,hr')).some((drawn) => part.intersectsNode(drawn));
-}
-function takesNothingOfEnd(range) {
-  const host = lineHost(range.endContainer);
-  if (!host) return false;
-  const head = document.createRange();
-  head.setStart(host, 0);
-  head.setEnd(range.endContainer, range.endOffset);
-  return showsNothing(head, host);
-}
-function takesNothingOfStart(range) {
-  const host = lineHost(range.startContainer);
-  if (!host) return false;
-  const tail = document.createRange();
-  tail.setStart(range.startContainer, range.startOffset);
-  tail.setEnd(host, host.childNodes.length);
-  return showsNothing(tail, host);
-}
-function lineAfter(node) {
-  const host = lineHost(node);
-  return lineElements().find(
-    (element) =>
-      !!host &&
-      !!(host.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) &&
-      !host.contains(element) &&
-      !element.querySelector('[data-line],[data-lo]'),
-  );
+const DRAWN_BARE = 'img,svg,canvas,hr,pre[data-lo]';
+const VIEWER_OWN = '.md-badges,.ic,.md-limit,.md-diagram-tools,.md-enlarge,[hidden]';
+function shownIn(range, atEnd = false) {
+  const hasLetter = (text) =>
+    /\S/.test(
+      text.data.slice(
+        text === range.startContainer ? range.startOffset : 0,
+        text === range.endContainer ? range.endOffset : text.length,
+      ),
+    );
+  const root = range.commonAncestorContainer;
+  if (root instanceof Text) return hasLetter(root) ? root : null;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
+    if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
+    if (node instanceof Text) return hasLetter(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    if (!(node instanceof Element) || node.matches(VIEWER_OWN)) return NodeFilter.FILTER_REJECT;
+    const isBare = node.matches(DRAWN_BARE) && !node.textContent?.trim() && !node.contains(range.endContainer);
+    return isBare ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+  });
+  return atEnd ? walker.lastChild() : walker.firstChild();
 }
 function listenToMarkdownSelection() {
   let pressCount = 0;
@@ -48174,7 +49062,7 @@ setLinePick({
   renderComposer,
   renderVerdictRow,
 });
-setLineMarks({ draw: marks, quoteOpen });
+setLineMarks({ draw: marks, quoteOpen, badgeName });
 setComposerVerdict({
   drawRow: renderVerdictRow,
   figureBody: figureVerdictBody,
@@ -48271,9 +49159,12 @@ $('#help').addEventListener('close', () => {
 function zoomVisiblePdf(action) {
   if (document.body.classList.contains('revision-open')) {
     if (action !== 'actual') revisionZoom(action);
-  } else if (action === 'fit') fitToWidth();
+    return;
+  }
+  if (action === 'fit') fitToWidth();
   else if (action === 'actual') actualSize();
   else zoom(action === 'in' ? 1 : -1);
+  if (!$('#more').open) announce(translateTemplate('PDF 배율 {pct}', { pct: $('#view-zoom').textContent || '' }));
 }
 function openTappedCard(target) {
   const card = target.closest('.pin.card:not(.open):not(.editing)');
@@ -48374,7 +49265,7 @@ document.addEventListener('click', (event) => {
       drawPins();
       break;
     case 'rebuild':
-      rebuild();
+      if (control.getAttribute('aria-disabled') !== 'true') void rebuild();
       break;
     case 'reload':
       loadPins();
@@ -49005,7 +49896,11 @@ document.addEventListener('keydown', (event) => {
     (event.code === 'Backslash' || event.key === '\\')
   ) {
     event.preventDefault();
-    if (!event.repeat) toggleSide();
+    if (!event.repeat) {
+      toggleSide();
+      if (!document.activeElement?.hasAttribute('aria-expanded'))
+        quietNote(SIDE_OPEN ? '핀 패널을 열었습니다' : '핀 패널을 접었습니다');
+    }
     return;
   }
   if (event.key === 'Enter' && event.repeat && target && target.closest('#btn-save,[data-act="pop-save"]')) {
@@ -49243,6 +50138,7 @@ async function boot() {
   if (!hadWidth) autoFitWidth();
   bootVector();
   restoreView(view);
+  void loadPeople();
   const pinsLoaded = await loadPins();
   drawDocTabs();
   void loadLag(true);

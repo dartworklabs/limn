@@ -82,6 +82,8 @@ PRINTS_ELSE = _names(
     crefrange labelcref today lstinputlisting inputminted verbatiminput VerbatimInput includestandalone
     """
 )
+# Those of them that put in a picture: TeX sets it as one box, and knows of no word in it.
+PICTURES = _names("includegraphics includepdf")
 # How many arguments those take that do not take one; the last take as many as follow.
 ELSE_KEYS = _by_name(
     {0: "footnotemark printbibliography today", 2: "crefrange inputminted", 99: "cites parencites textcites"}

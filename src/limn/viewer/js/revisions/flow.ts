@@ -2,7 +2,7 @@
 import { DOC, LAYOUT, META, SWITCHSEQ, findAnyPin, paragraphWords } from '../app/state.ts';
 import { reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
-import { errText, translateTemplate, translate } from '../platform/i18n.ts';
+import { errText, serverLines, translateTemplate, translate } from '../platform/i18n.ts';
 import { api, isApiError, isRefusal } from '../platform/api.ts';
 import { lineNote } from '../platform/notices.ts';
 import { NOTICE_HOST, NOTICE_KIND, isRecord } from '../platform/tables.ts';
@@ -1467,7 +1467,7 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
     findElement(warningBox, 'summary', HTMLElement).textContent = translateTemplate('빌드 경고 {n}건 보기', {
       n: warnings.length,
     });
-    findElement(warningBox, 'pre', HTMLPreElement).textContent = warnings.join('\n');
+    findElement(warningBox, 'pre', HTMLPreElement).textContent = serverLines(warnings.join('\n'));
     warningBox.open = false;
     statusBox.textContent = '비교 PDF를 읽는 중입니다.';
     const response = await fetch(withDocQuery('/api/revision-pdf?commit=' + encodeURIComponent(id) + query, docKey));

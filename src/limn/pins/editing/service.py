@@ -192,6 +192,8 @@ def add_pin(ctx: PinContext, D: Doc, request: AddRequest, actor: PostAuthority) 
             case RegionPlace():
                 pin = new_region_pin(place, request, pid, at, actor, tags.mentions, on_screen, D.key, verdict)
         pins.append(pin)
+        if location is not None:
+            ctx.synced.put(str(location.path), mtime, lines)
         evs.append(ctx.make_event("mention", pin.record, actor, tags.notify, text=request.note))
         if request.assignee is not None and request.assignee != ASSIGNEE_AGENT:
             evs.append(ctx.make_event("assigned", pin.record, actor, [request.assignee], text=request.note))
@@ -346,6 +348,7 @@ def edit_pin(
         if span is not None and where is not None:
             lines, mtime = where.source.snapshot_checked() if counted is None else (counted.lines, counted.mtime)
             anchoring = Anchoring(anchor_of(lines, *span, comment_marker(str(where.path))), mtime)
+            ctx.synced.put(str(where.path), mtime, lines)
         tags = (
             None
             if event.note is None

@@ -14,6 +14,7 @@ timeout per call), the clock and the build starter on every call, and owns the o
 """
 
 import contextlib
+import re
 import sys
 import threading
 import time
@@ -29,11 +30,14 @@ from limn.sync.rules import (
     Building,
     Built,
     DocProgress,
+    GitWords,
     Json,
+    Pulled,
     PullFailed,
     PullOutcome,
     PullRefusal,
     PullSkipped,
+    UpToDate,
     after_pull,
     concerns_builds,
     deferred,
@@ -51,6 +55,7 @@ from limn.sync.rules import (
     tracks_main,
     unexpected,
 )
+from limn.sync.undo_service import before_merge, undo_merge
 
 PULL_SHARE_S = 20  # seconds - if another document already pulled within this window, reuse its result
 SYNC_EVERY_S = 60  # interval for checking remote main. Checked even when no browser is open.
@@ -59,7 +64,7 @@ DEFERRED_RETRY_S = 3.0  # a round deferred by a running build retries this soon 
 # line delivers, and stands still only while it resolves the deltas or waits for the disk.
 PACK_GIVEN_UP_S = 600
 # The most a merge may take, in seconds. It writes the checkout, which a filter (Git LFS) can make slow, and one stopped
-# half way leaves new files among old ones, which every later pull takes for somebody's work and stops at.
+# half way leaves new files among old ones and git's index.lock, which only a person can judge.
 MERGE_LIMIT_S = 600
 # The most the watch's own fetch without the locks may take, in seconds (fetch_ahead). No longer than PACK_GIVEN_UP_S: a
 # pull meanwhile must not take the pack it is receiving for one given up.
@@ -70,6 +75,11 @@ FETCH_SILENCE_S = 60
 # How many times a close starts a due build command before it only waits (settle_command): enough for a start lost to
 # a watch import that held the lock for a moment, and a bound should the command's recorded commit never be written.
 SETTLE_STARTS = 3
+# git tidies a repository on its own after a fetch or a merge, by default behind the command that started it. That takes
+# files away from .git while the build that asked for the pull copies the folder, and the copy fails. So no fetch
+# here starts it, and a merge, which has the time, waits for it. git 2.47 and later read the maintenance.* names.
+NO_TIDYING = ("-c", "gc.auto=0", "-c", "maintenance.auto=false")
+TIDYING_IN_FRONT = ("-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false")
 
 Clock: TypeAlias = Callable[[], float]
 Stamp: TypeAlias = Callable[[], str]
@@ -135,6 +145,16 @@ def local_stamp() -> str:
 # ---------------------------------------------------------------- the pull
 
 
+GIT_WORDS_MAX = 500
+
+
+def git_words(err: str) -> GitWords:
+    """git's stderr as one line for the server's log, at most GIT_WORDS_MAX characters: a remote writes into it too, so
+    what is not printable becomes a space, and the account a URL may carry is left out."""
+    lines = (" ".join("".join(c if c.isprintable() else " " for c in line).split()) for line in err.splitlines())
+    return GitWords(re.sub(r"://[^/\s]*@", "://", " / ".join(line for line in lines if line))[:GIT_WORDS_MAX])
+
+
 def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     """Fast-forward the repository that holds `manuscript` to its upstream, or say why not.
 
@@ -145,24 +165,27 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     (error:status_failed, skipped:dirty) -> look for a lock the merge would meet only after writing files
     (error:locked; ref_locked) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
     error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
-    ignored or not. A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
+    ignored or not, and what one that broke off had written is put back (limn.sync.undo_service). The options a person set for
+    their own merges into the branch do not count: with a strategy among them git makes a merge commit in spite of
+    --ff-only, with --squash it leaves the change staged. git tidies the repository only within the merge (NO_TIDYING).
+    A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
     failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. git runs with list arguments (no shell);
     nothing from a request reaches them."""
-    rc, out, _ = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
+    rc, out, err = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
-        return PullSkipped("not_git", None)
+        return PullSkipped("not_git", None, git_words(err))
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     head = head_of(rc, out)
     drop_given_up_packs(git, root)
-    rc, _, _ = git(["-C", root, "fetch", "--quiet", "--no-recurse-submodules"], root)
-    failed = fetch_failure(rc, head)
+    rc, _, err = git(["-C", root, *NO_TIDYING, "fetch", "--quiet", "--no-recurse-submodules"], root)
+    failed = fetch_failure(rc, head, git_words(err))
     if failed is not None:
         return failed
-    rc, _, _ = git(["-C", root, "rev-parse", "--abbrev-ref", "@{u}"], root)
+    rc, _, err = git(["-C", root, "rev-parse", "--abbrev-ref", "@{u}"], root)
     if rc != 0:
-        return PullSkipped("no_upstream", head)
+        return PullSkipped("no_upstream", head, git_words(err))
     if main_only:
         rc, tracking, _ = git(["-C", root, "for-each-ref", MAIN_TRACKING, "refs/heads/main"], root)
         if not tracks_main(rc, tracking):
@@ -170,17 +193,25 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     if fetched_no_upstream(git, root):
         return PullSkipped("no_upstream", head)
     status = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"]
-    rc, porcelain, _ = git(["-C", root, *status], root)
+    rc, porcelain, err = git(["-C", root, *status], root)
     if rc != 0:
-        return PullFailed("status_failed", head)
+        return PullFailed("status_failed", head, git_words(err))
     if is_dirty(porcelain):
         return PullSkipped("dirty", head)
-    if ref_locked(git, root):
+    _, out, _ = git(["-C", root, "rev-parse", "--symbolic-full-name", "HEAD"], root)
+    branch = out.strip()
+    if ref_locked(git, root, branch):
         return PullFailed("locked", head)
+    before = before_merge(git, root, head)
+    own = ["-c", "branch.%s.mergeOptions=" % branch.removeprefix("refs/heads/"), "-c", "merge.autoStash=false"]
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
-    rc, _, _ = git(["-C", root, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"], root, timeout=MERGE_LIMIT_S)
+    merge = [*own, *TIDYING_IN_FRONT, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
+    rc, _, err = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)
     if rc != 0:
-        return refused_merge(git, root, rc, head)
+        refusal = refused_merge(git, root, rc, head, git_words(err))
+        if before is not None:
+            undo_merge(git, root, before)
+        return refusal
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     return merged(head, rc, out)
 
@@ -194,7 +225,9 @@ def fetch_ahead(manuscript: Path, git: GitUntil, stop: threading.Event) -> bool:
     ref and the other fails, and the next round is right either way. FETCH_HEAD is not written: a pull reads its own
     from it (fetched_no_upstream)."""
     fetch = ["-c", "fetch.unpackLimit=1", "fetch", "--progress", "--no-recurse-submodules", "--no-write-fetch-head"]
-    return git(stop, ["-C", str(manuscript), *fetch], manuscript, FETCH_AHEAD_LIMIT_S, FETCH_SILENCE_S) == 0
+    return (
+        git(stop, ["-C", str(manuscript), *NO_TIDYING, *fetch], manuscript, FETCH_AHEAD_LIMIT_S, FETCH_SILENCE_S) == 0
+    )
 
 
 def fetched_no_upstream(git: Git, root: str) -> bool:
@@ -227,14 +260,13 @@ def drop_given_up_packs(git: Git, root: str) -> None:
                 part.unlink()
 
 
-def ref_locked(git: Git, root: str) -> bool:
-    """Whether a lock on HEAD or on the branch's ref would stop a fast-forward of the repository at root half way. git
+def ref_locked(git: Git, root: str, branch: str) -> bool:
+    """Whether a lock on HEAD or on the ref branch, the one checked out, would stop a fast-forward of the repository at root half way. git
     takes these two only once it has written the checkout, unlike index.lock, which stops it before (refused_merge);
     one left by a git that was killed would leave the new files under the old commit. False when no fast-forward is
     due (nothing new, or the histories parted): the merge then writes nothing and says so itself. A lock counts when git
     cannot say which it is."""
-    _, branch, _ = git(["-C", root, "rev-parse", "--symbolic-full-name", "HEAD"], root)
-    locks = ["--git-path", "HEAD.lock", "--git-path", branch.strip() + ".lock"]
+    locks = ["--git-path", "HEAD.lock", "--git-path", branch + ".lock"]
     rc, out, _ = git(["-C", root, "rev-parse", *locks], root)
     if rc != 0 or not any((Path(root) / lock).exists() for lock in out.splitlines()):
         return False
@@ -243,7 +275,7 @@ def ref_locked(git: Git, root: str) -> bool:
     return rc != 0 or (ours == "0" and theirs != "0")
 
 
-def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> PullRefusal:
+def refused_merge(git: Git, root: str, rc: int | None, head: str | None, said: GitWords) -> PullRefusal:
     """Why the fast-forward of the repository at root merged nothing (rc: the merge's status, None when it ran out of
     time or could not start). A merge that ran out of time is error:merge_timeout and asks git nothing more. After one
     that finished, `git merge-base --is-ancestor HEAD @{u}` says whether the histories parted: exit 1 (HEAD is not an
@@ -251,17 +283,17 @@ def refused_merge(git: Git, root: str, rc: int | None, head: str | None) -> Pull
     it: error:locked when git's index.lock was left where git keeps it (`rev-parse --git-path`, so a linked worktree's
     own lock is the one seen - a git killed while writing, another git at work), otherwise error:merge_failed (an
     untracked or ignored file it would overwrite, no permission). An ancestry check that fails or cannot run is merge_failed too:
-    divergence is said only when git said it."""
+    divergence is said only when git said it. said is what the merge wrote (git_words)."""
     if rc is None:
-        return PullFailed("merge_timeout", head)
+        return PullFailed("merge_timeout", head, said)
     ancestor, _, _ = git(["-C", root, "merge-base", "--is-ancestor", "HEAD", "@{u}"], root)
     if ancestor == 1:
-        return PullSkipped("diverged", head)
+        return PullSkipped("diverged", head, said)
     if ancestor == 0:
         at, out, _ = git(["-C", root, "rev-parse", "--git-path", "index.lock"], root)
         if at == 0 and out.strip() and (Path(root) / out.strip()).exists():
-            return PullFailed("locked", head)
-    return PullFailed("merge_failed", head)
+            return PullFailed("locked", head, said)
+    return PullFailed("merge_failed", head, said)
 
 
 @final
@@ -450,6 +482,7 @@ class SyncWatch:
         """Before the first round: "checking"."""
         self.lock = threading.Lock()
         self.record: Json = initial_status()
+        self._logged: str | None = None  # the reason the log told last (_log)
 
     def status(
         self,
@@ -475,6 +508,17 @@ class SyncWatch:
             if self.record.get("state") == "updating" and self.record.get("head_after") == head:
                 self.record.update(done)
             return dict(self.record)
+
+    def _log(self, outcome: PullOutcome) -> None:
+        """Say on stderr why main cannot be pulled, in git's words, when the reason is another than the last round's.
+        The page has only the reason: many causes share one, and what mends each stands in what git said."""
+        match outcome:
+            case PullSkipped(reason=reason, said=said) | PullFailed(reason=reason, said=said):
+                if reason != self._logged:
+                    print("main sync: " + ": ".join(part for part in (reason, said) if part), file=sys.stderr)
+                self._logged = reason
+            case Pulled() | UpToDate():
+                self._logged = None
 
     def once(
         self,
@@ -545,6 +589,8 @@ class SyncWatch:
             for lock in reversed(held):
                 lock.release()
 
+        if deadline is None:  # a close's refusal may be its budget's
+            self._log(outcome)
         out = after_pull(outcome, stamp())
         with self.lock:
             self.record.clear()

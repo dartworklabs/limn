@@ -1,10 +1,10 @@
-import { BUILD_ERR_BY, DOC, META, knownMeta, SWITCHSEQ, DOC_SEQ, buildsFromSource } from '../app/state.ts';
+import { BUILD_ERR_BY, DOC, LAYOUT, META, knownMeta, SWITCHSEQ, DOC_SEQ, buildsFromSource } from '../app/state.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
 import { API_WAIT, api } from '../platform/api.ts';
-import { lineNote, sourceOk } from '../platform/notices.ts';
+import { lineNote, quietNote, sourceOk } from '../platform/notices.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_LIFE } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
-import { BUILD_STATE, PULL_STATE } from '../app/rules-tables.ts';
+import { BUILD_STATE, LAYOUT_MODE, PULL_STATE } from '../app/rules-tables.ts';
 import { withDocQuery } from './state.ts';
 import { hideBuildErr, refreshDoc, showBuildErr } from './flow-rebuild.ts';
 import { SHOWN_BUILD, buildFailureSource, setBuildUnchanged, setBuildError, setCurrentBuild } from './state-build.ts';
@@ -55,7 +55,7 @@ function resetBuildForDoc() {
   setCurrentBuild(null);
   setBuildUnchanged(null);
   $('#build-chip').hidden = true;
-  $('#btn-rebuild').disabled = false;
+  $('#btn-rebuild').ariaDisabled = null;
   const meta = knownMeta();
   BUILD.lastSeq = typeof meta.build_seq === 'number' ? meta.build_seq : 0;
   BUILD.asked = false;
@@ -114,18 +114,20 @@ async function pollBuildOnce() {
   if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
   const chip = $('#build-chip');
   if (build.state === BUILD_STATE.RUNNING) {
+    // The chip is no live region and the desktop's line leaves a running build to it, so the start is said here.
+    if (BUILD.asked && !SHOWN_BUILD.cur && LAYOUT === LAYOUT_MODE.WIDE) quietNote('재빌드 중');
     setCurrentBuild(build);
     setBuildUnchanged(null);
     chip.hidden = false;
     chip.textContent = buildChipText(build);
-    $('#btn-rebuild').disabled = true;
+    $('#btn-rebuild').ariaDisabled = 'true'; // not disabled: that would drop the focus of who pressed it
     if (!BUILD.timer) BUILD.timer = setInterval(pollBuild, 1000);
     BUILD.booted = true;
     return;
   }
   setCurrentBuild(null);
   chip.hidden = true;
-  $('#btn-rebuild').disabled = false;
+  $('#btn-rebuild').ariaDisabled = null;
   if (BUILD.timer) {
     clearInterval(BUILD.timer);
     BUILD.timer = null;

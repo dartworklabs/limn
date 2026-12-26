@@ -8,6 +8,7 @@ Run: uv run pytest -q src/limn/platform/tests/test_printed_lines.py
 """
 
 import time
+from collections import Counter
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -16,7 +17,7 @@ from limn.platform.page_nodes import Node, PageRecord, WordLines
 from limn.platform.printed_lines import printed_lines
 from limn.platform.synctex_record import page_record
 from limn.platform.tex_order import reading_order
-from limn.platform.word_matches import APART_WEIGHT_MIN, weight_of
+from limn.platform.word_matches import APART_WEIGHT_MIN, runs_in, weight_of
 
 from helpers_cpu import cpu_budget
 from helpers_model_tex import Sheet, Word, Writer
@@ -24,6 +25,7 @@ from helpers_model_tex import Sheet, Word, Writer
 COMMON = ("the", "of", "heat", "loss", "wall", "is", "a", "12", "2026")
 WORDS = st.sampled_from(COMMON)
 TEXTS = st.lists(st.tuples(WORDS, st.booleans()), min_size=1, max_size=12)
+NAMES = (("Figure",), ("Fig.",), ("Extended", "Data", "Fig."))  # what a class prints before a caption's number
 
 
 @pytest.fixture(scope="module")
@@ -63,7 +65,13 @@ def manuscripts(draw: st.DrawFn, unique: bool = False) -> tuple[Writer, Sheet]:
 
     for _ in range(draw(st.integers(1, 4))):
         if draw(st.integers(0, 3)) == 0:
-            writer.figure([(spelled(text), breaks) for text, breaks in draw(TEXTS)], numbered=draw(st.booleans()))
+            writer.figure(
+                [(spelled(text), breaks) for text, breaks in draw(TEXTS)],
+                numbered=draw(st.booleans()),
+                name=draw(st.sampled_from(NAMES)),
+                appendix=draw(st.sampled_from(("", "D", "SI-"))),
+                picture=draw(st.none() | st.lists(WORDS.map(spelled), max_size=3)),
+            )
         items = []
         referred = 0.0
         for _ in range(draw(st.integers(1, 40))):
@@ -78,9 +86,11 @@ def manuscripts(draw: st.DrawFn, unique: bool = False) -> tuple[Writer, Sheet]:
                 items += writer.name([spelled(text) for text in named])
             elif kind == "note":
                 items += [writer.word(spelled(draw(WORDS)))]
-                items.append(
-                    writer.note([(spelled(text), breaks) for text, breaks in draw(TEXTS)], whole=draw(st.booleans()))
-                )
+                note, *below = [
+                    [(spelled(text), breaks) for text, breaks in texts]
+                    for texts in draw(st.lists(TEXTS, min_size=1, max_size=2))
+                ]
+                items.append(writer.note(note, whole=draw(st.booleans()), below=below))
             elif kind == "boxed":
                 writer.write("\\mbox{")
                 held = [writer.word(spelled(draw(WORDS)))]
@@ -114,16 +124,30 @@ def test_the_line_a_word_is_written_on_is_among_those_answered(folder, made):
 @given(made=manuscripts(unique=True))
 def test_a_word_written_once_is_answered_with_its_line_alone(folder, made):
     """Of a manuscript that writes each word once: that word is answered with its own line, and with no other but those of
-    a command that may print any text."""
+    a command that may print any text. Where commands print more than half of a paragraph, a word that stands alone among
+    theirs may be theirs too, so it is answered with every line it may be on, and said to be unsure. A picture may print
+    one word where a row begins, but none of a text of more."""
     writer, sheet = made
     source = "\n".join(writer.source)
-    for word, came in answered(folder, writer, sheet):
+    came_of = answered(folder, writer, sheet)
+    printed, written = Counter[int](), Counter[int]()  # what each paragraph's words weigh, and those the source holds
+    alone = Counter(came.text for _, came in came_of)
+    for word, came in came_of:
+        weight = sum(map(weight_of, runs_in(word.text)))
+        printed[came.text] += weight
+        written[came.text] += weight if word.text in source else 0
+    for word, came in came_of:
         if word.text.startswith("q") and word.text in source:
             assert source.count(word.text) == 1
             lines = {line for _tag, line in came.at}
             assert word.truth <= lines, (word, came, writer.source)
             others = [writer.source[line - 1] for line in lines - word.truth]
-            assert all("ref{" in other for other in others), (word, came, writer.source)
+            if alone[came.text] == 1:
+                others = [other for other in others if "includegraphics{" not in other]
+            if 2 * written[came.text] < printed[came.text]:
+                assert came.how == "between" or not others, (word, came, writer.source)
+            else:
+                assert all("ref{" in other for other in others), (word, came, writer.source)
 
 
 def _told(folder, writer: Writer) -> list[tuple[str, frozenset[int], set[int]]]:
@@ -174,6 +198,63 @@ def test_the_mark_of_a_note_that_equals_the_word_before_it_takes_no_line_from_th
     assert all(truth & told for _, truth, told in _told(folder, writer))
 
 
+@pytest.mark.parametrize("whole", [True, False], ids=["read whole", "read as it is set"])
+def test_the_second_paragraph_of_a_note_is_told_its_line_though_a_paragraph_holds_the_same(folder, whole):
+    """The number is printed with the first paragraph of the note alone, and still the second is of that note."""
+    writer = Writer()
+    same = [("wall", False), ("heat", False), ("loss", False)]
+    items = [item for text, _ in same for item in (writer.word(text), writer.space(breaks=False))]
+    items += [writer.word("is"), writer.note([("the", False), ("heat", False)], whole=whole, below=[same])]
+    writer.close(items)
+    assert all(truth & told for _, truth, told in _told(folder, writer))
+
+
+def test_the_words_above_a_row_that_may_be_a_note_are_told_their_lines_for_when_it_is_none(folder):
+    """Of "2020 of 2021 of", and in the next row, which a box begins, "the the", a \\mbox and what \\nameref prints. A note
+    read above that row holds "the the" too, so the row may be the note, and then all that is printed before it was read
+    before the note; the row is told both, and so is each word above it."""
+    writer = Writer(counts_from=2020)
+    row = [item for _ in range(8) for item in (writer.word("loss"), writer.space(breaks=True))]
+    row += [writer.word("the"), writer.space(breaks=True), *writer.command("ref"), writer.space(breaks=True)]
+    row += [writer.word("of"), writer.note([("the", False), ("the", False)], whole=True), writer.space(breaks=True)]
+    row += [writer.word("of"), writer.space(breaks=False)]
+    writer.write("\\mbox{")
+    held = [writer.word("the")]
+    writer.write("}")
+    writer.close([*row, writer.boxed(held), writer.space(breaks=True), *writer.name(["the"])])
+    told = _told(folder, writer)
+    assert [text for text, _, _ in told[9:]] == ["2020", "of", "2021", "of", "the", "the", "2021", "the", "the"]
+    assert all(truth & lines for _, truth, lines in told), told
+
+
+def test_a_row_that_may_be_a_note_is_told_the_paragraph_too_where_a_reference_above_it_prints_a_word(folder):
+    """Of "the the 1", and in the next row, which a box begins, "the the", a \\mbox and what \\nameref prints. The note 1
+    is "the the". In the paragraph the row may be two words that lines write, and the word of a \\nameref the first above
+    it: that is lighter by what that one prints, though none of the row is printed by a command there."""
+    writer = Writer()
+    row = [item for _ in range(9) for item in (writer.word("loss"), writer.space(breaks=True))]
+    row += [*writer.name(["the"]), writer.space(breaks=True)]
+    row += [writer.word("the"), writer.note([("the", False)] * 2, whole=True), writer.space(breaks=True)]
+    writer.write("\\mbox{")
+    held = [writer.word("the")]
+    writer.write("}")
+    writer.close([*row, writer.boxed(held), writer.space(breaks=True), *writer.name(["the"])])
+    told = _told(folder, writer)
+    assert [text for text, _, _ in told[9:14]] == ["the", "the", "1", "the", "the"]
+    assert all(truth & lines for _, truth, lines in told), told
+
+
+def test_words_that_references_print_around_one_of_the_same_text_are_told_the_paragraph(folder):
+    """Of "a a a", the first and the last printed by \\nameref. A caption that is on another page is "a a a": any of the
+    three may be the one that the line writes, and still two of them are a command's."""
+    writer = Writer()
+    writer.figure([("a", False)] * 3, numbered=False)
+    writer.floats = []
+    items = [*writer.name(["a"]), writer.space(breaks=False), writer.word("a"), writer.space(breaks=False)]
+    writer.close([*items, *writer.name(["a"])])
+    assert [(truth, lines) for _, truth, lines in _told(folder, writer)] == [({7}, {5, 7})] * 3
+
+
 def test_a_caption_of_which_the_page_holds_one_of_two_is_told_both_lines(folder):
     """Two figures have the same caption, and only the second is on this page: nothing on it says which one that is."""
     writer = Writer()
@@ -182,6 +263,18 @@ def test_a_caption_of_which_the_page_holds_one_of_two_is_told_both_lines(folder)
     writer.floats = writer.floats[1:]
     told = [(truth, lines) for text, truth, lines in _told(folder, writer) if text in ("same", "caption")]
     assert told == [({8}, {5, 8})] * 2
+
+
+@pytest.mark.parametrize("name", NAMES, ids=" ".join)
+@pytest.mark.parametrize("appendix", ["", "D", "SI-"])
+def test_a_caption_below_its_picture_is_told_its_own_line_alone(folder, name, appendix):
+    """All of it, its name and its number too: TeX set these words apart, and in a picture it sets none. That the text has
+    a caption's number elsewhere, and refers to it, changes nothing."""
+    writer = Writer(counts_from=3)
+    writer.figure([("heat", False), ("of", False), ("3", False)], name=name, appendix=appendix, picture=[])
+    writer.close([writer.word("wall"), writer.space(breaks=False), *writer.command("ref")])
+    told = [(text, lines) for text, truth, lines in _told(folder, writer) if truth == {6}]
+    assert told == [(text, {6}) for text in (*name, f"{appendix}3", "heat", "of", "3")]
 
 
 def test_the_words_of_a_reference_that_are_those_of_a_caption_are_told_the_line_of_the_reference(folder):

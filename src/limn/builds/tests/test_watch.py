@@ -13,8 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import engine
-from limn.builds.artifacts import BuildConfig, BuildOk, BuildStarted
+from limn.builds import artifacts as build, engine
+from limn.builds.artifacts import BuildAborted, BuildConfig, BuildFailed, BuildOk, BuildStarted
 from limn.builds.service import BuildRequests
 from limn.runtime.documents import Doc, RunPaths
 
@@ -82,9 +82,9 @@ class SameTickRewrites(unittest.TestCase):
     def setUp(self):
         """review.pdf under a manuscript folder as view-only document rv, stand-in poppler tools first on PATH, and a
         build start that draws the pages at once (what the background build does) and records that it was asked."""
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name).resolve()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name).resolve()
         src = root / "ms"
         src.mkdir()
         self.pdf = src / "review.pdf"
@@ -165,3 +165,45 @@ class SameTickRewrites(unittest.TestCase):
         rewrite_in_place(self.pdf, OTHER_PDF)
         self.assertFalse(self.tick())
         self.assertEqual(self.started, ["rv"])
+
+    def test_a_pdf_replaced_by_a_link_is_a_missing_one_and_its_pages_stay(self):
+        """A checkout can bring a link in the PDF's place. The document is the file it was registered with: a link to a
+        PDF outside the manuscript is neither watched nor drawn, and the pages of the last version stay on screen."""
+        self.assertTrue(self.tick())
+        shown = build.cur_pages(self.doc)
+        outside = Path(self.tmp.name).resolve() / "private.pdf"
+        outside.write_bytes(OTHER_PDF)
+        self.pdf.unlink()
+        self.pdf.symlink_to(outside)
+        self.assertIsNone(engine.pdf_signature(self.doc))
+        self.assertFalse(self.tick())
+        self.assertIsInstance(engine.render_pdf_doc(self.doc, self.cfg), BuildAborted)
+        self.assertEqual(build.cur_pages(self.doc), shown)
+        self.assertEqual((shown / "review.pdf").read_bytes(), MINI_PDF)
+
+    def test_a_folder_of_the_pdf_replaced_by_a_link_is_a_missing_pdf(self):
+        """The same for a folder on the way to the PDF, whatever lies in the folder the link leads to."""
+        inner = self.pdf.parent / "reviews"
+        inner.mkdir()
+        self.pdf = self.pdf.replace(inner / "review.pdf")
+        paths = self.doc.paths
+        self.doc = Doc("rv", "리뷰", "pdf", inner, self.pdf, paths=paths)
+        self.assertTrue(self.tick())
+        elsewhere = Path(self.tmp.name).resolve() / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "review.pdf").write_bytes(OTHER_PDF)
+        inner.rename(inner.with_name("before"))
+        inner.symlink_to(elsewhere)
+        self.assertIsNone(engine.pdf_signature(self.doc))
+        self.assertFalse(self.tick())
+
+    def test_a_pdf_that_becomes_a_link_while_it_is_drawn_is_not_copied(self):
+        """The copy the pages are drawn from is made without following a link too, not only the look before it."""
+        outside = Path(self.tmp.name).resolve() / "private.pdf"
+        outside.write_bytes(OTHER_PDF)
+        with mock.patch.object(engine, "pdf_signature", return_value="1:2:3"):
+            self.pdf.unlink()
+            self.pdf.symlink_to(outside)
+            result = engine.render_pdf_doc(self.doc, self.cfg)
+        self.assertIsInstance(result, BuildFailed)
+        self.assertEqual(list(self.doc.dir.glob("pages-*")), [])

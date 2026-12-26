@@ -40,6 +40,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Collection, Generator, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
@@ -58,6 +59,12 @@ WORKING_FOLDER = ".maintenance-"
 WORKING_FOLDER_RE = re.compile(re.escape(WORKING_FOLDER) + "[a-z0-9_]{8}")
 
 
+def staged_name(path: Path) -> Path:
+    """The temporary file beside path that this thread's staged_write of path fills: it is there, whole, inside the
+    block, for a caller that puts it in place in a way of its own."""
+    return path.with_name(".%s.tmp%d.%d" % (path.name, os.getpid(), threading.get_ident()))
+
+
 @contextlib.contextmanager
 def staged_write(path: Path, text: str, mode: int | None = None) -> Generator[Callable[[], None], None, None]:
     """Write text to a temporary file beside path and hand over the step that puts it in path's place (os.replace, so
@@ -68,7 +75,7 @@ def staged_write(path: Path, text: str, mode: int | None = None) -> Generator[Ca
     readable by others, even briefly. A failed write leaves the old file, and the temporary file is gone when the block
     ends, whether or not the step was taken."""
     require_writer()
-    tmp = path.with_name(".%s.tmp%d.%d" % (path.name, os.getpid(), threading.get_ident()))
+    tmp = staged_name(path)
     try:
         if mode is None:
             fh = open(tmp, "w", encoding="utf-8")  # noqa: SIM115 - closed by the `with fh:` below
@@ -93,11 +100,62 @@ def staged_write(path: Path, text: str, mode: int | None = None) -> Generator[Ca
             os.unlink(tmp)
 
 
-def atomic_write(path: Path, text: str, mode: int | None = None) -> None:
+def atomic_write(path: Path, text: str, mode: int | None = None, *, settled: bool = True) -> None:
     """Replace the file at path with text, created with mode when one is given (staged_write): readers only ever see
-    the old file or the new one. A failed write or replacement leaves the old file and no temporary file."""
+    the old file or the new one. A failed write or replacement leaves the old file and no temporary file.
+
+    When this returns, the new file also outlives a loss of power (settle_folder), so the caller may tell a person that
+    it is saved, and may change next what relied on the old file. An error of that last step alone leaves the new file
+    in place, and whether it outlives one is unknown. settled=False leaves the step out, for a file that is made again
+    from others or that a later settled write of the same folder covers: a loss of power may bring the old file back,
+    but never a part of one."""
     with staged_write(path, text, mode) as put_in_place:
         put_in_place()
+    if settled:
+        settle_folder(path.parent)
+
+
+SETTLED_TOGETHER = 16  # files settle_tree flushes at once: 100 page images take 0.08 s instead of 0.5 s on an SSD
+# What a file system without an fsync of folders answers, and a folder that this account may write but not list.
+NO_FOLDER_SYNC = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EBADF, errno.EACCES, errno.EPERM})
+
+
+def settle_folder(folder: Path) -> None:
+    """Make the names in folder outlive a loss of power: the files created in it, moved into it or removed from it so
+    far. An fsync of a file keeps its content alone; the name it was moved to is the folder's. A file system that cannot
+    do this keeps names in its own time, and nothing more can be done about it here. OSError when the disk fails."""
+    try:
+        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    except OSError as error:
+        if error.errno not in NO_FOLDER_SYNC:
+            raise
+
+
+def settle_tree(folder: Path) -> None:
+    """Make every regular file below folder and every name in it outlive a loss of power, links not followed. For a
+    folder that was filled by ordinary writes and is about to take the place of another. Several files are flushed at
+    once, because a disk then writes them together. OSError when the disk fails or a file cannot be read."""
+
+    def settle(file: str) -> None:
+        """Flush one regular file; anything else at the name is left alone."""
+        if not stat.S_ISREG(os.lstat(file).st_mode):
+            return
+        descriptor = os.open(file, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    places = [(place, names) for place, _, names in os.walk(folder)]
+    with ThreadPoolExecutor(SETTLED_TOGETHER) as pool:
+        for _ in pool.map(settle, [os.path.join(place, name) for place, names in places for name in names]):
+            pass
+    for place, _ in places:
+        settle_folder(Path(place))
 
 
 def unfinished_writes(folder: Path) -> tuple[Path, ...]:
@@ -687,6 +745,18 @@ def read_file_bounded(path: Path, limit: int) -> BoundedBytes | OverLimit | Read
 _TEX_SUFFIXES = (".tex", ".ltx", ".sty", ".cls", ".bib", ".bbl")
 
 
+def text_lines(path: Path, raw: bytes) -> list[str] | None:
+    """The lines of the text file at path, by its bytes in some version; None for bytes that are no text. A TeX file may
+    be in an encoding of before UTF-8 (limn.platform.text.manuscript_text); any other text is UTF-8. Reads nothing."""
+    if path.suffix.lower() in _TEX_SUFFIXES:
+        text = manuscript_text(raw)
+        return None if text is None else split_lines(text)
+    try:
+        return split_lines(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None
+
+
 class ManuscriptReadError(OSError):
     """A checked manuscript could not be read; callers must not persist inferred anchors."""
 
@@ -756,13 +826,12 @@ class ManuscriptFile:
             with self._descriptor() as descriptor:
                 metadata = os.fstat(descriptor)
                 with os.fdopen(descriptor, "rb", closefd=False) as stream:
-                    raw = stream.read()
-            text = manuscript_text(raw) if self.path.suffix.lower() in _TEX_SUFFIXES else raw.decode("utf-8")
+                    lines = text_lines(self.path, stream.read())
         except (OSError, ValueError) as error:
             raise ManuscriptReadError("cannot read manuscript: %s" % self.path.name) from error
-        if text is None:
+        if lines is None:
             raise ManuscriptReadError("cannot read manuscript: %s is no text" % self.path.name)
-        return split_lines(text), metadata.st_mtime
+        return lines, metadata.st_mtime
 
     def _paragraphs_checked(self) -> tuple[list[str], float]:
         """snapshot_checked for a document file. A version whose times have settled is read once and then remembered."""
@@ -930,8 +999,10 @@ def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
 
     Callers hold their resource lock. Hard links retain originals until the whole pass succeeds, or copies with their
     mode and times where the file system gives no hard link. This is rollback for I/O failures, not a multi-file crash
-    transaction; after a crash the next pass converges. A kill may leave the working folder (.maintenance-*) behind;
-    nothing reads one, and the next start removes it (unfinished_writes).
+    transaction; after a crash the next pass converges. Each replacement outlives a loss of power before the next one is
+    made (settle_folder), so a crash of the machine too finds the first ones of the set and never a later one alone. A
+    kill may leave the working folder (.maintenance-*) behind; nothing reads one, and the next start removes it
+    (unfinished_writes).
     """
     require_writer()
     if not replacements:
@@ -958,12 +1029,13 @@ def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
                     output.flush()
                     os.fsync(output.fileno())
             else:
-                atomic_write(staged[path], text)
+                atomic_write(staged[path], text, settled=False)
         committed: list[Path] = []
         try:
             for path, source in staged.items():
                 os.replace(source, path)
                 committed.append(path)
+                settle_folder(path.parent)
         except BaseException:
             for path in reversed(committed):
                 original = backups[path]
@@ -974,32 +1046,59 @@ def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
             raise
 
 
+@contextlib.contextmanager
+def folder_below(root: Path, folder: Path) -> Generator[int, None, None]:
+    """Yield a descriptor of `folder`, which is root or a folder below it by name, and close every opened one on exit.
+
+    Each folder below root is opened by name from the descriptor of the one above with O_NOFOLLOW, so a link put in the
+    place of one of them fails the walk however late it came; root itself is opened as its path says. OSError for a
+    folder that is not named below root, and for whatever the system refuses."""
+    if ".." in folder.parts or not folder.is_relative_to(root):
+        raise OSError(errno.EINVAL, "not a folder below the root", str(folder))
+    opened = [os.open(root, os.O_RDONLY | os.O_DIRECTORY)]
+    try:
+        for part in folder.relative_to(root).parts:
+            opened.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
+        yield opened[-1]
+    finally:
+        for descriptor in reversed(opened):
+            os.close(descriptor)
+
+
+@contextlib.contextmanager
+def opened_below(root: Path, path: Path) -> Generator[int, None, None]:
+    """Yield a descriptor of the regular file at `path`, named below root, following no link below root (folder_below,
+    _leaf_of), and close it on exit. OSError for anything else there and for what the system refuses."""
+    with folder_below(root, path.parent) as directory, _leaf_of(directory, path.name) as leaf:
+        yield leaf
+
+
+def stat_below(root: Path, path: Path) -> os.stat_result:
+    """What the system says of the regular file at `path`, named below root, following no link below root. The file is
+    not opened. OSError for anything else there and for what the system refuses."""
+    with folder_below(root, path.parent) as directory:
+        found = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+    if not stat.S_ISREG(found.st_mode):
+        raise OSError(errno.EINVAL, "not a regular file", str(path))
+    return found
+
+
 def read_below(root: Path, rel: str, limit: int) -> bytes | None:
     """The bytes of the plain file at rel ('a/b.tex', POSIX) below the folder root, when it holds at most limit of them.
 
-    Every folder on the way and the file itself are opened by name from the descriptor of the folder above with
-    O_NOFOLLOW, so no symlink below root is followed, and the file is checked on its own descriptor: it must be a
+    No symlink below root is followed (opened_below), and the file is checked on its own descriptor: it must be a
     regular file. None for an empty or absolute path, a part that is empty, '.', '..' or dot-named (the manuscript
     tree's rule for dot names), a missing file, a link, a folder, a device, a file over limit (never read) and any
     read error."""
     parts = rel.split("/")
     if not rel or any(not part or part.startswith(".") or "\x00" in part for part in parts):
         return None
-    opened: list[int] = []
     try:
-        opened.append(os.open(root, os.O_RDONLY | os.O_DIRECTORY))
-        for part in parts[:-1]:
-            opened.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))
-        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened[-1])
-        opened.append(leaf)
-        found = os.fstat(leaf)
-        if not stat.S_ISREG(found.st_mode) or found.st_size > limit:
-            return None
-        with os.fdopen(leaf, "rb", closefd=False) as stream:
-            data = stream.read(limit + 1)
+        with opened_below(root, root / rel) as leaf:
+            if os.fstat(leaf).st_size > limit:
+                return None
+            with os.fdopen(leaf, "rb", closefd=False) as stream:
+                data = stream.read(limit + 1)
     except OSError:
         return None
-    finally:
-        for descriptor in reversed(opened):
-            os.close(descriptor)
     return None if len(data) > limit else data

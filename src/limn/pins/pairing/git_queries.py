@@ -22,18 +22,22 @@ from pathlib import Path
 from limn.pins.pairing.block_rules import may_bound_block
 from limn.pins.pairing.model import (
     Base,
+    BlobId,
     Changed,
     CommitId,
     Count,
     FileRel,
+    FileVersions,
     Hunk,
     LagError,
     LineNo,
     Rank,
     Since,
     SourceLine,
+    Wording,
     Worktree,
 )
+from limn.pins.pairing.wording_rules import wording
 from limn.platform.git import read_git
 from limn.platform.text import name_among, same_name, split_lines
 
@@ -42,6 +46,8 @@ GIT_SECONDS = 20.0  # seconds of git one pair's list may take in all
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _BLAME_LINE = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64}) \d+ (\d+)(?: \d+)?$")
+_TAKEN_OUT = re.compile(r"-(?!-- (?:a/|/dev/null))")  # a removed line of a patch, not the line that names its file
+_NOT_READ = re.compile("[\udc80-\udcff]|\r(?!\n)")  # a byte that was no UTF-8 (as run_git keeps it), or a lone CR
 _UNCOMMITTED = re.compile(r"^0+$")
 _ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
 
@@ -57,6 +63,10 @@ class Budget:
     def left(self) -> float:
         """Seconds left; zero or less when spent."""
         return self._end - self._clock()
+
+    def share(self, seconds: float) -> Budget:
+        """A budget of seconds of this one, less when less is left."""
+        return Budget(min(seconds, self.left()), self._clock)
 
 
 @dataclass(frozen=True)
@@ -198,13 +208,22 @@ def in_head(repo: Repository, files: Sequence[FileRel], budget: Budget) -> froze
             return "git_failed"
 
 
-def blame(repo: Repository, file: FileRel, budget: Budget) -> tuple[Base, ...] | LagError:
-    """The base of each line of today's file (in HEAD's commit): the commit that last changed it, or the working tree
-    for a line not committed. A configured list of revisions to ignore is reset, so every commit counts, and no text
+def blame(repo: Repository, file: FileRel, budget: Budget, at: CommitId | None = None) -> tuple[Base, ...] | LagError:
+    """The base of each line of today's file (in HEAD's commit), or of the file as the commit at has it: the commit that
+    last changed it, or the working tree for a line not committed. A configured list of revisions to ignore is reset, so every commit counts, and no text
     conversion driver is run, so the lines blamed are the file's own."""
     got = _run(
         repo.top,
-        ["-c", "blame.ignoreRevsFile=", "blame", "--porcelain", "--no-textconv", "--", repo.path(file)],
+        [
+            "-c",
+            "blame.ignoreRevsFile=",
+            "blame",
+            "--porcelain",
+            "--no-textconv",
+            *([] if at is None else [at]),
+            "--",
+            repo.path(file),
+        ],
         budget,
     )
     match got:
@@ -245,10 +264,10 @@ def order(repo: Repository, budget: Budget) -> Mapping[CommitId, Rank] | LagErro
             return "git_failed"
 
 
-def _code(line: str) -> str:
+def _code(line: str) -> SourceLine:
     """git's line for whether it changed: the text (_text) of each line split_lines ends in it, as the blocks are
     numbered - a comment ends at a lone CR, for TeX too - joined with a space, those with none left out."""
-    return " ".join(text for text in map(_text, split_lines(line)) if text)
+    return SourceLine(" ".join(text for text in map(_text, split_lines(line)) if text))
 
 
 def _text_lines(line: str) -> int:
@@ -304,8 +323,8 @@ def _hunk(
     found: _Found, file: FileRel, at: tuple[int, int, int, int], removed: Sequence[str], added: Sequence[str]
 ) -> None:
     """Add one hunk of file - at: its old first line and count, its new first line and count (git's -U0 header) - to
-    found. Every hunk is kept for carrying lines across it; one whose text is the same once blank lines and comments
-    are set aside counts for no change. An added line with text is changed. Lines with text removed may have been a
+    found. Every hunk is kept for carrying lines across it; one that says the same (wording) once comments are set aside
+    - lines wrapped or indented anew, a blank line more - counts for no change. An added line with text is changed. Lines with text removed may have been a
     paragraph that went while the one beside it was edited (git gives the two as one hunk), and where in the hunk
     cannot be told: the removal stands after every line from the one before the hunk to its last. Only when no text
     line took their place or the hunk lost text lines or blank lines does it also stand right at the two ends, and
@@ -318,7 +337,7 @@ def _hunk(
     old, old_n, start, count = at
     found.hunks.append(Hunk(file, LineNo(old), Count(old_n), LineNo(start), Count(count)))
     gone, came = [_code(line) for line in removed], [_code(line) for line in added]
-    if [c for c in gone if c] == [c for c in came if c]:
+    if wording(gone) == wording(came):
         return
     for i, code in enumerate(came):
         if code:
@@ -503,6 +522,87 @@ def edits_since(
         case (0, out):
             named = [line.split() for line in out.splitlines()]
             return tuple((CommitId(n[0]), CommitId(n[1]) if len(n) > 1 else base) for n in named if n)
+        case (_code, _out):
+            return "git_failed"
+
+
+def taken_out(
+    repo: Repository, commits: Iterable[CommitId], files: Sequence[FileRel], budget: Budget
+) -> Mapping[CommitId, tuple[CommitId, Wording]] | LagError:
+    """For each of commits with one parent: that parent, and what the lines the commit took out of files said, one after
+    another. A merge and a first commit are left out."""
+    asked = sorted(set(commits))
+    if not asked or not files:
+        return {}
+    diff = [option for option in _DIFF if option != "diff"]
+    got = _run(
+        repo.top,
+        ["log", "--no-walk=unsorted", "--format=%x00%H %P", *diff, "-U0", *asked, "--", *map(repo.path, files)],
+        budget,
+    )
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            pass
+        case (_status, _out):
+            return "git_failed"
+    found: dict[CommitId, tuple[CommitId, Wording]] = {}
+    for part in out.split("\0")[1:]:
+        head, _, patch = part.partition("\n")
+        names = head.split()
+        if len(names) == 2:
+            gone = [_code(line[1:]) for line in patch.split("\n") if _TAKEN_OUT.match(line)]
+            found[CommitId(names[0])] = (CommitId(names[1]), wording(gone))
+    return found
+
+
+def versions_apart(
+    repo: Repository, old: CommitId, new: CommitId, budget: Budget
+) -> tuple[FileVersions, ...] | LagError:
+    """The manuscript files that differ between two commits, each with its version in both. A renamed file is two: one
+    that went and one that came."""
+    got = _run(repo.top, ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", old, new, "--"], budget)
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            pass
+        case (_code, _out):
+            return "git_failed"
+    fields = out.split("\0")
+    found: list[FileVersions] = []
+    for entry, path in zip(fields[::2], fields[1::2], strict=False):
+        names, file = entry.split(), repo.file(path)
+        if len(names) == 5 and file is not None:
+            before, after = (None if _UNCOMMITTED.match(name) else BlobId(name) for name in names[2:4])
+            found.append(FileVersions(file, before, after))
+    return tuple(found)
+
+
+def version_at(repo: Repository, commit: CommitId, file: FileRel, budget: Budget) -> FileVersions | LagError:
+    """The version of file commit has, as one that nothing after it changed."""
+    got = _run(repo.top, ["rev-parse", "--verify", "-q", "--end-of-options", f"{commit}:{repo.path(file)}"], budget)
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            return FileVersions(file, BlobId(out.strip()), BlobId(out.strip()))
+        case (_code, _out):
+            return FileVersions(file, None, None)
+
+
+def lines_at(repo: Repository, blob: BlobId, budget: Budget) -> tuple[SourceLine, ...] | LagError:
+    """The lines of one version of a file. None of them when it is no UTF-8 text, or when a lone CR ends one: git counts
+    such lines otherwise (git_lines_of), and what is said of old versions is by git's lines."""
+    got = _run(repo.top, ["cat-file", "blob", blob], budget)
+    match got:
+        case str() as error:
+            return error
+        case (0, out):
+            if _NOT_READ.search(out):
+                return ()
+            return tuple(SourceLine(line) for line in split_lines(out))
         case (_code, _out):
             return "git_failed"
 

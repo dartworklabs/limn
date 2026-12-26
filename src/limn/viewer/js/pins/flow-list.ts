@@ -46,7 +46,7 @@ import { historyLines } from './flow-history.ts';
 import { sourceObject } from './flow-source-place.ts';
 import { clearPassage, readPassage } from './flow-reading.ts';
 import { restoreDroppedPin } from './flow-restore.ts';
-import { html, lucideIcon, setHtml } from '../platform/markup.ts';
+import { type Html, html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import {
   ORDER,
@@ -83,7 +83,7 @@ import { QUOTE_OPEN } from '../composer/view-text.ts';
 import { movingPin } from '../pdf/input-selection.ts';
 import { jumpToPinLines, drawPinMarks } from '../markdown/view-marks.ts';
 import { recomputeOverlap, renderOverlapBanner } from '../composer/view-overlap.ts';
-import { mentionsMe } from './view-card-parts.ts';
+import { badgeName, mentionsMe } from './view-card-parts.ts';
 import { doneCard, drawTrash, openTrash, listDropped } from './view-cards.ts';
 import { syncMarkReview } from './view-mark-review.ts';
 import { seatCardChanges } from './flow-inline-change.ts';
@@ -150,16 +150,22 @@ import {
 import { REVISION_VIEW } from '../revisions/state.ts';
 import { drawPinGuideActions } from '../revisions/view-pin-guide.ts';
 
+/** What the cards show of the people: when one of them was last here is not on a card. */
+function peopleOnCards(): string {
+  return JSON.stringify(PEOPLE.map((person) => ({ ...person, last_seen: '' })));
+}
+/** Read who can be named and draw the cards again when that changes what they show. Before the first list there is no
+ * card to draw. */
 async function loadPeople() {
   try {
     const answer = (await api('GET /api/people', { what: '사람 목록', silent: true })).data;
     if (Array.isArray(answer.people)) {
-      const was = JSON.stringify(PEOPLE),
+      const was = peopleOnCards(),
         first = !PEOPLE_KNOWN;
       setPeople(answer.people);
       setPeopleKnown(true);
-      const changed = JSON.stringify(PEOPLE) !== was;
-      if (changed) drawPins();
+      const changed = peopleOnCards() !== was;
+      if (changed && PINS_APPLIED_SEQ) drawPins();
       if (changed || first) renderAssignNew();
     }
   } catch (error) {}
@@ -712,6 +718,59 @@ function unplacedReviews(pins: Pin[]) {
   }
 }
 
+/** One mark a page takes: its pin, its classes, its box as fractions of the page, and on a pin's first one its number. */
+interface WantedMark {
+  pin: number;
+  look: string;
+  frac: number[];
+  number: Html | null;
+}
+// What the marks on each page were drawn from.
+const MARKS_DRAWN = new WeakMap<Element, string>();
+/** Whether a page still holds the marks it is to take, as they were drawn: all of them, in their order, and nothing put
+ * on the page over them since. */
+function holdsMarks(page: Element, old: Element[], marks: readonly WantedMark[]): boolean {
+  if (old.length !== marks.length || MARKS_DRAWN.get(page) !== JSON.stringify(marks)) return false;
+  return old.every((mark, index) => mark.nextElementSibling === (old[index + 1] ?? null));
+}
+/** Put each page's marks up in the order given, over what the page holds, and take every other mark down. A page that
+ * holds its marks already keeps them, without what a pointer or a jump had lit on them: made anew for a change on one
+ * page, the thousands of marks of a book had the browser lay the whole document out again each time. */
+function placeMarks(wanted: ReadonlyMap<HTMLElement, WantedMark[]>) {
+  const drawn = new Map<HTMLElement | null, HTMLElement[]>();
+  for (const mark of findAll(document, '.mark', HTMLElement)) {
+    const onPage = drawn.get(mark.parentElement) ?? [];
+    drawn.set(mark.parentElement, onPage);
+    onPage.push(mark);
+  }
+  const kept = new Set<HTMLElement>();
+  for (const [page, old] of drawn) {
+    const marks = page && wanted.get(page);
+    if (page && marks && holdsMarks(page, old, marks)) {
+      kept.add(page);
+      old.forEach((mark) => mark.classList.remove('hi', 'flash'));
+    } else old.forEach((mark) => mark.remove());
+  }
+  for (const [page, marks] of wanted) {
+    if (kept.has(page)) continue;
+    for (const { pin, look, frac, number } of marks) {
+      const mark = document.createElement('div');
+      mark.className = look;
+      mark.dataset.pin = String(pin);
+      mark.dataset.fx = String(frac[0]);
+      Object.assign(mark.style, {
+        left: frac[0] * 100 + '%',
+        top: frac[1] * 100 + '%',
+        width: frac[2] * 100 + '%',
+        height: frac[3] * 100 + '%',
+      });
+      if (number) setHtml(mark, number);
+      page.appendChild(mark);
+    }
+    MARKS_DRAWN.set(page, JSON.stringify(marks));
+  }
+}
+
 // Draws the marks of this document's open and awaiting-review pins, one element per piece of each pin's mark: the boxes
 // the server computed for a LaTeX line pin's range, where a figure pin's element is now, else where the pin was pinned
 // (pinPieces), then decides each badge's side (markBadgeSides) and puts a save's or an append's undo chip back on its
@@ -732,7 +791,7 @@ function marks() {
   const lit = $$('.reading-passage').map((passage) => ({ passage, page: passage.parentElement }));
   const undo = noticeFocus(), // on a save's undo: it leaves the page with its mark, and the focus with it
     badge = badgeFocus();
-  $$('.mark').forEach((mark) => mark.remove());
+  const wanted = new Map<HTMLElement, WantedMark[]>();
   pinVerdicts().drawLines();
   // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
   // to an open pin's overlap/editing). A figure pin is drawn where the server found its element in this build (see
@@ -800,8 +859,7 @@ function marks() {
             : '') +
       (isElementLost(pin) ? ' · ' + translate('요소 잃음') : '');
     places.forEach((place, index) => {
-      const mark = document.createElement('div');
-      mark.className =
+      const look =
         'mark' +
         (sentence ? ' sentence' : focus && pin.quote ? ' quoted' : '') +
         (rangeOnly ? ' range-only' : '') +
@@ -810,22 +868,16 @@ function marks() {
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
         // the pin whose badge is under the hand stands back while it is being placed again (pdf/input-selection.ts)
         (movingPin() === pin.id ? ' moving' : '');
-      mark.dataset.pin = String(pin.id);
-      mark.dataset.fx = String(place.frac[0]);
-      Object.assign(mark.style, {
-        left: place.frac[0] * 100 + '%',
-        top: place.frac[1] * 100 + '%',
-        width: place.frac[2] * 100 + '%',
-        height: place.frac[3] * 100 + '%',
-      });
-      if (index === 0)
-        setHtml(
-          mark,
-          html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id: pin.id })}" data-tip="${tip}">${pin.id}</button>`,
-        );
-      place.page.appendChild(mark);
+      const number =
+        index === 0
+          ? html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${badgeName(pin)}" data-tip="${tip}">${pin.id}</button>`
+          : null;
+      const onPage = wanted.get(place.page) ?? [];
+      wanted.set(place.page, onPage);
+      onPage.push({ pin: pin.id, look, frac: place.frac, number });
     });
   }); // the tip carries the note
+  placeMarks(wanted);
   syncReviewRoute(unplaced);
   if (unplaced.length || $$('#doc .review-unplaced').length) unplacedReviews(unplaced);
   if (missing.length)
@@ -1089,7 +1141,7 @@ function watchPinPlacement() {
       if (MARK_COVER_TICK) return;
       MARK_COVER_TICK = requestAnimationFrame(() => {
         MARK_COVER_TICK = 0;
-        markCoverSkip();
+        markCoverSkip(true);
       });
     },
     { passive: true },
@@ -1223,6 +1275,7 @@ export {
   visitPin,
   openCardPreview,
   jumpToCard,
+  loadPeople,
   loadPins,
   loadPinsNow,
   loadServerPins,

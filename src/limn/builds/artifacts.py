@@ -59,13 +59,14 @@ from limn.platform.files import (
     atomic_write,
     dot_named,
     in_state_folder,
+    opened_below,
     read_below,
     resolve_below,
     state_in_source,
 )
 from limn.platform.lock_files import is_lock_file
 from limn.platform.values import is_finite_num, is_int, is_num
-from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock, RunPaths
+from limn.runtime.documents import NO_APART, ApartPaths, FreshnessMemo, GivenVerdict, InputSetCache, MemoClock, RunPaths
 
 PAGES_DIR_RE = re.compile(r"pages(-\d{14}(-\d+)?)?")
 # Directories excluded from the build copy (rsync). The manuscript fingerprint and src_mtime use the same
@@ -115,6 +116,16 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def main(self) -> Path:
         """The main .tex for LaTeX, or the PDF file for view-only."""
+
+    @property
+    def registered_main(self) -> Path:
+        """main as startup resolved it: a link that comes in its place later leads to another file."""
+        ...
+
+    @property
+    def registered_manuscript(self) -> Path:
+        """The manuscript root as startup resolved it, the folder registered_main is below."""
+        ...
 
     @property
     def paths(self) -> RunPaths:
@@ -173,6 +184,11 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def input_sets(self) -> InputSetCache:
         """The memo of the recorder files parsed for this document (limn.runtime.documents.Doc.input_sets)."""
+
+    @property
+    def freshness(self) -> FreshnessMemo:
+        """The memo of whether its PDF is outdated (limn.runtime.documents.Doc.freshness)."""
+        ...
 
     @property
     def watches_files(self) -> bool:
@@ -526,6 +542,10 @@ class BuildMapCache:
             return len(self._entries)
 
 
+# The sidecar a build of a book split with \\include publishes in its page folder: the lines of its table of contents,
+# which LaTeX leaves in the chapters' .aux files (limn.builds.warm.contents).
+CONTENTS_NAME = "contents.txt"
+
 # One answered question: the document's state folder (Doc.dir, docs/<key>/), the build's name, the manuscript file's
 # path on this machine, the dpi its page sizes are read at, and the lo and hi of the range in the lines that build
 # read (contracts.BuiltRange, not the range in the file as it is today).
@@ -613,10 +633,103 @@ class RangeBoxCache:
                 del self._running[key]
             done.set()
 
+    def known(self, key: MarkKey) -> MarkPieces | None:
+        """The pieces kept for key, () for a range that prints nowhere, or None when it was not measured yet. Never
+        waits for a computation."""
+        with self._lock:
+            return self._entries.get(key)
+
     def held(self) -> int:
         """How many answers the cache holds now: at most MARK_CACHE_MAX."""
         with self._lock:
             return len(self._entries)
+
+
+# Ranges measured at the same time beside the requests. Each runs up to four processes for its lines, and the whole
+# server never runs more than eight (limn.pins.location.source.SYNCTEX_PROCESSES), so a drag still finds a free place.
+BACKLOG_WORKERS = 3
+
+
+@dataclass
+class MarkBacklog:
+    """The marks a list of pins did not wait for: measured beside the requests, and announced when they are all there.
+
+    Where the lines of one pin print costs a `synctex view` process per line, and after a build or a start the run
+    knows none of them. In a book with a thousand pins that is more than any browser waits for one answer. So a list
+    gives the measuring a deadline: what is not known by then is left out of that answer and measured here, and when
+    nothing is left to measure the round counts up. The count is part of the token the viewers poll
+    (limn.pins.application.change_token), so each of them reads the list once more and finds every mark in the cache.
+
+    Request threads share it. What waits is under the lock; the measuring runs outside it, on at most BACKLOG_WORKERS
+    daemon threads that end when nothing waits. A document's ranges on a build that is no longer the one asked about
+    are dropped: nobody will ask for them again."""
+
+    cache: Callable[[], RangeBoxCache]
+    _waiting: dict[MarkKey, Callable[[], MarkPieces]] = field(default_factory=dict)
+    _builds: dict[str, str] = field(default_factory=dict)
+    _workers: int = 0
+    _news: bool = False
+    _rounds: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def answer(self, key: MarkKey, compute: Callable[[], MarkPieces], by: float | None) -> MarkPieces:
+        """The pieces of the range key names, or none when they are not known and there is no time to measure them.
+
+        by is the time.monotonic() after which nothing more is measured for this answer; None measures whatever it
+        takes, as an answer about one range does. A range left out here is measured by the backlog. While the backlog
+        is at work a list measures nothing itself: it would only take the processes from the ones ahead of it."""
+        if by is None:
+            return self.cache().answer(key, compute)
+        known = self.cache().known(key)
+        if known is not None:
+            return known
+        if not self._workers and time.monotonic() < by:
+            return self.cache().answer(key, compute)
+        self._leave(key, compute)
+        return ()
+
+    def rounds(self) -> int:
+        """How many times the backlog ran empty after it had measured something: 0 while every list was answered
+        whole, and one more each time the marks a list went without are all known."""
+        with self._lock:
+            return self._rounds
+
+    def _leave(self, key: MarkKey, compute: Callable[[], MarkPieces]) -> None:
+        """Put one range at the end of what waits, unless it waits already, and see that there are threads for it."""
+        folder, build = key[0], key[1]
+        with self._lock:
+            if self._builds.get(folder) != build:
+                self._builds[folder] = build
+                old = [other for other in self._waiting if other[0] == folder and other[1] != build]
+                for other in old:
+                    del self._waiting[other]
+                self._news = self._news or bool(old)
+            self._waiting.setdefault(key, compute)
+            if self._workers >= min(BACKLOG_WORKERS, len(self._waiting)):
+                return
+            self._workers += 1
+        threading.Thread(target=self._work, name="limn-marks", daemon=True).start()
+
+    def _work(self) -> None:
+        """Measure what waits, the first asked first, until nothing does. A range whose measuring raises is reported
+        and left unknown, and does not count as news: were it, every reader would ask for it again at once, for ever."""
+        while True:
+            with self._lock:
+                key = next(iter(self._waiting), None)
+                if key is None:
+                    self._workers -= 1
+                    if not self._workers and self._news:
+                        self._news = False
+                        self._rounds += 1
+                    return
+                compute = self._waiting.pop(key)
+            try:
+                self.cache().answer(key, compute)
+            except Exception as error:
+                print("warning: a pin's place on the page could not be measured: %s" % error, file=sys.stderr)
+            else:
+                with self._lock:
+                    self._news = True
 
 
 def _png_head(path: Path) -> tuple[int, int, int | None]:
@@ -651,8 +764,13 @@ class FolderPages:
         """The sized pages as {name, pt_w, pt_h}, in points at the dpi the images were rendered at: their own, which an
         earlier run with another --dpi may have chosen, and the dpi given (the run's) when they name none. A new list
         of new dicts at every call: a caller may write into what it is given (BuildQueries.page_facts does)."""
+        sizes = self.points(dpi)
+        return [{"name": page[0], "pt_w": w, "pt_h": h} for page, (w, h) in zip(self.sized, sizes, strict=True)]
+
+    def points(self, dpi: int) -> list[tuple[float, float]]:
+        """The (width, height) of each sized page in points, at the dpi rows takes."""
         at = self.dpi or dpi
-        return [{"name": name, "pt_w": w * 72.0 / at, "pt_h": h * 72.0 / at} for name, w, h in self.sized]
+        return [(w * 72.0 / at, h * 72.0 / at) for _name, w, h in self.sized]
 
 
 def read_folder_pages(pdir: Path) -> FolderPages:
@@ -688,10 +806,10 @@ def has_images_at(pdir: Path, dpi: int) -> bool:
 
 
 # Page rows kept per run, summed over the folders. A row is a page's name and two integers - about 200 bytes with
-# its tuple - so the whole cache is bounded by about 1 MB. An instance shows one build per document and the cache
-# holds one build per document, so 4096 rows is the pages of every document of an instance on screen at once; the
-# documents past that are read from the disk each time, as every document was before.
-PAGE_ROWS_MAX = 4096
+# its tuple - so the whole cache is bounded by about 4 MB. An instance shows one build per document and the cache
+# holds one build per document, so 20,000 rows is a book of 1,600 pages in each of the twelve documents an instance may
+# have; the documents past that are read from the disk each time, as every document was before.
+PAGE_ROWS_MAX = 20_000
 
 
 @dataclass
@@ -717,8 +835,9 @@ class PageFolderCache:
     - pages.cur still names that build after the read. A page swap during the read may be deleting the folder being
       read (engine.commit_pages), and half a listing must not be kept as the folder's.
 
-    Only the build queries' summaries ask it, and only about the build on screen. A build named by a request (a pick,
-    a pin's page check) may be a slimmed held folder and is read as before (page_sizes).
+    It is asked about the build on screen only: by the build queries' summaries, and by whatever resolves a request
+    against that build's page sizes (sizes: a pick, a pin's page check, the marks of a range, a pair place). Another
+    build named by a request may be a slimmed held folder and is read from the disk (page_sizes).
 
     What the product does not do it does not see: page images deleted or replaced by hand inside a published folder
     are answered as they were first read until the next build or restart - as a browser that holds those URLs shows
@@ -767,6 +886,14 @@ class PageFolderCache:
         if valid_build_name(pdir.name) and pdir.name != "pages":
             return self.pages(doc, pdir).count
         return count_folder_pages(pdir)
+
+    def sizes(self, doc: BuildDoc, pdir: Path, dpi: int) -> list[tuple[float, float]]:
+        """The (width, height) in points of each page of pdir, a page directory of doc: from this memory (pages) while
+        pdir is the one on screen and holds its images, else read from the disk (page_sizes). One request can ask it
+        many times."""
+        if cur_pages(doc) != pdir or is_slimmed(pdir):
+            return [(page["pt_w"], page["pt_h"]) for page in page_sizes(pdir, dpi)]
+        return self.pages(doc, pdir).points(dpi)
 
     def held(self) -> int:
         """How many page rows the cache holds now, summed over its folders: at most max_rows."""
@@ -1451,13 +1578,54 @@ def iter_sources(
     yield from walk(root, ())
 
 
+@dataclass(frozen=True)
+class SourceListing:
+    """The manuscript and picture files below one build root with their mtimes, newest first, as one walk found them:
+    what every LaTeX document on that root chooses its own from. began is when the walk began, on the wall clock."""
+
+    root: Path
+    files: tuple[tuple[float, tuple[str, ...]], ...]
+    began: float
+
+    def newest(self, D: BuildDoc, reads: frozenset[str]) -> float:
+        """The newest mtime of D's own files (iter_sources with the same reads); 0.0 when it has none."""
+        main_pdf = (*D.main_rel.parent.parts, D.pdf_name)
+        return next((at for at, parts in self.files if parts != main_pdf and not set_apart(D.apart, parts, reads)), 0.0)
+
+
+def list_sources(root: Path, state_dir: Path, began: float) -> SourceListing:
+    """Walk root once for all the LaTeX documents built from it: the files iter_sources has for any of them."""
+    files: list[tuple[float, tuple[str, ...]]] = []
+    state_in_root = state_in_source(root, state_dir)
+    folders: list[tuple[str, tuple[str, ...]]] = [(str(root), ())]
+    while folders:
+        folder, above = folders.pop()
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for e in entries:
+            if e.is_dir(follow_symlinks=False):
+                if not _excluded_dir(e.name) and (*above, e.name) not in state_in_root:
+                    folders.append((e.path, (*above, e.name)))
+            elif os.path.splitext(e.name)[1].lower() in SRC_MTIME_EXTS and not is_lock_file(e.name):
+                with contextlib.suppress(OSError):
+                    if e.is_file(follow_symlinks=False):
+                        files.append((e.stat().st_mtime, (*above, e.name)))
+    files.sort(reverse=True)
+    return SourceListing(root, tuple(files), began)
+
+
 def doc_fingerprint(D: BuildDoc, state_dir: Path) -> str:
     """The document's manuscript fingerprint: its source tree's (source_fingerprint) for a document built from source,
     else the hash of its main file's contents (a view-only PDF). A document built from source is fingerprinted as the
     build on screen saw it (build_inputs): the files another document owns that this build read are part of it."""
     if not D.builds_from_source:  # one file, hashed whole
         h = hashlib.sha256()
-        with open(D.main, "rb") as fh:
+        with (
+            opened_below(D.registered_manuscript, D.registered_main) as opened,
+            os.fdopen(opened, "rb", closefd=False) as fh,
+        ):
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 h.update(chunk)
         return source_parse.bind_registration(registration(D), h.hexdigest()[:32])
@@ -1662,7 +1830,12 @@ def _memo_hit(D: BuildDoc, key: tuple[str, str | None], watch_now: float | None 
 
 
 def _measure(
-    D: BuildDoc, state_dir: Path, key: tuple[str, str | None], build: str | None, by_watch: bool = False
+    D: BuildDoc,
+    state_dir: Path,
+    key: tuple[str, str | None],
+    build: str | None,
+    by_watch: bool = False,
+    listing: SourceListing | None = None,
 ) -> float:
     """Measure D's manuscript mtime now, as build `build` saw the manuscript (the one on screen when None), store it in
     the memo under `key` and return it. The caller holds D.mcache_measuring, so no other measurement of D is under
@@ -1670,10 +1843,11 @@ def _measure(
     the build that has just left the screen. A document not built from source measures its main file alone; a tree
     that cannot be read measures as 0.0. by_watch marks a measurement of the manuscript watch: when it is stored,
     D.mcache_watched is set to now in the same step, so a value is never marked as the watch's without being in the
-    memo."""
+    memo. listing, a walk of D's build root already made, takes the place of the walk."""
     with D.mcache_lock:
         epoch = D.mcache_epoch
-    newest = _newest_source(D, state_dir, build_inputs(D, build) if D.builds_from_source else NO_INPUTS)
+    reads = build_inputs(D, build) if D.builds_from_source else NO_INPUTS
+    newest = _newest_source(D, state_dir, reads) if listing is None else listing.newest(D, reads)
     with D.mcache_lock:
         if D.mcache_epoch == epoch:  # not measured across an expiry: the answer is still about the build on screen
             D.mcache[0], D.mcache[1], D.mcache[2] = key, newest, D.mcache_clock.wall()
@@ -1743,7 +1917,7 @@ def shown_src_mtime(D: BuildDoc, state_dir: Path) -> float:
     return src_mtime(D, state_dir) if hit is None else hit
 
 
-def watch_src_mtime(D: BuildDoc, state_dir: Path) -> bool:
+def watch_src_mtime(D: BuildDoc, state_dir: Path, listings: dict[Path, SourceListing] | None = None) -> bool:
     """The manuscript watch's turn for D: measure its manuscript mtime against the build on screen and keep it for
     the summaries (shown_src_mtime). True when it measured.
 
@@ -1752,7 +1926,11 @@ def watch_src_mtime(D: BuildDoc, state_dir: Path) -> bool:
     value nobody is refreshing; and for one another thread is measuring right now, which fills the memo itself (the
     watch does not wait: the other documents are due). A document not built from source is never asked about
     (shown_src_mtime does not note it), so the watch has no turn for it. The watch only reads: folder listings,
-    stats, and the recorder file of the build on screen."""
+    stats, and the recorder file of the build on screen.
+
+    listings, one round's walks by build root, lets the LaTeX documents of one root share a walk: 20 documents of a
+    repository would else walk it 20 times a second. A walk that began before D was last measured is not used: it would
+    put an older manuscript in the memo. D's turn is over then, as the memo was filled a moment ago."""
     with D.mcache_lock:
         if D.mcache_clock.steady() - D.mcache_asked >= SRC_WATCH_ASKED_S:
             D.mcache_watched = NEVER
@@ -1760,10 +1938,77 @@ def watch_src_mtime(D: BuildDoc, state_dir: Path) -> bool:
     if not D.mcache_measuring.acquire(blocking=False):
         return False
     try:
-        _measure(D, state_dir, (str(D.src), None), None, by_watch=True)
+        listing: SourceListing | None = None
+        if listings is not None and not D.has_line_map:
+            listing = listings.get(D.src)
+            if listing is None:
+                listing = listings[D.src] = list_sources(D.src, state_dir, D.mcache_clock.wall())
+            elif listing.began <= D.mcache[2] <= D.mcache_clock.wall():
+                return True
+        _measure(D, state_dir, (str(D.src), None), None, by_watch=True, listing=listing)
     finally:
         D.mcache_measuring.release()
     return True
+
+
+Judge: TypeAlias = Callable[[BuildDoc, Path], bool | None]
+"""Does the manuscript differ from what the build of a page folder read (limn.builds.engine.outdated)? None when that
+build does not say what it read; times decide then."""
+
+
+def by_times_alone(_doc: BuildDoc, _pages: Path) -> bool | None:
+    """The Judge of queries that were given none."""
+    return None
+
+
+def is_outdated(D: BuildDoc, state_dir: Path, pages: Path, judge: Judge) -> bool:
+    """Is the PDF of page folder `pages` of D older than its manuscript? Measured now, for a pick."""
+    found = judge(D, pages)
+    return source_newer(D, state_dir, pages.name) > 0 if found is None else found
+
+
+def _verdict(D: BuildDoc, pages: Path) -> GivenVerdict | None:
+    """The kept verdict on `pages` while a summary may answer it: as long as a kept mtime (_memo_hit)."""
+    given = D.freshness.given(pages.name)
+    if given is None:
+        return None
+    trust = SRC_WATCH_TRUST_S if given.by_watch else SRC_MEMO_S
+    return given if D.mcache_clock.steady() - given.at < trust else None
+
+
+def _judge_shown(D: BuildDoc, pages: Path, judge: Judge, by_watch: bool) -> bool | None:
+    """Judge the build on screen and keep the answer for the summaries. The caller holds D.mcache_measuring. While a
+    build of D runs, the answer given before it stands: the build is about to replace it, and the copy is in motion."""
+    given = D.freshness.given(pages.name)
+    if given is not None and D.lock.locked():
+        return given.outdated
+    epoch = D.freshness.epoch
+    found = judge(D, pages)
+    D.freshness.give(pages.name, found, D.mcache_clock.steady(), by_watch, epoch)
+    return found
+
+
+def shown_outdated(D: BuildDoc, pages: Path, mtime: float, judge: Judge) -> bool:
+    """is_outdated for a summary, which has read which pages are on screen and the manuscript's mtime: the answer the
+    manuscript watch keeps or one given in the last seconds, else measured now."""
+    given = _verdict(D, pages)
+    if given is None:
+        with D.mcache_measuring:
+            given = _verdict(D, pages)  # whoever held the lock may just have judged it
+            found = _judge_shown(D, pages, judge, by_watch=False) if given is None else given.outdated
+    else:
+        found = given.outdated
+    return shown_source_newer(D, pages, mtime) > 0 if found is None else found
+
+
+def watch_outdated(D: BuildDoc, judge: Judge) -> None:
+    """The manuscript watch's turn for D once its mtime was measured (watch_src_mtime)."""
+    if not D.mcache_measuring.acquire(blocking=False):
+        return
+    try:
+        _judge_shown(D, cur_pages(D), judge, by_watch=True)
+    finally:
+        D.mcache_measuring.release()
 
 
 def read_built_src_mtime(D: BuildDoc) -> float | None:

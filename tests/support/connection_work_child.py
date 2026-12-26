@@ -52,17 +52,17 @@ def serve_interrupted_work(directory, scenario, gate_address):
     real_render = engine.draw_pages
     real_stop = RuntimeResources.stop
 
-    def pin_write(path, text):
+    def pin_write(path, text, **how):
         """Hold immediately before or after the actual JSONL replacement, leaving Markdown outside the barrier."""
         if path == directory / "state" / "pins.jsonl":
             if scenario == "pin-after":
-                real_atomic_write(path, text)
+                real_atomic_write(path, text, **how)
             observation("work-held", replacement=text)
             hold_work.wait()
         else:
-            real_atomic_write(path, text)
+            real_atomic_write(path, text, **how)
 
-    def build_runner(command, cwd, timeout, env=None):
+    def build_runner(command, cwd, timeout, **how):
         """Hold the actual compile workflow on a supervisor-owned subprocess before TeX or render execution."""
         with socket.create_connection(gate_address, timeout=5) as client:
             client.settimeout(None)
@@ -70,7 +70,7 @@ def serve_interrupted_work(directory, scenario, gate_address):
             observation("work-held", command=command, cwd=str(cwd), before_render_executor=not render_entered.is_set())
             assert client.recv(2) == b"go", "Build input gate closed unexpectedly"
             hold_work.set()
-        return real_runner(command, cwd, timeout, env=env)
+        return real_runner(command, cwd, timeout, **how)
 
     def observe_render(*args, **kwargs):
         """Observe actual entry to the owned rendering adapter before it creates an executor."""

@@ -14,6 +14,12 @@ function destinationKind(name: string | undefined): ObjectKind | null {
   return word.startsWith('fig') ? 'figure' : word.startsWith('t') ? 'table' : 'equation';
 }
 
+/** Whether a destination's name tells that it is something else: hyperref writes a counter and its number, section.2,
+ * cite.key and theorem.4. What is printed beside such a link names nothing of its own. Pure. */
+function isOtherObject(name: string | undefined) {
+  return /^[a-z]+\*?\.[^ ]/i.test(name ?? '') && !destinationKind(name);
+}
+
 /**
  * The target on its page that a link means, or null. `labels` is what the link's own text names and settles it: a page
  * without that label is no answer. Where two lines open with it, or without labels, the first target at or below the
@@ -49,4 +55,4 @@ function destinationTarget(
   return second && Math.abs(rows[first.row].base - rows[second.row].base) < rows[first.row].size ? null : first;
 }
 
-export { destinationKind, destinationTarget };
+export { destinationKind, destinationTarget, isOtherObject };

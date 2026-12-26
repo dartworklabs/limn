@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
+from limn.pins.store import PinStore
 from limn.platform.files import ManuscriptFile
 
 from helpers import Base, req, split_resp
@@ -226,6 +227,66 @@ class TestSavedPinReads(Base):
             worker.join(1)
             self.assertFalse(worker.is_alive())
 
+    def test_a_write_of_the_run_itself_is_not_done_again_by_the_upkeep(self):
+        """Each pin write matches every pin and draws pins.md; a pass two seconds later did both again and kept the next
+        write waiting. After the run's own write a check runs no pass, and still follows the next edit of the file; a
+        pins.jsonl somebody else wrote gets its pass."""
+        from helpers import ps
+
+        pid = self.add(lo=4, hi=4)
+        startup = ps.APP.assembly.pins.startup
+        startup.maintain()
+
+        def check():
+            """One check of the watch; how many passes it ran."""
+            stop = threading.Event()
+            with (
+                mock.patch.object(stop, "wait", side_effect=[False, True]),
+                mock.patch("limn.pins.store.PinStore.maintain", autospec=True, side_effect=PinStore.maintain) as passes,
+            ):
+                startup.watch(stop)
+            return passes.call_count
+
+        self.assertEqual(self.response("POST", f"/api/pins/{pid}/reply", {"text": "again"})[0], 200)
+        self.assertEqual((check(), check()), (0, 0))
+        self.move()
+        self.assertEqual(check(), 1)
+        self.assertEqual(json.loads(ps.APP.C.pins_jsonl.read_text())["lo"], 5)
+        self.assertEqual(self.response("POST", f"/api/pins/{pid}/reply", {"text": "and again"})[0], 200)
+        self.move()  # after the write, before the check
+        self.assertEqual(check(), 1)
+        self.assertEqual(json.loads(ps.APP.C.pins_jsonl.read_text())["lo"], 6)
+        self.assertEqual(self.response("POST", f"/api/pins/{pid}/reply", {"text": "third"})[0], 200)
+        row = json.loads(ps.APP.C.pins_jsonl.read_text())
+        ps.APP.C.pins_jsonl.write_text(json.dumps(dict(row, note="by hand")) + "\n")
+        self.assertEqual(check(), 1)
+        self.assertIn("by hand", (ps.APP.C.state / "pins.md").read_text())
+
+    def test_a_write_that_left_pins_md_behind_gets_its_pass(self):
+        """A write whose pins.md could not be written is not finished: the next check draws it."""
+        from limn.pins import store
+
+        from helpers import ps
+
+        pid = self.add(lo=4, hi=4)
+        startup = ps.APP.assembly.pins.startup
+        startup.maintain()
+        write = store.atomic_write
+
+        def full_disk(path, *args, **kwargs):
+            """The system's answer for pins.md alone."""
+            if path.name == "pins.md":
+                raise OSError(28, "No space left on device")
+            write(path, *args, **kwargs)
+
+        with mock.patch.object(store, "atomic_write", side_effect=full_disk):
+            self.assertEqual(self.response("POST", f"/api/pins/{pid}/reply", {"text": "unseen"})[0], 200)
+        self.assertNotIn("unseen", (ps.APP.C.state / "pins.md").read_text())
+        stop = threading.Event()
+        with mock.patch.object(stop, "wait", side_effect=[False, True]):
+            startup.watch(stop)
+        self.assertIn("unseen", (ps.APP.C.state / "pins.md").read_text())
+
     def test_change_during_a_pass_remains_pending_for_the_next_check(self):
         """An edit after the source read cannot be mistaken for the last completed pass's baseline."""
         from limn.pins import store
@@ -286,15 +347,15 @@ class TestSavedPinReads(Base):
         startup = ps.APP.assembly.pins.startup
         startup.maintain()
         self.assertNotEqual(trash.read_text(), "")
-        later = time.time() + 31 * 86400
-        next_period = time.monotonic() + 61
-        stop = threading.Event()
-        with (
-            mock.patch.object(stop, "wait", side_effect=[False, True]),
-            mock.patch("limn.pins.maintenance.time.monotonic", return_value=next_period),
-            mock.patch("limn.pins.maintenance.time.time", return_value=later),
-        ):
-            startup.watch(stop)
+        # The first pass finds the entry past its days, the one a week later deletes it (limn.pins.retention.due_now).
+        for period, days in ((61, 31), (122, 39)):
+            stop = threading.Event()
+            with (
+                mock.patch.object(stop, "wait", side_effect=[False, True]),
+                mock.patch("limn.pins.maintenance.time.monotonic", return_value=time.monotonic() + period),
+                mock.patch("limn.pins.maintenance.time.time", return_value=time.time() + days * 86400),
+            ):
+                startup.watch(stop)
         self.assertEqual(trash.read_text(), "")
 
     def test_an_instance_without_pairs_answers_pin_records_byte_identical(self):

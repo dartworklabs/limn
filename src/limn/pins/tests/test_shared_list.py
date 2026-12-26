@@ -32,14 +32,14 @@ class ManyReadersAtOnce(AccessBase):
         self.assertEqual(self.call("POST", "/api/pins/%d/close" % self.ids[2], {}, ALICE)[0], 200)
         self.lists: list[tuple] = []
         listing = ps.APP.pin_listing
-        real = type(listing).list_payload
+        real = type(listing).list_body
 
         def counted(this, allp, doc_key=None):
-            """PinListing.list_payload, counted."""
+            """PinListing.list_body, counted."""
             self.lists.append((allp, doc_key))
             return real(this, allp, doc_key)
 
-        patch = mock.patch.object(type(listing), "list_payload", counted)
+        patch = mock.patch.object(type(listing), "list_body", counted)
         patch.start()
         self.addCleanup(patch.stop)
 

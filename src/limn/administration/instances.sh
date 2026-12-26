@@ -58,16 +58,16 @@
 #                                          limn member add|list|remove|role <name> … roles
 #                                          (Python, see limn help — they edit the instance's state dir)
 #
-# Access control (v0.2, docs/handbook/instances.md §설정 키): AUTH, AGENT_LOOPBACK, TAILNET_AGENT, BIND, PUBLIC_HOSTS,
-# TRUSTED_PROXIES, PROXY_USER_HEADER/PROXY_NAME_HEADER/PROXY_EMAIL_HEADER, MEMBERS_ONLY, LOCAL_USER map to
-# the server flags of the same meaning. Unset keys add no flag, so a v0.1 config runs exactly as before.
+# Access control (v0.2; every key is explained in docs/handbook/instances.md, in Korean): AUTH, AGENT_LOOPBACK,
+# TAILNET_AGENT, BIND, PUBLIC_HOSTS, TRUSTED_PROXIES, PROXY_USER_HEADER/PROXY_NAME_HEADER/PROXY_EMAIL_HEADER,
+# MEMBERS_ONLY, LOCAL_USER map to the server flags of the same meaning. Unset keys add no flag, so a v0.1 config runs exactly as before.
 #
 # Multiple documents (--doc, DOCS=): a single instance switches between tabs for the body, response
 # letter, a view-only PDF, a Markdown document (.md), and so on. Format is <key>=<display name>:<path>. Keys are [a-z0-9-]{1,24},
 # no duplicates, up to 12 documents, and paths must be inside --manuscript. `<build root>::<main.tex or main.typ>`
 # is an extended notation (LaTeX and Typst) that widens the copy scope to the build root. In the config file
 # this is written as DOCS="<key1>=<name1>:<path1>;<key2>=..." (split on `;`). MAIN and DOCS are not
-# used together — see docs/handbook/operations.md §여러 문서 for the full contract.
+# used together — docs/handbook/operations.md, in Korean, has the full contract.
 #
 # Document claims (docs/adr/0058-document-claims.md): one document is served by one instance. When the manuscript's
 # repository holds .limn/claims.json, add, doc add and start refuse a document another instance's URL claims, before
@@ -418,13 +418,17 @@ emit() { # emit <KEY> <value> — emits no line at all if empty
 }
 
 # save_conf <file> <text> — makes the text the whole content of a config or of the unit, a link followed to its target. It is
-# written beside the file and moved into its place, so a full disk or a killed command leaves the old file as it was. Fails when
-# it cannot.
+# written beside the file, brought to the disk and moved into its place, so a full disk, a killed command or a loss of power
+# leaves the old file or the new one, never an empty one. Fails when it cannot. A `sync` that takes no file (macOS) brings
+# everything to the disk instead.
 save_conf() {
     local f tmp
     f=$(physical_file "$1") || return 1
     tmp="$f.new.$$"
-    if { [[ ! -e "$f" ]] || cp -p "$f" "$tmp"; } && printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$f"; then return 0; fi
+    if { [[ ! -e "$f" ]] || cp -p "$f" "$tmp"; } && printf '%s\n' "$2" > "$tmp" && sync "$tmp" && mv -f "$tmp" "$f"; then
+        sync "$(dirname "$f")" || true # the new name; without it a loss of power may bring the old file back, whole
+        return 0
+    fi
     rm -f "$tmp"
     return 1
 }

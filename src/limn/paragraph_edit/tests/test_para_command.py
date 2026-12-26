@@ -16,6 +16,7 @@ from limn import cli
 from limn.paragraph_edit import edit_service
 from limn.platform.paragraphs import read_paragraphs
 
+from helpers_crash import Disk
 from helpers_office import docx, hwp
 
 
@@ -144,6 +145,29 @@ def test_two_commands_at_once_both_take_effect(document, monkeypatch):
     for thread in threads:
         thread.join()
     assert texts(document) == ["일", "둘", "삼"]
+
+
+def test_a_loss_of_power_leaves_the_document_as_it_was_or_changed_with_its_copy_kept(document, para, tmp_path):
+    """There is no moment without the words that were there before, and after the answer the change is made."""
+    before = document.read_bytes()
+    (tmp_path / "cache").mkdir()
+    disk = Disk(tmp_path)
+    with disk.watching():
+        assert para("set", document, 2, "--was", "둘", "--text", "새 둘")[0] == 0
+    name, after = str(document.relative_to(tmp_path)), document.read_bytes()
+    for told, tree in disk.states():
+        assert tree[name] in ((after,) if told else (before, after))
+        assert tree[name] == before or before in [raw for file, raw in tree.items() if file != name]
+
+
+def test_what_a_killed_change_left_beside_the_document_goes_with_the_next_one(document, para):
+    """A person sees the folder of the document. A file that another document's change is writing stays."""
+    mark = ".limn-%s-" % edit_service.copies_folder(document.resolve()).name
+    left, other = document.with_name(mark + "abc.hwp"), document.with_name(".limn-0123456789abcdef-abc.hwp")
+    for file in (left, other):
+        file.write_bytes(b"half")
+    assert para("set", document, 2, "--was", "둘", "--text", "새 둘")[0] == 0
+    assert (left.exists(), other.exists()) == (False, True)
 
 
 def test_only_the_last_copies_of_a_document_are_kept(document, para, tmp_path, monkeypatch):

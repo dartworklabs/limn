@@ -28,6 +28,7 @@ import {
   hasChangesView,
 } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
+import { announce } from '../platform/notices.ts';
 import { savePrefs } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { hideTip } from '../platform/tooltip.ts';
@@ -569,6 +570,7 @@ async function switchDoc(
   setHash(doc);
   hideTip();
   showDoc(VIEW_BY.get(doc));
+  announce(translateTemplate('{name} 문서를 열었습니다', { name: docInfo(doc)?.name || doc }));
   const reopensChanges = keepMode && changesView().wanted().requested && hasChangesView(meta.kind);
   if (reopensChanges) changesView().setMode(VIEW_MODE.REVISIONS);
   // The draft first: below the wide layout it scrolls its own box into view, which must not undo the arrival.
@@ -640,13 +642,16 @@ function showDoc(view: KeptView | undefined) {
   resetBuildForDoc(); // if a previous document's request is still in flight, queue after it
   docTitle(false);
 }
-// The tab title: 'Limn · <label> · <document> · 열린 N' (+ ' · 검토 N' once the pin list knows the review count).
+// The tab title: 'Limn · <label> · <document> · 열린 N' (+ ' · 검토 N' once the pin list knows the review count). The page's
+// first heading, which only a screen reader finds, is the document's name.
 function docTitle(review: boolean) {
   if (!META) return;
+  const name = multiDoc() ? META.doc_name || META.main : META.main;
+  if ($('#page-name').textContent !== name) $('#page-name').textContent = name;
   document.title =
     'Limn · ' +
     (META.label ? META.label + ' · ' : '') +
-    (multiDoc() ? META.doc_name || META.main : META.main) +
+    name +
     ' · ' +
     translateTemplate('열린 {n}', { n: review ? PIN_LIST_COUNTS.open : PINS.length }) +
     (review && PIN_LIST_COUNTS.awaiting ? ' · ' + translateTemplate('검토 {n}', { n: PIN_LIST_COUNTS.awaiting }) : '');

@@ -205,6 +205,26 @@ function locCopy(pin: Pin) {
   const name = pinFileName(pin);
   return isRegion(pin) ? name + ' 쪽 ' + pinPlace(pin).page : name + ' L' + pin.lo + '-L' + pin.hi;
 }
+// The name of a pin's badge on the page: what a press does, then what the badge's colour and place show the eye - the
+// pin's state, that it is a question, and its lines or its bibliography entry. The page or the text around says where.
+function badgeName(pin: Pin) {
+  const state =
+    pinState(pin) === PIN_STATE.REVIEW
+      ? '검토 대기'
+      : pin.stale
+        ? '위치 잃음'
+        : claimActive(pin)
+          ? '처리 중'
+          : reopenedTurn(pin)
+            ? '다시 열림'
+            : '열림';
+  return [
+    translateTemplate('핀 #{id} 카드로 이동', { id: pin.id }),
+    translate(state),
+    ...(isQuestion(pin) ? [translate('질문')] : []),
+    ...(isRegion(pin) ? [] : [locText(pin)]),
+  ].join(' · ');
+}
 // A folded card's place, for telling one card of a list from another: the figure, table, equation or bibliography
 // entry it is on and the first words chosen in the PDF, which a reader knows the place by. Two pins in two files are both
 // 'L2-L4', so the lines alone say it only for a pin with neither (and for a figure document's, whose lines are its
@@ -594,6 +614,7 @@ export {
   addressedTag,
   assigneeOf,
   authorTip,
+  badgeName,
   cardMetadata,
   cardQuote,
   claimActive,

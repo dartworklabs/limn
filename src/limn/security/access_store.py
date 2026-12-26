@@ -7,12 +7,13 @@ viewer. This module holds only the file: its read (read_access), its stored text
 
 from __future__ import annotations
 
+import contextlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
 
-from limn.platform.files import atomic_write, text_if_there
+from limn.platform.files import settle_folder, staged_write, text_if_there
 from limn.security.values import ManagedAccess
 
 
@@ -96,4 +97,20 @@ def write_access(path: Path, managed: bool, at: str, by: str) -> None:
     """Writes the access file at path (RunConfig.access_file) atomically with mode 0600. Takes no lock: the caller
     holds store_lock(state, "people"), the cross-process lock that serialises the flag against people.json.
     Raises OSError when the write fails."""
-    atomic_write(path, access_text(managed, at, by), mode=0o600)
+    with staged_access(path, managed, at, by) as put:
+        put()
+
+
+@contextlib.contextmanager
+def staged_access(path: Path, managed: bool, at: str, by: str) -> Generator[Callable[[], None], None, None]:
+    """The access file written beside path, as write_access would write it, and the step that puts it in place and makes
+    it outlive a loss of power. What needs room on the disk has then succeeded before the caller changes another file
+    (limn.platform.files.staged_write). The caller holds the lock write_access names. OSError when it cannot be written."""
+    with staged_write(path, access_text(managed, at, by), mode=0o600) as put_in_place:
+
+        def put() -> None:
+            """The new flag from here on."""
+            put_in_place()
+            settle_folder(path.parent)
+
+        yield put

@@ -60,7 +60,9 @@ class Box:
 
 @dataclass(frozen=True)
 class Note:
-    """A footnote or an endnote."""
+    """A footnote, or with at_end an endnote."""
+
+    at_end: bool = False
 
 
 @dataclass(frozen=True)

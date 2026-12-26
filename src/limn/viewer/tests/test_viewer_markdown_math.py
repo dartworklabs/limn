@@ -295,6 +295,26 @@ class Quote(MathBase):
         self.assertIn("$t^*$", half)
         self.assertNotIn("∞", half)
 
+    def test_a_selection_cut_by_a_formula_beside_text_quotes_both(self):
+        """A selection from a letter of the text to inside a drawn formula, and one from inside it to a letter of the text
+        after it: each quotes its text and the whole formula. The selection is set by its ends, so its range is the
+        browser's own, as a person's is: in Firefox a clone of that range broke once an end was moved to the formula's
+        edge - the first pick threw and chose nothing, and the second lost the formula."""
+        self.md.write_text("alpha beta $x^2$ gamma\n", encoding="utf-8")
+        page = self.open_md()
+        ends = {
+            "alpha beta $x^2$": "[f.previousSibling,0,g,g.childNodes.length]",
+            "$x^2$ gam": "[g,0,f.nextSibling,4]",
+        }
+        for quote, at in ends.items():
+            with self.subTest(quote):
+                got = page.evaluate(
+                    "(()=>{const f=document.querySelector('#md .md-tex'),g=f.querySelector('.katex-html');"
+                    "discardSelection(); getSelection().setBaseAndExtent(...%s);"
+                    "return pickSelection(null)&&COMPOSE.current.quote;})()" % at
+                )
+                self.assertEqual(got, quote)
+
     def test_a_formula_past_a_line_end_is_quoted_whole_over_both_its_lines(self):
         """A formula written over two source lines is one drawn box. A drag inside it quotes the whole formula, both
         pieces and the delimiters, with the line end between them read as the space a quote makes of every line end (a

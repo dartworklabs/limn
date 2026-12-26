@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     )
     from .skill_refresh_service import refresh_installed_skills as refresh_installed_skills
     from .skill_service import cmd_skill as cmd_skill
+    from .state_folder_application import state_troubles as state_troubles
+    from .state_folder_service import trouble_lines as trouble_lines
     from .tokens import cmd_token as cmd_token, temporary_token as temporary_token
     from .update_http import viewer_update_routes as viewer_update_routes
     from .update_journal_store import manual_update_lock as manual_update_lock
@@ -49,7 +51,9 @@ __all__ = [
     "run_pairs",
     "served_files",
     "startup_claims",
+    "state_troubles",
     "temporary_token",
+    "trouble_lines",
     "viewer_update_routes",
 ]
 
@@ -75,6 +79,8 @@ _EXPORTS = {
     "run_pairs": ("serve_documents", "run_pairs"),
     "served_files": ("serve_documents", "served_files"),
     "viewer_update_routes": ("update_http", "viewer_update_routes"),
+    "state_troubles": ("state_folder_application", "state_troubles"),
+    "trouble_lines": ("state_folder_service", "trouble_lines"),
     "startup_claims": ("document_claims_service", "startup_claims"),
 }
 

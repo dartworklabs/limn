@@ -7,23 +7,24 @@ order alone. The order is:
 
 1. label pairs; the longest chain of them in the same order in both documents anchors the rest, and the others
    (floating environments, label pairs that cross the chain) are pairs that leave the order;
-2. headings without a label of their own, by what lies under them;
-3. the blocks between two anchors, by the order-keeping pairs of the largest total score that clear the floor and
-   the margin;
+2. the blocks between two anchors, by the order-keeping pairs of the largest total score that clear the floor and
+   the margin - a heading scored by its section, every other block by itself, all in one run, so that a heading whose
+   section looks like another one gives way to the paragraphs that say otherwise;
+3. an environment left over there whose score clears both with one left over in another place is a pair that leaves
+   the order;
 4. what lies between two pairs is one group;
-5. a group one side alone holds, beside a pair whose other block holds more than half of it, joins that pair.
+5. a group one side alone holds, beside a pair whose other block holds more than half of it, joins that pair;
+6. a group whose two sides run in step - the same kinds of blocks in the same order, of lengths that go together - is
+   one group for each block and the one at its place.
 
-The work is bounded: a region whose two sides multiply past REGION_CELLS is not aligned (a section), and once the
-work spent would pass PAIR_CELLS, every later region is a section. The work counts the cells of each region aligned
-and every score computed: the scores of a region's blocks against the whole other document (their rivals), and the
-scores of headings by what lies under them. Scores are computed only for the regions aligned, so a document of any
-size costs at most PAIR_CELLS units of scoring past the linear reading of its tokens.
+The work is bounded: only the scores that can pair two blocks or stand in a pair's way are computed (overlap_rules),
+and once PAIR_CELLS of that work is spent, the regions that would need more are not aligned (a section).
 """
 
 from __future__ import annotations
 
 import bisect
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import TypeAlias
 
 from limn.pins.pairing import token_rules
@@ -43,21 +44,21 @@ from limn.pins.pairing.model import (
     Span,
     Token,
 )
+from limn.pins.pairing.overlap_rules import Overlaps, Scores, Work
 
 FLOOR = 0.34  # the share of shared weight a token pair needs
 MARGIN = 0.10  # how far the best rival in either document must stay behind, more than this
 CONTAIN = 0.50  # the share of a lone block's weight a neighbouring pair's other block must hold, more than this
 OTHER_ENV = 0.5  # the factor on the score of two environments of other names
-REGION_CELLS = 250_000  # the most cells (source blocks times translation blocks) one region is aligned in
-PAIR_CELLS = 4_000_000  # the most work one pair is aligned in: region cells and the scores computed (see above)
+PAIR_CELLS = Count(20_000_000)  # the most work one pair's scores may take (overlap_rules.Work)
+UNEVEN = 1.6  # how far the lengths of two blocks matched by place may be from their group's ratio
+SHORT = 20  # characters added to every length compared
 RANGES_MAX = 8  # the most line ranges a place answers
 # Scores are compared rounded, so that 17/50 is the floor and 0.60 - 0.50 is the margin, not a float a hair off.
 DIGITS = 9
 LABEL = "L:"
 PRECISION: Mapping[Level, float] = {"block": 0.0, "group": 1.0, "section": 2.0}
 
-# Scores of one block against the blocks of the other document it shares anything with: block -> other -> score.
-Scores: TypeAlias = dict[BlockIndex, dict[BlockIndex, float]]
 Link: TypeAlias = tuple[BlockIndex, BlockIndex]
 
 
@@ -71,21 +72,28 @@ def same_kind(a: Block, b: Block) -> bool:
     return True
 
 
+def kind_factor(a: Block, b: Block) -> float:
+    """What the shared weight of two blocks counts by: nothing for blocks of other kinds, OTHER_ENV for two
+    environments of other names, all of it for the rest."""
+    if not same_kind(a, b):
+        return 0.0
+    return OTHER_ENV if a.kind == "env" and a.env != b.env else 1.0
+
+
 def block_score(
     a: Block, b: Block, a_tokens: frozenset[Token], b_tokens: frozenset[Token], weight: Mapping[Token, float]
 ) -> float:
-    """The score of two blocks holding a_tokens and b_tokens: 0 for blocks of other kinds, halved for two
-    environments of other names."""
-    if not same_kind(a, b):
-        return 0.0
-    shared = token_rules.score(a_tokens, b_tokens, weight)
-    return shared * OTHER_ENV if a.kind == "env" and a.env != b.env else shared
+    """The score of two blocks scored by a_tokens and b_tokens (a heading by under, another block by what it holds)."""
+    factor = kind_factor(a, b)
+    return factor * token_rules.score(a_tokens, b_tokens, weight) if factor else 0.0
 
 
 def under(blocks: Sequence[Block], held: Sequence[frozenset[Token]], head: BlockIndex) -> frozenset[Token]:
-    """What lies under a heading: what every block holds down to the next heading of its level or above."""
+    """What a heading is scored by: its own line and what every block under it holds, down to the next heading of its
+    level or above. The line alone is no evidence: two headings that both name one common term would pair whatever
+    their sections say."""
     level = blocks[head].level
-    bag: set[Token] = set()
+    bag: set[Token] = set(held[head])
     for k in range(head + 1, len(blocks)):
         block = blocks[k]
         if block.kind == "heading" and (level is None or block.level is None or block.level <= level):
@@ -148,6 +156,11 @@ def _labels(blocks: Sequence[Block]) -> dict[Token, list[BlockIndex]]:
     return where
 
 
+def _names_another(own: Block, here: BlockIndex, where: Mapping[Token, Sequence[BlockIndex]]) -> bool:
+    """Whether a label of block own is written in a block of the other document (where: its labels) that is not here."""
+    return any(k != here for token in token_rules.labels_of(own) for k in where.get(token, ()))
+
+
 def _longest_chain(links: Sequence[Link]) -> list[Link]:
     """The longest run of links (sorted by source block) whose translation blocks also increase; among runs of one
     length, the one whose last link is found first."""
@@ -171,58 +184,6 @@ def _longest_chain(links: Sequence[Link]) -> list[Link]:
     return chain[::-1]
 
 
-def _holders(held: Sequence[frozenset[Token]], weight: Mapping[Token, float]) -> dict[Token, list[BlockIndex]]:
-    """The blocks of one document that hold each token both documents hold."""
-    holders: dict[Token, list[BlockIndex]] = {}
-    for k, tokens in enumerate(held):
-        for token in tokens:
-            if token in weight:
-                holders.setdefault(token, []).append(BlockIndex(k))
-    return holders
-
-
-def _reach(tokens: frozenset[Token], holders: Mapping[Token, Sequence[BlockIndex]]) -> int:
-    """How many blocks of the other document a block holding tokens is scored against, at most: the work of its
-    rivals, known before any score is computed."""
-    return sum(len(holders.get(token, ())) for token in tokens)
-
-
-def _against(
-    block: Block,
-    tokens: frozenset[Token],
-    total: float,
-    others: Sequence[Block],
-    others_total: Sequence[float],
-    holders: Mapping[Token, Sequence[BlockIndex]],
-    weight: Mapping[Token, float],
-) -> dict[BlockIndex, float]:
-    """Every score above 0 of one block against the blocks of the whole other document: its rivals. The shared
-    weight is summed along the shared tokens, so the work is _reach exactly, whatever the blocks hold; total and
-    others_total are the blocks' weights, so a score is shared / (total + other total - shared), the score of
-    block_score."""
-    shared: dict[BlockIndex, float] = {}
-    for token in tokens:
-        for k in holders.get(token, ()):
-            shared[k] = shared.get(k, 0.0) + weight[token]
-    found: dict[BlockIndex, float] = {}
-    for k, both in shared.items():
-        other = others[k]
-        if not same_kind(block, other):
-            continue
-        union = total + others_total[k] - both
-        value = both / union if union > 0 else 0.0
-        if block.kind == "env" and block.env != other.env:
-            value *= OTHER_ENV
-        if value > 0:
-            found[k] = value
-    return found
-
-
-def _weight_of(held: Sequence[frozenset[Token]], weight: Mapping[Token, float]) -> list[float]:
-    """The weight every block holds."""
-    return [sum(weight.get(token, 0.0) for token in tokens) for tokens in held]
-
-
 def _clear(i: BlockIndex, j: BlockIndex, value: float, row: Scores, col: Scores) -> bool:
     """Whether a pair's score stays more than MARGIN ahead of every other score either block has."""
     rival = max(
@@ -232,113 +193,34 @@ def _clear(i: BlockIndex, j: BlockIndex, value: float, row: Scores, col: Scores)
     return _over(value - rival, MARGIN)
 
 
-def _monotone(scores: Mapping[tuple[int, int], float], n: int, m: int) -> list[tuple[int, int]]:
-    """The order-keeping pairs of positions (0..n-1, 0..m-1) of the largest total score."""
-    if not scores:
-        return []
-    best = [[0.0] * (m + 1) for _ in range(n + 1)]
-    step = [[0] * (m + 1) for _ in range(n + 1)]
-    for a in range(1, n + 1):
-        for b in range(1, m + 1):
-            value, move = best[a - 1][b], 1
-            if best[a][b - 1] > value:
-                value, move = best[a][b - 1], 2
-            here = scores.get((a - 1, b - 1))
-            if here is not None and best[a - 1][b - 1] + here > value:
-                value, move = best[a - 1][b - 1] + here, 3
-            best[a][b], step[a][b] = value, move
-    pairs: list[tuple[int, int]] = []
-    a, b = n, m
-    while a and b:
-        if step[a][b] == 3:
-            pairs.append((a - 1, b - 1))
-            a, b = a - 1, b - 1
-        elif step[a][b] == 1:
-            a -= 1
-        else:
-            b -= 1
-    return pairs[::-1]
-
-
-def _under_sizes(blocks: Sequence[Block], held: Sequence[frozenset[Token]]) -> list[int]:
-    """For every heading, how many tokens (counted per block) lie under it: the work of its bag, known before any bag
-    is built. One pass with a stack of open headings."""
-    ends: dict[int, int] = {}
-    open_heads: list[int] = []
-    for k, block in enumerate(blocks):
-        if block.kind != "heading":
+def _monotone(scores: Mapping[tuple[int, int], float]) -> list[tuple[int, int]]:
+    """The order-keeping pairs of positions of the largest total score: among the pairs scored (each above 0), a run
+    whose positions increase on both sides. Of runs of one total, the one whose last pair comes first. The work goes with
+    the pairs scored, not with the positions there are: ends holds, by the translation position a run ends at, the
+    best run of each, kept so that both positions and totals increase."""
+    pairs = sorted(scores, key=lambda at: (at[0], -at[1]))  # one source position's pairs never follow each other
+    ends: list[int] = []
+    totals: list[float] = []
+    last: list[int] = []  # the pair each run of ends ends with
+    back: list[int] = []
+    for k, (a, b) in enumerate(pairs):
+        at = bisect.bisect_left(ends, b)
+        total = scores[(a, b)] + (totals[at - 1] if at else 0.0)
+        back.append(last[at - 1] if at else -1)
+        if at < len(ends) and ends[at] == b and totals[at] >= total:
             continue
-        while open_heads:
-            top = blocks[open_heads[-1]].level
-            if top is not None and block.level is not None and block.level > top:
-                break
-            ends[open_heads.pop()] = k
-        open_heads.append(k)
-    for k in open_heads:
-        ends[k] = len(blocks)
-    prefix = [0]
-    for tokens in held:
-        prefix.append(prefix[-1] + len(tokens))
-    return [prefix[ends[k]] - prefix[k + 1] for k in sorted(ends)]
-
-
-def _heading_work(
-    source: Sequence[Block],
-    translation: Sequence[Block],
-    held: tuple[Sequence[frozenset[Token]], Sequence[frozenset[Token]]],
-) -> tuple[int, int]:
-    """The cells of the heading alignment (headings of one side times the other) and its work: building every bag,
-    and scoring every heading against every heading of the other document."""
-    sizes_s = _under_sizes(source, held[0])
-    sizes_t = _under_sizes(translation, held[1])
-    cells = len(sizes_s) * len(sizes_t)
-    bags_s, bags_t = sum(sizes_s), sum(sizes_t)
-    return cells, cells + bags_s + bags_t + len(sizes_t) * bags_s + len(sizes_s) * bags_t
-
-
-def _heading_pairs(
-    source: Sequence[Block],
-    translation: Sequence[Block],
-    held: tuple[Sequence[frozenset[Token]], Sequence[frozenset[Token]]],
-    weight: Mapping[Token, float],
-    taken: tuple[Iterable[BlockIndex], Iterable[BlockIndex]],
-    chain: Sequence[Link],
-) -> list[Link]:
-    """Headings without a label pair, paired by what lies under them: the order-keeping pairs of the largest total
-    score that clear the floor and the margin against every heading of either document, and agree in order with the
-    chain. The caller keeps its work within the limits (_heading_work)."""
-    all_s = [BlockIndex(i) for i, b in enumerate(source) if b.kind == "heading"]
-    all_t = [BlockIndex(j) for j, b in enumerate(translation) if b.kind == "heading"]
-    bag_s = {i: under(source, held[0], i) for i in all_s}
-    bag_t = {j: under(translation, held[1], j) for j in all_t}
-    row: Scores = {}
-    col: Scores = {}
-    for i in all_s:
-        for j in all_t:
-            value = block_score(source[i], translation[j], bag_s[i], bag_t[j], weight)
-            if value > 0:
-                row.setdefault(i, {})[j] = value
-                col.setdefault(j, {})[i] = value
-    taken_s, taken_t = set(taken[0]), set(taken[1])
-    heads_s = [i for i in all_s if i not in taken_s]
-    heads_t = [j for j in all_t if j not in taken_t]
-    scores = {
-        (a, b): value
-        for a, i in enumerate(heads_s)
-        for b, j in enumerate(heads_t)
-        if _at_least(value := row.get(i, {}).get(j, 0.0), FLOOR)
-    }
-    # A heading pair agrees with the chain when as many anchors stand before it on both sides: the chain increases on
-    # both sides and holds neither heading, so that is every anchor on the same side of both.
-    chain_s = [x for x, _ in chain]
-    chain_t = [y for _, y in chain]
-    found: list[Link] = []
-    for a, b in _monotone(scores, len(heads_s), len(heads_t)):
-        i, j = heads_s[a], heads_t[b]
-        agrees = bisect.bisect_left(chain_s, i) == bisect.bisect_left(chain_t, j)
-        if agrees and _clear(i, j, scores[(a, b)], row, col):
-            found.append((i, j))
-    return found
+        if at and totals[at - 1] >= total:
+            continue
+        past = at
+        while past < len(ends) and totals[past] <= total:
+            past += 1
+        ends[at:past], totals[at:past], last[at:past] = [b], [total], [k]
+    chain: list[tuple[int, int]] = []
+    k = last[-1] if last else -1
+    while k >= 0:
+        chain.append(pairs[k])
+        k = back[k]
+    return chain[::-1]
 
 
 def _region(
@@ -357,13 +239,10 @@ def _region(
             continue
         for j, value in row.get(i, {}).items():
             b = at_t.get(j)
-            if b is not None and j not in torn[1] and _at_least(value, FLOOR):
-                scores[(a, b)] = value
-    kept = [
-        (a, b)
-        for a, b in _monotone(scores, len(seq_s), len(seq_t))
-        if _clear(seq_s[a], seq_t[b], scores[(a, b)], row, col)
-    ]
+            if b is None or j in torn[1] or not _at_least(value, FLOOR):
+                continue
+            scores[(a, b)] = value
+    kept = [(a, b) for a, b in _monotone(scores) if _clear(seq_s[a], seq_t[b], scores[(a, b)], row, col)]
     out: list[Bundle] = []
     marks = [(-1, -1), *kept, (len(seq_s), len(seq_t))]
     for (a0, b0), (a1, b1) in zip(marks, marks[1:], strict=False):
@@ -373,6 +252,66 @@ def _region(
         if a1 < len(seq_s):
             out.append(Bundle("block", "tokens", (seq_s[a1],), (seq_t[b1],)))
     return out
+
+
+def _strayed(
+    sequence: Sequence[Bundle],
+    source: Sequence[Block],
+    translation: Sequence[Block],
+    scores: tuple[Scores, Scores],
+    torn: tuple[set[BlockIndex], set[BlockIndex]],
+) -> list[Link]:
+    """The environments left in groups that clear the floor and the margin with one left in another place: a figure TeX
+    or the translator put elsewhere, a formula of a section that moved. What an environment holds is mostly in no
+    language, so its score stands without the order; a paragraph's does not, and one that moved stays in its group. A
+    label of either that names another block speaks against the two."""
+    row, col = scores
+    where_s, where_t = _labels(source), _labels(translation)
+    left_s = {i for b in sequence if b.level == "group" for i in b.source} - torn[0]
+    left_t = {j for b in sequence if b.level == "group" for j in b.translation} - torn[1]
+    return [
+        (i, j)
+        for i in sorted(left_s)
+        if source[i].kind == "env"
+        for j, value in row.get(i, {}).items()
+        if j in left_t and _at_least(value, FLOOR) and _clear(i, j, value, row, col)
+        if not _names_another(source[i], j, where_t) and not _names_another(translation[j], i, where_s)
+    ]
+
+
+def _without(sequence: Sequence[Bundle], strayed: Sequence[Link]) -> list[Bundle]:
+    """sequence without the blocks of strayed, bundles left empty dropped."""
+    gone_s, gone_t = {i for i, _ in strayed}, {j for _, j in strayed}
+    out: list[Bundle] = []
+    for bundle in sequence:
+        side_s = tuple(i for i in bundle.source if i not in gone_s)
+        side_t = tuple(j for j in bundle.translation if j not in gone_t)
+        if side_s or side_t:
+            out.append(Bundle(bundle.level, bundle.how, side_s, side_t))
+    return out
+
+
+def _length(block: Block) -> int:
+    """How much a block prints, in characters, white space left out; a line's worth is added, so that a word more or
+    less in a heading is no change of length."""
+    return SHORT + sum(len("".join(line.split())) for line in block.lines)
+
+
+def _in_step(group: Bundle, source: Sequence[Block], translation: Sequence[Block]) -> list[Bundle]:
+    """A group as one group for each block and the one at its place, when nothing says the two sides differ: as many
+    blocks on both, of the same kinds in the same order, each as long as its partner by the ratio of the whole group
+    (UNEVEN at most between them). The group as it is otherwise. Its blocks are still matched by order alone, so each
+    is a group and no pair."""
+    links = list(zip(group.source, group.translation, strict=False))
+    if len(links) < 2 or len(group.source) != len(group.translation):
+        return [group]
+    if any(not same_kind(source[i], translation[j]) or source[i].env != translation[j].env for i, j in links):
+        return [group]
+    long_s, long_t = [_length(source[i]) for i, _ in links], [_length(translation[j]) for _, j in links]
+    ratio = sum(long_t) / sum(long_s)
+    if any(not 1 / UNEVEN < t / (s * ratio) < UNEVEN for s, t in zip(long_s, long_t, strict=True)):
+        return [group]
+    return [Bundle(group.level, group.how, (i,), (j,)) for i, j in links]
 
 
 def _lone(bundle: Bundle) -> bool:
@@ -441,9 +380,19 @@ def _absorb(
     return out
 
 
+def _bags(blocks: Sequence[Block], held: Sequence[frozenset[Token]]) -> dict[BlockIndex, frozenset[Token]]:
+    """What every heading of a document is scored by (under)."""
+    return {BlockIndex(k): under(blocks, held, BlockIndex(k)) for k, b in enumerate(blocks) if b.kind == "heading"}
+
+
+def _texts(blocks: Sequence[Block], held: Sequence[frozenset[Token]]) -> dict[BlockIndex, frozenset[Token]]:
+    """What every block that is no heading is scored by: what it holds."""
+    return {BlockIndex(k): held[k] for k, block in enumerate(blocks) if block.kind != "heading"}
+
+
 def align(source: Sequence[Block], translation: Sequence[Block], partial: bool) -> Alignment:
-    """The bundles of two documents' blocks (spec §3 묶는 순서): the sequence in reading order, then the label pairs
-    that left it, in the source's order."""
+    """The bundles of two documents' blocks (spec §3 묶는 순서): the sequence in reading order, then the pairs that
+    left it, in the source's order."""
     blocks_s, blocks_t = tuple(source), tuple(translation)
     held_s = [token_rules.tokens_of(b) for b in blocks_s]
     held_t = [token_rules.tokens_of(b) for b in blocks_t]
@@ -456,59 +405,37 @@ def align(source: Sequence[Block], translation: Sequence[Block], partial: bool) 
     moved = [(i, j) for i, j in sorted(labelled.items()) if (i, j) not in in_chain]
     gone_s, gone_t = {i for i, _ in moved}, {j for _, j in moved}
 
-    spent = 0
-    heads: list[Link] = []
-    head_cells, head_work = _heading_work(blocks_s, blocks_t, (held_s, held_t))
-    if head_cells <= REGION_CELLS and head_work <= PAIR_CELLS:
-        spent += head_work
-        heads = _heading_pairs(
-            blocks_s,
-            blocks_t,
-            (held_s, held_t),
-            weight,
-            (set(labelled) | torn_s, set(labelled.values()) | torn_t),
-            chain,
-        )
-    how_of: dict[Link, How] = {**{link: "tokens" for link in heads}, **{link: "label" for link in chain}}
-    anchors = sorted(how_of)
-    holders_s, holders_t = _holders(held_s, weight), _holders(held_t, weight)
-    total_s, total_t = _weight_of(held_s, weight), _weight_of(held_t, weight)
+    def factor(i: BlockIndex, j: BlockIndex) -> float:
+        return kind_factor(blocks_s[i], blocks_t[j])
 
+    families = (
+        Overlaps(_texts(blocks_s, held_s), _texts(blocks_t, held_t), weight, factor, FLOOR - MARGIN),
+        Overlaps(_bags(blocks_s, held_s), _bags(blocks_t, held_t), weight, factor, FLOOR - MARGIN),
+    )
+    work = Work(PAIR_CELLS)
     sequence: list[Bundle] = []
-    over = False
-    bounds = [(-1, -1), *anchors, (len(blocks_s), len(blocks_t))]
+    row: Scores = {}
+    col: Scores = {}
+    bounds = [(-1, -1), *chain, (len(blocks_s), len(blocks_t))]
     for (s0, t0), (s1, t1) in zip(bounds, bounds[1:], strict=False):
         if s0 >= 0:
-            sequence.append(
-                Bundle("block", how_of[(BlockIndex(s0), BlockIndex(t0))], (BlockIndex(s0),), (BlockIndex(t0),))
-            )
+            sequence.append(Bundle("block", "label", (BlockIndex(s0),), (BlockIndex(t0),)))
         seq_s = tuple(BlockIndex(i) for i in range(s0 + 1, s1) if i not in gone_s)
         seq_t = tuple(BlockIndex(j) for j in range(t0 + 1, t1) if j not in gone_t)
         if not seq_s and not seq_t:
             continue
-        cells = len(seq_s) * len(seq_t)
-        if cells > REGION_CELLS:
+        # A region one side alone holds is one group: nothing to score.
+        if seq_s and seq_t and not all(family.score(seq_s, seq_t, row, col, work) for family in families):
             sequence.append(Bundle("section", "limit", seq_s, seq_t))
             continue
-        work = 0
-        if seq_s and seq_t:  # a region one side alone holds is one group: nothing to score
-            work = cells + sum(_reach(held_s[i], holders_t) for i in seq_s)
-            work += sum(_reach(held_t[j], holders_s) for j in seq_t)
-        if over or spent + work > PAIR_CELLS:
-            over = True
-            sequence.append(Bundle("section", "limit", seq_s, seq_t))
-            continue
-        spent += work
-        row: Scores = {}
-        col: Scores = {}
-        if seq_s and seq_t:
-            row = {i: _against(blocks_s[i], held_s[i], total_s[i], blocks_t, total_t, holders_t, weight) for i in seq_s}
-            col = {j: _against(blocks_t[j], held_t[j], total_t[j], blocks_s, total_s, holders_s, weight) for j in seq_t}
         sequence.extend(_region(seq_s, seq_t, row, col, (torn_s, torn_t)))
 
-    bundles = _absorb(sequence, (held_s, held_t), weight)
-    bundles.extend(Bundle("block", "label", (i,), (j,)) for i, j in moved)
-    return Alignment(blocks_s, blocks_t, tuple(bundles), partial, Count(len(moved)))
+    strayed = _strayed(sequence, blocks_s, blocks_t, (row, col), (torn_s, torn_t))
+    joined = _absorb(_without(sequence, strayed), (held_s, held_t), weight)
+    bundles = [part for b in joined for part in (_in_step(b, blocks_s, blocks_t) if b.level == "group" else [b])]
+    how_of: dict[Link, How] = {**{link: "label" for link in moved}, **{link: "tokens" for link in strayed}}
+    bundles.extend(Bundle("block", how_of[(i, j)], (i,), (j,)) for i, j in sorted(how_of))
+    return Alignment(blocks_s, blocks_t, tuple(bundles), partial, Count(len(how_of)))
 
 
 def _ranges(blocks: Sequence[Block], indices: Sequence[BlockIndex]) -> list[Span]:

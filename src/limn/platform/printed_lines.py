@@ -106,7 +106,8 @@ def _placed(
             line = _line(row)
             opens, counts = bool(line.kids) and line.kids[0].is_box, text.isdigit() and _labels(row)
             level = (round(word.bottom), word.bottom) if loose else (row.at, row.v)
-            placed.append(PlacedWord(index, text, unit, *level, at, told[0], False, line.at, opens, counts))
+            behind = None if loose else spot.behind
+            placed.append(PlacedWord(index, text, unit, *level, at, told[0], False, line.at, opens, counts, behind))
         elif shipped is not None:
             level = -len(record.nodes) - 1 - round(row.v)  # one line of the head: XeTeX may give each word a box
             window = Window(shipped, shipped)
@@ -448,7 +449,7 @@ def _lay(words: Iterable[PlacedWord], order: ReadingOrder, out: list[WordLines |
     for unit in units.values():
         unit.sort(key=lambda word: word.order)
     laid = {number: Laying(order, unit) for number, unit in units.items() if not unit[0].furniture}
-    claims = claimed([text for laying in laid.values() for text in laying.texts])
+    claims = claimed([text for _, laying in sorted(laid.items()) for text in laying.texts])
     for number, unit in units.items():
         told = laid[number].lines(claims) if number in laid else lines_of_head(order, unit)
         for word, lines in zip(unit, told, strict=True):

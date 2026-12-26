@@ -79,10 +79,10 @@ SUGGESTED_CELL_EXACT = {"applied": 79, "added": 57, "another": 64}
 SUGGESTED_BROKEN_EXACT = 84  # % whole; the rest keep all but a few words that were parted from a line
 TABLES = {5: 60, 20: 20, 60: 8}  # rows of a results table -> how many such tables
 # The share (%) exact when two rows of such a table change places around a third: the rows that did not move.
-APART_EXACT = {5: 39, 20: 83, 60: 93}
-# The share (%) of pins a moved or deleted row may leave on another row. Of four kinds, a row now and then draws all three
-# that the row it stands for said, and then only the names say which is which: measured 1.3 at most.
-TABLE_WRONG = {"decimals": 0, "best": 0, "integers": 0, "kinds": 1.5}
+APART_EXACT = {5: 83, 20: 95, 60: 98}
+# The share (%) of pins a moved or deleted row may leave on another row: of three kinds drawn from four, a row that moved
+# now and then draws the very ones it had, and a pin on it and its neighbour then spans the row between them.
+TABLE_WRONG = {"decimals": 0, "best": 0, "integers": 0, "kinds": 0.2}
 AMBIGUOUS_MAX = 0.5  # % of live observations a pin on an ambiguously edited block may be wrong
 RESTART_WRONG_MAX = 1.0  # % of restart observations wrong, ambiguous ones included
 # The share (%) of pins lost after a restart while their text is there: measured, plus two points.
@@ -274,10 +274,11 @@ def test_a_table_run_again_keeps_every_pin_on_its_row(names, values, size):
 @pytest.mark.parametrize("values", TABLE_VALUES)
 @pytest.mark.parametrize("names", TABLE_NAMES)
 def test_a_row_that_left_a_table_run_again_takes_no_other_row(names, values, size):
-    """A row leaves the table in the save that draws every value anew: no pin lands on a row beside its own."""
+    """A row leaves the table in the save that draws every value anew: every pin of a row still there is on it, and that
+    of the row that left is lost."""
     tally = run_table(sync_now, TABLES[size], size, names, values, "again_delete", SEED)
     print("\nrow left %-6s %-8s %2d rows" % (names, values, size), table(tally))
-    assert share(tally, "wrong", "near") <= TABLE_WRONG[values]
+    assert tally["exact"] + tally["lost_ok"] == sum(tally.values()) > 500
 
 
 @pytest.mark.parametrize("size", TABLES)

@@ -76,7 +76,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ### Limn 설치
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.8.1
+uv tool install git+https://github.com/dartworklabs/limn@v0.8.2
 limn version
 ```
 
@@ -84,7 +84,7 @@ limn version
 GitHub에 SSH로 접속한다면 이 주소로 설치합니다.
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.1
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.2
 ```
 
 시스템의 Python이 3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고 브라우저
@@ -102,6 +102,9 @@ limn update
 ```
 
 첫 번째 명령은 무엇이 바뀔지 보여 주기만 합니다. 이전 버전으로 돌아가려면 `limn update --ref v<이전 버전>`을 실행합니다.
+
+연결이 끊기는 등으로 업데이트가 중간에 멈췄다면 `limn update`를 다시 실행합니다. 셸이 `limn`을 찾지 못하면
+`uv tool uninstall dartwork-limn`을 실행하고 위의 명령으로 다시 설치합니다. 핀과 설정은 그대로 남습니다.
 
 Linux에서 사용자 systemd를 쓰면 인스턴스를 운영하는 계정마다 자동 업데이트를 켤 수 있습니다.
 이 명령이 들어 있는 버전을 설치하고 인스턴스를 한 번 재시작한 뒤 `limn auto-update enable`을 실행합니다.
@@ -356,6 +359,12 @@ Limn이 접근 파일을 읽지 못하면 Tailscale로 로그인해 들어오는
 
 **인증 리버스 프록시 뒤에서 실행할 때**는 `--auth trusted-proxy`와 `--trusted-proxies`를 지정합니다.
 루프백 밖의 주소에 바인드할 수 있는 방식은 이것뿐입니다.
+
+Limn은 프록시가 알려 준 사람을 그대로 믿으므로 먼저 세 가지를 확인하세요. `--proxy-user-header`로 준 헤더는
+방문자가 같은 헤더를 보냈더라도 프록시가 요청마다 직접 써야 합니다. `--proxy-email-header`를 쓴다면 그 헤더와,
+`--proxy-name-header`로 준 헤더도 마찬가지입니다. 프록시가 이름 헤더를 쓰지 않으면 두 옵션에 같은 헤더를 주세요. 그러지 않으면 다른 사람에게 보이는
+이름을 방문자가 정합니다. 그리고 다른 길로는 서버에 닿을 수 없어야 합니다. `tailscale serve`도, 두 번째 프록시도,
+그 컴퓨터의 다른 계정도 안 됩니다. 믿는 주소에서 온 요청은 누구의 이름이든 댈 수 있기 때문입니다.
 
 ## 서버 계속 실행하기
 

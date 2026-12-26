@@ -1065,7 +1065,7 @@ class FrontendVectorLogic(unittest.TestCase):
         in the meantime calls the old doc.getPage (which throws here). Translation can read only the new document and build."""
         js = "\n".join(
             [
-                "const VECTOR_CACHE_MAX=3;",
+                "const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=1e9,PDF_BYTES=new WeakMap();",
                 extract_js_fn("vectorCacheKey"),
                 extract_js_fn("cacheVectorDocument"),
                 extract_js_fn("isVectorCached"),
@@ -1223,6 +1223,18 @@ class FrontendZoomLogic(unittest.TestCase):
         self.assertEqual(
             json.loads(run_node(js)), ["in", "in", "out", "out", "fit", "in", "in", "out", "fit", None, None, None]
         )
+
+    def test_zoom_keys_are_the_characters_and_not_another_layouts_places(self):
+        """On Dvorak the places of '-' and '=' type '[' and ']' - ⌘[ is the browser's Back - and the characters are
+        elsewhere; a French 0 place types 'à' and still fits the width."""
+        js = "\n".join(
+            [
+                extract_js_fn("zoomKey"),
+                "const ks=[['[','Minus'],[']','Equal'],['-','Quote'],['=','BracketRight'],['à','Digit0']];",
+                "console.log(JSON.stringify(ks.map(([key,code])=>zoomKey({key,code}))));",
+            ]
+        )
+        self.assertEqual(json.loads(run_node(js)), [None, None, "out", "in", "fit"])
 
     def test_wheel_factor_mouse_notch_vs_trackpad_pinch(self):
         js = "\n".join(
@@ -1659,7 +1671,7 @@ class FrontendPanelTidyStructure(unittest.TestCase):
         self.assertIn(sq("placeMore(); if (!sheet.open) showSheet(sheet)"), SCRIPT_SQ)
 
     def test_actions_row_is_fixed_at_panel_bottom_outside_composer(self):
-        right = HTML[HTML.index('<div id="right">') : HTML.index('<div id="tip"')]
+        right = HTML[HTML.index('<div id="right"') : HTML.index('<div id="tip"')]
         comp = right[right.index('<div id="composer"') : right.index('<div id="list">')]
         self.assertNotIn('id="btn-save"', comp)
         acts = right.index('<div id="c-actions">')
@@ -2640,8 +2652,12 @@ class HtmlTemplateStructure(unittest.TestCase):
     def test_document_title_prefixes_label(self):
         # with multiple documents, the document name (META.doc_name) is used instead of the main filename — the label prefix stays the same.
         self.assertIn(
+            sq("const name=multiDoc()?META.doc_name||META.main:META.main;"),
+            sq(extract_js_fn("docTitle")),
+        )
+        self.assertIn(
             sq(
-                "document.title='Limn · '+(META.label?META.label+' · ':'')+(multiDoc()?META.doc_name||META.main:META.main)"
+                "document.title='Limn · '+(META.label?META.label+' · ':'')+name"
                 "+' · '+translateTemplate('열린 {n}',{n:review?PIN_LIST_COUNTS.open:PINS.length})"
             ),
             sq(extract_js_fn("docTitle")),
@@ -2696,6 +2712,8 @@ class FrontendDocs(unittest.TestCase):
     def test_outline_labels_only_attach_to_matching_pdf_entries(self):
         js = "\n".join(
             [
+                extract_js_fn("outlineTitleKey"),
+                extract_js_fn("outlineTitleNumbered"),
                 extract_js_fn("mergeOutlineLabels"),
                 r"""
             const entries=[
@@ -2716,6 +2734,8 @@ class FrontendDocs(unittest.TestCase):
     def test_outline_labels_require_matching_section_depth_when_supported(self):
         js = "\n".join(
             [
+                extract_js_fn("outlineTitleKey"),
+                extract_js_fn("outlineTitleNumbered"),
                 extract_js_fn("mergeOutlineLabels"),
                 r"""
             const entries=[{title:'Overview',page:1,depth:0},{title:'Overview',page:1,depth:1}];
@@ -2859,9 +2879,9 @@ class FrontendDocs(unittest.TestCase):
         )
 
     def test_view_memory_and_pdfjs_cache_are_bounded(self):
-        self.assertIn(sq("const VECTOR_CACHE_MAX=3;"), SCRIPT_SQ)
+        self.assertIn(sq("const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=128<<20;"), SCRIPT_SQ)
         put = extract_js_fn("cacheVectorDocument")
-        self.assertIn(sq("while(cache.size>VECTOR_CACHE_MAX)"), sq(put))
+        self.assertIn(sq("while(cache.size>VECTOR_CACHE_MAX||"), sq(put))
         self.assertIn("closeVectorDocument(cachedDoc)", put)
         sw = JS_UPDATE_STUBS + extract_js_fn("switchDoc")
         self.assertIn("saveView();", sw)
@@ -2872,13 +2892,14 @@ class FrontendDocs(unittest.TestCase):
         self.assertIn("pageSurface().openVector()", show)
 
     def test_the_cache_of_opened_pdf_documents_closes_what_it_drops(self):
-        """Caching a document drops an older build of the same document and, beyond VECTOR_CACHE_MAX, the least recently
-        cached one, and closes each dropped document unless it is the one on screen or the one being cached."""
+        """Caching a document drops an older build of the same document and, beyond VECTOR_CACHE_MAX documents or
+        VECTOR_CACHE_BYTES of PDF, the least recently cached ones, and closes each dropped document unless it is the one on screen or the one being cached."""
         got = json.loads(
             run_node(
                 "\n".join(
                     [
-                        "const VECTOR_CACHE_MAX=3,CLOSED=[],VECTOR_PDF={doc:null,cache:new Map()};",
+                        "const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=100,PDF_BYTES=new WeakMap(),CLOSED=[];",
+                        "const VECTOR_PDF={doc:null,cache:new Map()};",
                         "function closeVectorDocument(doc){CLOSED.push(doc.name);}",
                         extract_js_fn("cacheVectorDocument"),
                         r"""
@@ -2890,6 +2911,10 @@ class FrontendDocs(unittest.TestCase):
             put('c|1',c1);                                      // three entries: none goes
             put('d|1',d1);                                      // four: the oldest (b|1) is closed
             VECTOR_PDF.doc=a2;put('e|1',e1);                    // the oldest (a|2) is on screen: dropped, kept open
+            VECTOR_PDF.doc=null;PDF_BYTES.set(d1,60);PDF_BYTES.set(e1,30);
+            const [f1,g1]=['f1','g1'].map(make);PDF_BYTES.set(f1,20);PDF_BYTES.set(g1,900);
+            put('f|1',f1);                                      // three again, 110 bytes: the oldest left (d|1) goes
+            put('g|1',g1);                                      // one past the bound alone: it stays, the others go
             console.log(JSON.stringify(steps));
             """,
                     ]
@@ -2905,6 +2930,8 @@ class FrontendDocs(unittest.TestCase):
                 [["b|1", "a|2", "c|1"], ["a1"]],
                 [["a|2", "c|1", "d|1"], ["a1", "b1"]],
                 [["c|1", "d|1", "e|1"], ["a1", "b1"]],
+                [["e|1", "f|1"], ["a1", "b1", "c1", "d1"]],
+                [["g|1"], ["a1", "b1", "c1", "d1", "e1", "f1"]],
             ],
         )
 
@@ -3527,9 +3554,10 @@ class FrontendFigure(unittest.TestCase):
                 r"""
             const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}, noticeFocus=()=>null, badgeFocus=()=>null, badgeRefocus=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
             const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
+            const badgeName=pin=>'핀 #'+pin.id;   // what a badge is called (pins/view-card-parts.ts)
             const drawPageVerdicts=()=>{}, isShownOnLine=()=>false;   // no page verdict line on this document (verdict/flow-line.ts)
             const isMarkdownDoc=()=>false;   // and it has pages (documents/state.ts)
-            const $$=()=>[]; const esc=s=>String(s);
+            const $$=()=>[], findAll=()=>[], MARKS_DRAWN=new WeakMap(), HTMLElement=Object; const esc=s=>String(s);
             const page1={appendChild:m=>drawn.push([m.dataset.pin,m.className,m.style.left,m.style.width])};
             const document={getElementById:id=>id==='p1'?page1:null,
               createElement:()=>({dataset:{},style:{},className:'',set innerHTML(v){}})};""",
@@ -3550,6 +3578,7 @@ class FrontendFigure(unittest.TestCase):
                         "isEstimated",
                         "pinState",
                         "pdoc",
+                        "placeMarks",
                         "marks",
                     )
                 ],

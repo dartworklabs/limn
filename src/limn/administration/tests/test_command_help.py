@@ -151,6 +151,15 @@ def test_the_command_overview_needs_no_bash(tmp_path):
     assert "need bash" in r.stdout
 
 
+def test_the_command_overview_reads_without_korean(tmp_path):
+    """`limn help` is English to its last word: a reference to a Handbook page names the file and says it is in Korean,
+    rather than a Korean section title that a reader can neither read nor look for."""
+    r = limn(tmp_path, "help")
+    assert (r.returncode, r.stderr) == (0, "")
+    assert "docs/handbook/instances.md, in Korean" in r.stdout
+    assert [line for line in r.stdout.splitlines() if re.search("[가-힣]", line)] == []
+
+
 @pytest.mark.parametrize(
     "command", [("nonsense",), ("doc", "nonsense"), ("doc", "ls"), ("token", "nonsense"), ("auto-update", "x")]
 )

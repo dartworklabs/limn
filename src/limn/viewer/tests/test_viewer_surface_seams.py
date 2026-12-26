@@ -64,7 +64,7 @@ class DrawingThePages(unittest.TestCase):
     BUILD = r"""
     let MD=false,META={pages:[{pt_w:600,pt_h:800},{pt_w:600,pt_h:800}]},PAGE_SCALE=1; const COMPOSE={box:{}};
     const document={body:{classList:{remove(c){LOG.push(['bodyRemove',c,MARKDOWN_VIEW.gen,MARKDOWN_VIEW.shown]);}}},
-      createElement:()=>({dataset:{},style:{},appendChild(){}})};
+      createElement:()=>({dataset:{},style:{},appendChild(){},setAttribute(){}})};
     const DOC={replaceChildren(){LOG.push(['clear']);},appendChild(){}};
     function $(sel){return DOC;} function isMarkdownDoc(){return MD;}
     function setHtml(){} function html(){return '';} function pageWidth(){return 600;} function pageSrc(){return '';}

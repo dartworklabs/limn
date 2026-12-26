@@ -12,10 +12,12 @@ threads are limn.sync.run's.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Any, Literal, TypeAlias
+from dataclasses import dataclass, field
+from typing import Any, Literal, NewType, TypeAlias
 
 Json: TypeAlias = dict[str, Any]
+GitWords = NewType("GitWords", str)  # what git wrote to stderr, made fit for the server's log (limn.sync.run.git_words)
+NO_WORDS = GitWords("")
 
 SkipReason: TypeAlias = Literal["not_git", "no_upstream", "not_main", "dirty", "diverged"]
 FailReason: TypeAlias = Literal[
@@ -46,19 +48,21 @@ class UpToDate:
 class PullSkipped:
     """The pull stopped before changing anything, for a reason of the checkout: not a repository, no upstream (or one the
     remote no longer has), not on a main that follows a remote's main (not_main, the watch only), a dirty tree, or a
-    history that cannot fast-forward. head is HEAD as it stays (None for not_git, or when HEAD is unreadable)."""
+    history that cannot fast-forward. head is HEAD as it stays (None for not_git, or when HEAD is unreadable). said is what git said about it (git_words), for the server's log alone."""
 
     reason: SkipReason
     head: str | None
+    said: GitWords = field(default=NO_WORDS, compare=False)
 
 
 @dataclass(frozen=True)
 class PullFailed:
     """A git call the pull depends on failed or ran out of time (fetch, status, a fast-forward the history allowed or
-    could not be checked: merge_timeout, locked, merge_failed); nothing was merged."""
+    could not be checked: merge_timeout, locked, merge_failed); nothing was merged. said is what git said about it (git_words), for the server's log alone."""
 
     reason: FailReason
     head: str | None
+    said: GitWords = field(default=NO_WORDS, compare=False)
 
 
 PullRefusal: TypeAlias = PullSkipped | PullFailed
@@ -95,12 +99,12 @@ def head_of(rc: int | None, out: str) -> str | None:
     return head if rc == 0 and head else None
 
 
-def fetch_failure(rc: int | None, head: str | None) -> PullFailed | None:
+def fetch_failure(rc: int | None, head: str | None, said: GitWords = NO_WORDS) -> PullFailed | None:
     """None when `git fetch` succeeded; otherwise the failure - fetch_timeout when git did not finish or could not start
-    (rc None), fetch_failed when it exited with an error."""
+    (rc None), fetch_failed when it exited with an error, which said tells."""
     if rc == 0:
         return None
-    return PullFailed("fetch_timeout" if rc is None else "fetch_failed", head)
+    return PullFailed("fetch_timeout" if rc is None else "fetch_failed", head, said)
 
 
 # What tracks_main reads about branch main: `*` when it is checked out, its upstream's remote (`.` for a local branch) and

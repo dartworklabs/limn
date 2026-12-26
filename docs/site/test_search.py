@@ -304,6 +304,33 @@ def search(page: Page, words: str) -> None:
     page.get_by_role("heading", name=re.compile("^(Search Results|검색 결과)$")).wait_for()
 
 
+@pytest.mark.parametrize(
+    ("directory", "several", "one", "none"),
+    [
+        (SITE, r"found \d+ pages matching", "found one page matching", "did not match any documents"),
+        (
+            SITE / "ko",
+            r"^검색을 마쳤습니다\. \d+쪽을 찾았습니다\.$",
+            "^검색을 마쳤습니다\\. 1쪽을 찾았습니다\\.$",
+            "문서가 없",
+        ),
+    ],
+    ids=["en", "ko"],
+)
+def test_the_end_of_a_search_is_said(browser: Browser, directory: Path, several: str, one: str, none: str) -> None:
+    """How many pages were found stands over the results in the reader's language: Sphinx has no Korean words for it."""
+    page = browser.new_page()
+    summary = page.locator("#search-results .search-summary, #search-results > p").first
+    found: list[str] = []
+    for words, said in (("PDF", several), ("zzzzqqqq", none)):
+        page.goto((directory / "search.html").as_uri() + f"?q={words}")
+        expect(summary).to_have_text(re.compile(said))
+        found.append(summary.inner_text())
+    page.evaluate("_finishSearch(1)")
+    expect(summary).to_have_text(re.compile(one))
+    page.close()
+
+
 def test_search_opens_what_it_found(browser: Browser) -> None:
     """A result must not land on a closed line or tab that hides the words the reader searched for."""
     page = browser.new_page()

@@ -12,9 +12,9 @@ import os
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeAlias
 
-from limn.builds.source_parse import is_object
+from limn.builds.source_parse import is_object, number_pairs
 
 # What latexmk, pdflatex, bibtex/biber and makeindex write next to the main file, named <stem><suffix>.
 BYPRODUCT_SUFFIXES = (
@@ -77,6 +77,42 @@ def kept_paths(out_rel: PurePosixPath, stem: str, source_names: Collection[str])
     return tuple((out_rel / (stem + s)).as_posix() for s in BYPRODUCT_SUFFIXES + (".pdf",))
 
 
+# The line LaTeX writes to the main file's .aux for each \\include: the .aux of that chapter, relative to the folder TeX
+# runs in.
+_INCLUDED_AUX = re.compile(r"^\\@input\{([^{}\n]+)\.aux\}", re.MULTILINE)
+INCLUDED_MAX = 1000  # chapters whose .aux is kept; those past it are made anew by every build
+
+
+def included(main_aux: str) -> tuple[str, ...]:
+    """What the text of a main file's .aux says was brought in with \\include, in order and once each, as TeX names the
+    files without their suffix ('chapters/intro'): at most INCLUDED_MAX, and none that leaves the folder TeX ran in or
+    goes through a dot-named part."""
+    names = dict.fromkeys(m[1] for m in _INCLUDED_AUX.finditer(main_aux))
+    inside = (n for n in names if not any(not part or part.startswith(".") for part in n.split("/")))
+    return tuple(inside)[:INCLUDED_MAX]
+
+
+CONTENTS_MAX = 4 << 20  # bytes of a book's gathered contents lines at most, as many as are read back
+
+
+def contents(main_aux: str, chapter: Callable[[str], str | None]) -> str:
+    """The \\@writefile{toc} lines of a book in the order it is printed: those of the main file's .aux, and in the place
+    of each chapter's \\@input those of the chapter (chapter answers the text of its .aux by the name included gives it,
+    None when there is none). Cut after the last whole line within CONTENTS_MAX bytes."""
+    chapters, room = set(included(main_aux)), CONTENTS_MAX
+    kept: list[str] = []
+    for line in main_aux.split("\n"):
+        named = _INCLUDED_AUX.match(line)
+        text = line if named is None else chapter(named[1]) if named[1] in chapters else None
+        for row in (text or "").split("\n"):
+            if row.startswith("\\@writefile{toc}"):
+                room -= len(row.encode("utf-8", "replace")) + 1
+                if room < 0:
+                    return "".join(kept)
+                kept.append(row + "\n")
+    return "".join(kept)
+
+
 class Reads(NamedTuple):
     """The files a build read: inside, relative to the build copy ('a/b.csv'), whose bytes are compared; outside, the
     absolute paths of everything else (TeX Live, a TEXINPUTS folder, the user's format file), whose stat is compared."""
@@ -86,6 +122,8 @@ class Reads(NamedTuple):
 
 
 NO_READS = Reads(frozenset(), frozenset())
+FilesThere: TypeAlias = Mapping[str, tuple[int, int]]
+"""Files by path below a root, each with its size and its mtime in whole seconds, which every copy tool keeps."""
 RECIPE_NAME = "recipe.json"  # the sidecar a LaTeX build publishes in its page folder, next to its .fls
 RECIPE_FORMAT = 3
 # One source line of a .fdb_latexmk rule: "name" mtime size md5 "rule that made it" ("" for a primary source).
@@ -224,13 +262,18 @@ def recipe(
     digest: str | None,
     styles: Sequence[str],
     cold: str,
+    unread: FilesThere | None = None,
 ) -> dict[str, Any]:
     """How a LaTeX build made its pages, besides its fingerprint, as its page folder's RECIPE_NAME holds it: the page
     image dpi, the main file below the build root, latexmk's switches, the files it read (inside and outside the copy)
     and their reads_digest - both None for a build that published no .fls, which no rebuild may then skip - and the
     side tools' style files (log_styles, resolved) and the cold_digest when it finished, which the next build's go-cold
-    decision uses with or without a .fls."""
+    decision uses with or without a .fls. unread are the files that its text names, that the
+    recorder file does not show it read, and that were there - the script of a \\write18, say: any other one that turns
+    up is new. It is left out when it is not known."""
+    known = {} if unread is None else {"unread": {rel: list(seen) for rel, seen in sorted(unread.items())}}
     return {
+        **known,
         "format": RECIPE_FORMAT,
         "dpi": dpi,
         "main": main_rel.as_posix(),
@@ -275,6 +318,12 @@ def stored_reads(stored: object) -> Reads | None:
     if inside is None or outside is None:
         return None
     return Reads(frozenset(inside), frozenset(outside))
+
+
+def stored_unread(stored: object) -> FilesThere | None:
+    """The files a recipe says were there and not read (recipe's unread), or None when it does not say, as an older
+    Limn's."""
+    return number_pairs(stored.get("unread")) if is_object(stored) else None
 
 
 def stored_styles(stored: object) -> list[str]:

@@ -1,16 +1,19 @@
 """The people store's member edits (pure) and its one write transaction."""
 
+import contextlib
 import fcntl
 import json
 import stat
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 from limn.security.access import roles_of
 from limn.security.people_store import (
     LastOwner,
     MemberChange,
+    SecondFile,
     add_member,
     people_transaction,
     remove_member,
@@ -279,52 +282,106 @@ class Transaction(unittest.TestCase):
         )
         self.assertTrue((self.state / "people.json").exists())
 
-    def test_then_runs_after_the_write_and_the_audit_lines_still_under_the_lock(self):
+    def second(self, put=lambda: None, staged=lambda: None, refused=()):
+        """A second file whose stages run the two functions: `staged` before people.json changes, `put` after. The
+        instance turns away `refused`."""
+
+        @contextmanager
+        def stage():
+            staged()
+            yield put
+
+        return SecondFile(stage, MemberChange("second", {}), lambda logins: set(refused) & set(logins))
+
+    def logins(self):
+        """The logins people.json lists now."""
+        rows = json.loads((self.state / "people.json").read_text(encoding="utf-8"))["people"]
+        return [row["login"] for row in rows]
+
+    def swap(self, rows):
+        """A step that takes b out and puts c in."""
+        return None, [remove_member(rows, "b@example.com")[1], add_member(rows, "c@example.com", "editor", None)[1]]
+
+    def seed_two(self):
+        """people.json with the owner a and the viewer b."""
+        rows = rows_of(("a@example.com", "owner"), ("b@example.com", "viewer"))
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "people.json").write_text(json.dumps({"version": 1, "people": rows}), encoding="utf-8")
+
+    def test_a_row_goes_only_after_the_second_file_is_in_place(self):
+        """At every moment between the writes a row that goes is still there: without it a viewer would be a stranger,
+        whom an open instance lets in as an editor. All of it happens under the lock, and the audit lines follow."""
+        self.seed_two()
         seen = []
 
-        def then():
-            seen.append(
-                (
-                    (self.state / "people.json").exists(),
-                    list(self.audited),
-                    self.lock_is_held(),
-                )
-            )
+        def look():
+            """What another process finds now."""
+            seen.append((self.logins(), len(self.audited), self.lock_is_held()))
 
-        people_transaction(
-            self.state,
-            lambda rows: (None, [add_member(rows, "a@example.com", "owner", None)[1]]),
-            self.audit,
-            then=then,
-        )
-        self.assertEqual(seen, [(True, [("member_added", {"login": "a@example.com", "role": "owner"})], True)])
+        people_transaction(self.state, self.swap, self.audit, self.second(put=look, staged=look))
+        both = ["a@example.com", "b@example.com", "c@example.com"]
+        self.assertEqual(seen, [(both[:2], 0, True), (both, 0, True)])
+        self.assertEqual(self.logins(), ["a@example.com", "c@example.com"])
+        self.assertEqual([action for action, _ in self.audited], ["member_removed", "member_added", "second"])
 
-    def test_then_is_not_run_when_the_step_raises(self):
+    def test_a_row_of_someone_turned_away_goes_before_the_second_file_changes(self):
+        """The second file may let in whoever has a row. Someone who does not get in now has none by then, and the
+        audit line of that stands whether or not the second file follows."""
+        for lands in (True, False):
+            with self.subTest(lands=lands):
+                self.seed_two()
+                self.audited.clear()
+                seen = []
+
+                def put(seen=seen, lands=lands):
+                    """Note the rows of this moment, and fail unless the file is to land."""
+                    seen.append(self.logins())
+                    if not lands:
+                        raise OSError("input/output error")
+
+                with contextlib.nullcontext() if lands else self.assertRaises(OSError):
+                    people_transaction(
+                        self.state, self.swap, self.audit, self.second(put=put, refused=["b@example.com"])
+                    )
+                self.assertEqual(seen, [["a@example.com", "c@example.com"]])
+                self.assertEqual(self.logins(), ["a@example.com", "c@example.com"])
+                lines = ["member_removed", "member_added", *(["second"] if lands else [])]
+                self.assertEqual([action for action, _ in self.audited], lines)
+
+    def test_nothing_changes_when_the_step_raises_or_the_second_file_cannot_be_written(self):
+        """A refused step never begins the second file, and a second file without room leaves people.json as it was."""
+        self.seed_two()
+        before = (self.state / "people.json").read_bytes()
+
+        def full():
+            """A disk without room."""
+            raise OSError("disk full")
+
         ran = []
         with self.assertRaises(ValueError):
             people_transaction(
                 self.state,
                 lambda rows: add_member(rows, "has space", "editor", None),
                 self.audit,
-                then=lambda: ran.append(1),
+                self.second(staged=lambda: ran.append(1)),
             )
-        self.assertEqual(ran, [])
+        with self.assertRaises(OSError):
+            people_transaction(self.state, self.swap, self.audit, self.second(staged=full))
+        self.assertEqual((ran, self.audited), ([], []))
+        self.assertEqual((self.state / "people.json").read_bytes(), before)
 
-    def test_a_failing_then_keeps_the_write_and_its_audit_lines(self):
-        def then():
-            raise OSError("disk full")
+    def test_a_second_file_that_cannot_be_put_in_place_leaves_the_added_rows_and_their_audit_lines(self):
+        """The row that was to go is still there, and no line says that it went."""
+        self.seed_two()
+
+        def fail():
+            """A disk that fails."""
+            raise OSError("input/output error")
 
         with self.assertRaises(OSError):
-            people_transaction(
-                self.state,
-                lambda rows: (None, [add_member(rows, "a@example.com", "owner", None)[1]]),
-                self.audit,
-                then=then,
-            )
-        self.assertEqual(
-            json.loads((self.state / "people.json").read_text(encoding="utf-8"))["people"][0]["login"], "a@example.com"
-        )
-        self.assertEqual(len(self.audited), 1)
+            people_transaction(self.state, self.swap, self.audit, self.second(put=fail))
+        self.assertEqual(self.logins(), ["a@example.com", "b@example.com", "c@example.com"])
+        self.assertEqual([action for action, _ in self.audited], ["member_added"])
 
     def lock_is_held(self):
         """Is the people lock held by some other descriptor right now (a non-blocking flock is refused)?"""

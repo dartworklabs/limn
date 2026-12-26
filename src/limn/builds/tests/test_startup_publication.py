@@ -3,6 +3,7 @@ reused document key."""
 
 import contextlib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -13,7 +14,7 @@ from unittest.mock import patch
 from hypothesis import given, strategies as st
 
 from limn.builds import artifacts as build, engine, source_parse
-from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
+from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped, BuildUnchanged
 from limn.runtime.documents import Doc
 from limn.runtime.startup import StartupRefused
 
@@ -138,11 +139,13 @@ class StartupPublication(Base):
         (tools / "latexmk").chmod(0o755)
 
     def rewrite_cold(self, name, form):
-        """Give publication `name` the cold digest an older Limn would have recorded for it."""
+        """Give publication `name` the cold digest an older Limn would have recorded for it: latexmk ran without
+        -file-line-error then."""
         doc = ps.APP.docs[0]
         path = doc.dir / name / "recipe.json"
         recipe = json.loads(path.read_text())
-        recipe["cold"] = getattr(engine._cold_digests(doc, recipe["styles"], None), form)
+        with patch.object(engine, "LATEXMK_SWITCHES", ("-synctex=1", "-interaction=nonstopmode")):
+            recipe["cold"] = getattr(engine._cold_digests(doc, recipe["styles"], None), form)
         path.write_text(json.dumps(recipe))
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
@@ -205,8 +208,9 @@ class StartupPublication(Base):
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_a_recipe_from_before_the_binding_is_matched_whole_or_not_at_all(self):
-        """A document unchanged over an upgrade keeps its pages, and from that restart on whatever the tools become.
-        With a tool changed by then, nothing in the old recipe says whether the path is the same: withheld."""
+        """A document unchanged over an upgrade keeps its pages while it is built anew, and from that restart on
+        whatever the tools become. With a tool changed by then, nothing in the old recipe says whether the path is the
+        same: withheld."""
         tools, _home = self.own_tools()
         result = self.start("First")
         self.assertIsInstance(result, BuildOk)
@@ -215,15 +219,16 @@ class StartupPublication(Base):
             with self.subTest(form=form):
                 self.write_latexmk(tools)
                 self.rewrite_cold(result.build, form)
-                self.assertIsInstance(self.start("First"), BuildSkipped)
-                self.write_latexmk(tools, "another release")
                 with patch.object(ps.APP.build_requests, "build_all", return_value=BuildBusy()):
+                    self.assertIsInstance(self.start("First"), BuildBusy)
+                    self.assertEqual(self.shown(), before)
+                    self.write_latexmk(tools, "another release")
                     self.start("First")
                 self.assertEqual(self.shown(), before)
         self.write_latexmk(tools)
         self.rewrite_cold(result.build, "mixed")
         (self.src / "First" / "main.tex").write_text("\\end\n")
-        self.assertIsInstance(self.start("First"), BuildSkipped)
+        self.assertIsInstance(self.start("First"), BuildFailed)
         self.assertEqual(self.shown(), before)
         (self.src / "Other" / "main.tex").write_text("\\end\n")
         self.assertIsInstance(self.start("Other"), BuildFailed)
@@ -232,6 +237,23 @@ class StartupPublication(Base):
         self.write_latexmk(tools, "another release")
         self.assertIsInstance(self.start("First"), BuildFailed)
         self.assertEqual(self.shown(), (None, []))
+
+    @needs_tex("latexmk", "pdftoppm", "pdfinfo")
+    def test_pages_of_an_older_recipe_are_shown_and_built_once_with_the_switches_of_now(self):
+        """A document unchanged since an older Limn keeps its pages on screen while the start builds it anew, with
+        --no-build too, since latexmk runs with other switches now; the start after that has nothing to build."""
+        result = self.start("First")
+        self.assertIsInstance(result, BuildOk)
+        for form, no_build in itertools.product(("pathless", "mixed"), (False, True)):
+            with self.subTest(form=form, no_build=no_build):
+                before = self.shown()
+                self.rewrite_cold(build.published_pages(ps.APP.docs[0]).name, form)
+                with patch.object(ps.APP.build_requests, "build_all", return_value=BuildBusy()):
+                    self.assertIsInstance(self.start("First", no_build=no_build), BuildBusy)
+                self.assertEqual(self.shown(), before)
+                self.assertIsInstance(self.start("First", no_build=no_build), BuildOk)
+                nothing_to_build = BuildSkipped if no_build else BuildUnchanged
+                self.assertIsInstance(self.start("First", no_build=no_build), nothing_to_build)
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_a_recipe_that_cannot_be_rewritten_leaves_the_pages_on_screen(self):
@@ -243,7 +265,8 @@ class StartupPublication(Base):
         path = ps.APP.docs[0].dir / result.build / "recipe.json"
         path.write_text(json.dumps(json.loads(path.read_text()) | {"note": "\ud800"}))
         old = path.read_bytes()
-        self.assertIsInstance(self.start("First"), BuildSkipped)
+        with patch.object(ps.APP.build_requests, "build_all", return_value=BuildBusy()):
+            self.start("First")
         self.assertEqual(self.shown(), before)
         self.assertEqual(path.read_bytes(), old)
 

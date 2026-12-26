@@ -7,6 +7,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_files.py
 """
 
 import gzip
+import json
 import os
 import re
 import shutil
@@ -34,27 +35,43 @@ from helpers import (
 )
 from helpers_js import inline_scripts, strip_results
 
+PARSE_ALL = """
+const vm = require('node:vm');
+const { scripts, module } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const errors = [];
+scripts.forEach((code, i) => {
+  try {
+    module ? new vm.SourceTextModule(code, { identifier: 'script-' + i }) : new vm.Script(code);
+  } catch (error) {
+    errors.push('script ' + i + ': ' + error.stack);
+  }
+});
+process.stdout.write(JSON.stringify(errors));
+"""
+
 
 def script_errors(scripts: list[str], module: bool = False) -> list[str] | None:
-    """node --check on every script of scripts - as a classic script, or as an ES module when module is set: the error
-    text of each that fails ([] = all parse). None when node is not installed. Each script is written to a .cjs or .mjs
-    file so node reads it the way it is meant."""
+    """Every script of scripts read by node's own parser, and none run - as a classic script, or as an ES module when
+    module is set: the error text of each that fails ([] = all parse). None when node is not installed. One node reads
+    them all; one for each of the viewer's 250 modules took longer than any other test of the viewer's text."""
     node = shutil.which("node")
     if not node:
         return None
-    errors = []
-    with tempfile.TemporaryDirectory() as d:
-        for i, js in enumerate(scripts):
-            path = Path(d) / ("script-%d.%s" % (i, "mjs" if module else "cjs"))
-            path.write_text(js, encoding="utf-8")
-            r = subprocess.run([node, "--check", str(path)], capture_output=True, text=True, timeout=30, check=False)
-            if r.returncode:
-                errors.append("script %d: %s" % (i, r.stderr.strip()))
-    return errors
+    r = subprocess.run(
+        [node, "--experimental-vm-modules", "--no-warnings", "-e", PARSE_ALL],
+        input=json.dumps({"scripts": scripts, "module": module}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if r.returncode:
+        raise AssertionError("node could not read the scripts:\n%s" % r.stderr)
+    return json.loads(r.stdout)
 
 
 def module_errors(directory: Path = VIEWER) -> list[str] | None:
-    """Every module under js/ through the build's first step and node --check: its types taken out
+    """Every module under js/ through the build's first step and node's parser: its types taken out
     (tools/strip_types.mjs refuses a module TypeScript cannot parse with a SyntaxError), then its code parsed as an ES
     module. 'js/name.ts: <error>' for each that fails ([] = all parse), None without node."""
     names = viewer_modules(directory)
@@ -113,7 +130,7 @@ class ViewerFiles(unittest.TestCase):
 
 
 class ViewerScriptParses(unittest.TestCase):
-    """The served page's inline scripts and its script are valid JavaScript (node --check), whatever the part files look
+    """The served page's inline scripts and its script are valid JavaScript to node's parser, whatever the part files look
     like alone."""
 
     def setUp(self):

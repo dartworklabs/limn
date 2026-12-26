@@ -121,9 +121,9 @@ function drawPinMarks() {
   const open: Range[] = [],
     review: Range[] = [];
   const rows: Map<number, HTMLElement> = new Map(),
-    top = column.getBoundingClientRect().top;
+    top = pins.length ? column.getBoundingClientRect().top : 0;
   const index = sourceIndex(MARKDOWN_VIEW.lines),
-    leavesOf = lineLeafFinder();
+    leavesOf = pins.length ? lineLeafFinder() : () => []; // each diagram that is drawn comes here
   // Every pin's place is read before any is drawn: a badge put in between would have the browser lay the document out
   // again for the next pin's.
   const placed = pins.flatMap((pin) => {
@@ -168,7 +168,7 @@ function drawPinMarks() {
     badge.dataset.id = String(pin.id);
     badge.dataset.pin = String(pin.id);
     badge.textContent = String(pin.id);
-    badge.setAttribute('aria-label', translateTemplate('핀 #{id} 카드로 이동', { id: pin.id }));
+    badge.setAttribute('aria-label', lineMarks().badgeName(pin));
     const note = String(pin.note || '')
         .replace(/\s+/g, ' ')
         .trim(),

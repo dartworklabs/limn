@@ -137,7 +137,7 @@ class RoundsAfterAFailure(Base):
         done = gitrun.run_git(args, self.src, 10)
         self.assertEqual(done.returncode, 0, done.stderr)
 
-    def compile(self, cmd, cwd, timeout, env=None):
+    def compile(self, cmd, cwd, timeout, env=None, **_how):
         """The compiler: it never makes a PDF."""
         self.runs += 1
         return (None if self.late else 12), self.output, self.late
@@ -212,7 +212,7 @@ class RoundsAfterAFailure(Base):
         style.write_text("\\broken", encoding="utf-8")
         write = self.compile
 
-        def reading(cmd, cwd, timeout, env=None):
+        def reading(cmd, cwd, timeout, env=None, **_how):
             """The compiler, whose recorder file names the style."""
             (Path(cwd) / "main.fls").write_text("PWD %s\nINPUT %s\n" % (cwd, style), encoding="utf-8")
             return write(cmd, cwd, timeout, env)

@@ -348,6 +348,13 @@ class OutlineLabels(Fixture):
             },
         )
 
+    def test_reads_the_lines_gathered_from_the_chapters_of_a_book(self):
+        """The main .aux of a book split with \\include names its chapters and holds none of their headings; the build
+        published them beside it."""
+        d = self.pages(self.ms, aux="\\relax\n\\@input{ch1.aux}\n")
+        (d / "contents.txt").write_text(AUX, encoding="utf-8")
+        self.assertEqual([row["title"] for row in meta.outline_labels(self.ms, BUILDS)["labels"]], ["Intro"])
+
     def test_no_labels_without_an_aux_or_before_any_build(self):
         """A build without .aux, and a document never built (the legacy pages folder), give no labels."""
         self.assertEqual(meta.outline_labels(self.ms, BUILDS), {"build": "pages", "labels": []})

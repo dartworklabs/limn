@@ -7,8 +7,8 @@ import { readTextPage } from './flow.ts';
 import { viewportPoint } from './rules-geometry.ts';
 import { citationLines, mayCite, type LineBox } from './rules-reference.ts';
 import { VECTOR_PDF, releasePageData } from './state-vector.ts';
-import { mentionAt, printedElsewhere, type PrintedTarget } from './flow-printed-references.ts';
-import { destinationKind } from './rules-destination.ts';
+import { labelsUnder, mentionAt, printedElsewhere, type PrintedTarget } from './flow-printed-references.ts';
+import { destinationKind, isOtherObject } from './rules-destination.ts';
 import type { Area } from './rules-page-ink.ts';
 import { drawCard } from './view-reference-card.ts';
 import {
@@ -160,17 +160,18 @@ async function meantObject({ source, doc, destination, target }: Reference): Pro
   if (target) return { kind: target.kind, labels: [target.label] };
   const host = source.closest('.pg');
   if (!(host instanceof HTMLElement)) return null;
-  const kind = destinationKind(typeof destination === 'string' ? destination : undefined);
+  const name = typeof destination === 'string' ? destination : undefined;
+  if (isOtherObject(name)) return null;
+  const kind = destinationKind(name);
   const page = host.getBoundingClientRect(),
     box = source.getBoundingClientRect();
-  const mention = await mentionAt(
-    doc,
-    Number(host.dataset.page),
-    (box.left + box.width / 2 - page.left) / page.width,
-    (box.top + box.height / 2 - page.top) / page.height,
-  );
-  if (!kind) return mention;
-  return { kind, labels: mention?.kind === kind ? mention.labels : null };
+  const number = Number(host.dataset.page),
+    left = (box.left - page.left) / page.width,
+    top = (box.top - page.top) / page.height,
+    width = box.width / page.width,
+    height = box.height / page.height;
+  if (!kind) return mentionAt(doc, number, left + width / 2, top + height / 2);
+  return { kind, labels: await labelsUnder(doc, number, kind, [left, top, width, height]).catch(() => null) };
 }
 
 /** Draw the page a link leads to, and show the cited entry or the object there, or the page itself. */

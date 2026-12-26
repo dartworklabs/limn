@@ -77,7 +77,7 @@ terminal so the shell finds `uv`.
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.8.1
+uv tool install git+https://github.com/dartworklabs/limn@v0.8.2
 limn version
 ```
 
@@ -85,7 +85,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.1
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.2
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and
@@ -103,6 +103,9 @@ limn update
 ```
 
 The first command only shows what would change. To go back, run `limn update --ref v<previous version>`.
+
+If an update was cut off, for example by a lost connection, run `limn update` again. If the shell no longer finds `limn`,
+run `uv tool uninstall dartwork-limn` and install it again as above. Your pins and settings stay where they are.
 
 On Linux with systemd, the account that runs your instances can opt in to hourly checks with
 `limn auto-update enable`. Install a release that includes this command and restart the instances
@@ -362,6 +365,12 @@ unless you start the server with `--no-agent-loopback`. Agents can't confirm a r
 
 **Behind an authenticating reverse proxy**, use `--auth trusted-proxy` and specify `--trusted-proxies`.
 This is the only mode that may bind outside loopback.
+
+Limn believes whoever the proxy names, so check three things first. The proxy must write the header given
+with `--proxy-user-header` itself on every request, also when the visitor sent one, and the one given with
+`--proxy-email-header` if you use it. So must it write the one given with `--proxy-name-header`: if it doesn't, give both options the same header, or visitors choose the name
+others see. And nothing else may reach the server: no `tailscale serve`, no second proxy, and no other
+account on the computer, since every request from a trusted address can name anyone.
 
 ## Keep a server running
 

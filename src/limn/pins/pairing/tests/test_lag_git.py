@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -23,7 +24,7 @@ from limn.pins.pairing.block_rules import FLOAT_ENVS
 from limn.pins.pairing.git_queries import Budget
 from limn.pins.pairing.lag_service import KeptHistory, LagComputed, compute_lag
 from limn.pins.pairing.model import LagRow
-from limn.pins.pairing.reading_service import ReadDoc, read_document
+from limn.pins.pairing.reading_service import ReadDoc, file_blocks, read_document
 from limn.pins.pairing.tests.cases import PARSER, doc
 
 KR_BLOCKS = [
@@ -108,7 +109,10 @@ class Repo:
         alignment = align(source.blocks, translation.blocks, False)
         kept = history or KeptHistory()
         git_lines = {**source.git_lines, **translation.git_lines}
-        return compute_lag(alignment, source.lines, translation.lines, self.root, kept, budget or Budget(), git_lines)
+        split = partial(file_blocks, floats=FLOAT_ENVS, parser=PARSER)
+        return compute_lag(
+            alignment, source.lines, translation.lines, self.root, kept, budget or Budget(), split, git_lines
+        )
 
     def rows(self, history: KeptHistory | None = None) -> tuple[LagRow, ...]:
         outcome = self.lag(history=history).outcome

@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, Produced
+from limn.builds.hwp_layout_parse import map_hwp, page_sections
 from limn.builds.office_container_service import (
     FOLDER,
     SCRIPT,
@@ -20,7 +21,7 @@ from limn.builds.office_container_service import (
     find_tools,
     image_tools,
 )
-from limn.builds.office_parse import MapResult, coloured_pieces, encode_map, map_hwp, map_word, page_sections
+from limn.builds.office_parse import MapResult, coloured_pieces, encode_map, map_word
 from limn.builds.typst_parse import MAP_LIMIT
 from limn.platform.docx_marking import marked_copy, shown_copy
 from limn.platform.files import read_below

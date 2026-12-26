@@ -13,10 +13,12 @@ Run: uv run pytest -q src/limn/pins/listing/tests/test_line_boxes.py
 
 import json
 import os
+import threading
 import time
 from unittest import mock
 
 from limn.builds import built_source
+from limn.pins.listing import service as listing_service
 from limn.pins.location import source as pick_source
 from limn.runtime.documents import Doc
 from limn.security.access import LOCAL_ACTOR
@@ -82,6 +84,54 @@ class ListingBase(Base):
         """The records in pins.jsonl as they are written, by pin id."""
         lines = ps.APP.C.pins_jsonl.read_text(encoding="utf-8").splitlines()
         return {r["id"]: r for r in (json.loads(line) for line in lines if line.strip())}
+
+
+class BoxesThatTakeTooLong(ListingBase):
+    """More boxes to measure than a browser waits for one answer, as after every build of a book with many pins."""
+
+    def token(self):
+        """What the light poll says the list is at."""
+        code, _, body = split_resp(self.talk(req("GET", "/api/meta?light=1")))
+        self.assertEqual(code, 200, body)
+        return json.loads(body)["pins_rev"]
+
+    def test_the_list_is_answered_without_them_and_the_poll_tells_when_they_are_there(self):
+        """With its time used up the list answers the pin without the key; the token the viewers poll is the one it was
+        until the boxes are measured, then another, and the list read for it holds them. The pin file is not touched,
+        and a pin asked for on its own has its boxes at once."""
+        self.keep_built_source()
+        pid = self.add(12, 16)
+        measuring, stored = threading.Event(), ps.APP.C.pins_jsonl.read_bytes()
+        with self.viewed(TABLE_BOXES), mock.patch.object(listing_service, "MARKS_WAIT_S", -1.0):
+            view = pick_source.synctex_view
+
+            def slow(pdf, tex, line):
+                """Answer once the test has read the list."""
+                measuring.wait(30)
+                return view(pdf, tex, line)
+
+            with mock.patch.object(pick_source, "synctex_view", slow):
+                before = self.token()
+                self.assertNotIn("boxes", self.listed()[pid])
+                self.assertEqual(self.token(), before)
+                measuring.set()
+                end = time.monotonic() + 30
+                while self.token() == before and time.monotonic() < end:
+                    time.sleep(0.005)
+                self.assertNotEqual(self.token(), before)
+                self.assertEqual(self.listed()[pid]["boxes"], TABLE_MARK)
+                settled = self.token()
+                self.listed()
+                self.assertEqual(self.token(), settled)
+        self.assertEqual(ps.APP.C.pins_jsonl.read_bytes(), stored)
+
+    def test_one_pin_read_on_its_own_is_waited_for(self):
+        """GET /api/pins/<id> measures one range, so it has its boxes whatever a list may spend."""
+        self.keep_built_source()
+        pid = self.add(12, 16)
+        with self.viewed(TABLE_BOXES), mock.patch.object(listing_service, "MARKS_WAIT_S", -1.0):
+            _, _, body = split_resp(self.talk(req("GET", "/api/pins/%d" % pid)))
+        self.assertEqual(json.loads(body)["pin"]["boxes"], TABLE_MARK)
 
 
 class ListedLineBoxes(ListingBase):

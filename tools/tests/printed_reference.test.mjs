@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chooseTarget, nameTargets, targetsOn } from '../../src/limn/viewer/js/pdf/rules-caption.ts';
-import { destinationKind, destinationTarget } from '../../src/limn/viewer/js/pdf/rules-destination.ts';
-import { mentionsIn } from '../../src/limn/viewer/js/pdf/rules-mention.ts';
+import { destinationKind, destinationTarget, isOtherObject } from '../../src/limn/viewer/js/pdf/rules-destination.ts';
+import { bareLabels, mentionsIn } from '../../src/limn/viewer/js/pdf/rules-mention.ts';
 
 /** What a text names, each as "kind label|label" with the words it takes. */
 function named(printed) {
@@ -182,13 +182,18 @@ test('a long run of one repeated piece takes time in proportion to its length', 
     'Kim and ',
     '[1, ',
   ];
+  // The process's own CPU time: on a busy machine the clock also counts what other programs take.
+  const spent = () => {
+    const { user, system } = process.cpuUsage();
+    return (user + system) / 1000;
+  };
   const time = (text) => {
     let least = Infinity;
     for (let i = 0; i < 3; i++) {
-      const start = performance.now();
+      const start = spent();
       mentionsIn(text.toLowerCase(), text);
       targetsOn([row(text, 72, 100, 528)], 600);
-      least = Math.min(least, performance.now() - start);
+      least = Math.min(least, spent() - start);
     }
     return least;
   };
@@ -236,6 +241,12 @@ test('a line that goes on with a paragraph is no caption', () => {
   );
 });
 
+test('a name alone on the last line of a ragged paragraph is no caption', () => {
+  const ragged = [row('as the first run of it shows, in', 72, 200, 230), row('Figure 1.', 72, 214, 112)];
+  assert.deepEqual(targets([...body(100, 4), ...ragged]), []);
+  assert.deepEqual(targets([...body(100, 4), ragged[0], row('Figure 1.', 72, 240, 112)]), ['figure 1'], 'set apart');
+});
+
 test('entries of a list of tables are no captions', () => {
   const list = [1, 2, 3, 4].flatMap((number) => [
     row('<표 1-' + number + '> 제목의 글', 72, 100 + 18 * number, 200),
@@ -264,6 +275,63 @@ test('an equation number stands at the right edge of its column behind an equati
   assert.deepEqual(targets([...body(100, 4), equation[1]]), [], 'with nothing before it');
   const heads = [1, 2, 3].map((number) => row('(' + number + ')', 72 + 147 * number, 200, 87 + 147 * number));
   assert.deepEqual(targets([...body(100, 4), ...heads]), [], 'the heads of columns');
+});
+
+test('an equation number stands at the left edge too, and close to an equation as wide as its column', () => {
+  const lines = (...rows) => targets([...body(100, 4), ...rows, ...body(260, 4)]);
+  assert.deepEqual(lines(row('(4)', 72, 200, 87), row('Q = UA (T - t)', 220, 200, 330)), ['equation 4']);
+  assert.deepEqual(lines(row('(4)', 72, 200, 87), row('we then compare the two of them', 95, 200, 300)), [], 'a list');
+  assert.deepEqual(lines(row('+ k + l + m + n', 300, 200, 503), row('(5)', 513, 200, 528)), ['equation 5']);
+  assert.deepEqual(lines(row('+ k + l + m + n (6)', 300, 200, 528)), ['equation 6']);
+  assert.deepEqual(lines(row('as we have seen in (6)', 300, 200, 528)), [], 'words before it');
+  const permanent = row('(−1)|I| per A(I|I) det A(I ∪ {l}|I ∪ {l})', 300, 200, 503);
+  assert.deepEqual(lines(permanent, row('(7)', 513, 200, 528)), ['equation 7'], 'a word in the equation');
+  assert.deepEqual(lines(row('where the rank of M = 3 is used', 300, 200, 503), row('(7)', 513, 200, 528)), []);
+});
+
+test('what the other column prints at the same height does not hide a caption', () => {
+  const side = (left, right, skip) =>
+    Array.from({ length: 30 }, (_, index) => index)
+      .filter((index) => !skip.includes(index))
+      .map((index) => row('Text of a column that runs from edge to edge', left, 100 + 14 * index, right));
+  const left = [...side(60, 290, [5]), row('TABLE IV', 155, 170, 195)];
+  assert.deepEqual(targets([...left, ...side(310, 540, [])]), ['table IV']);
+  const captions = [row('Figure 1: A plot', 60, 170, 200), row('Figure 2: A plot', 60, 198, 200)];
+  const numbers = [
+    row('a = b', 380, 170, 420),
+    row('(6)', 525, 170),
+    row('c = d', 380, 184, 420),
+    row('(7)', 525, 184),
+  ];
+  assert.deepEqual(
+    targets([...side(60, 290, [4, 5, 6, 7, 8]), ...captions, ...side(310, 540, [4, 5, 6, 7, 8]), ...numbers]),
+    ['figure 1', 'figure 2', 'equation 6', 'equation 7'],
+  );
+});
+
+test('an equation that prints only the numbers of its parts is known by its own number', () => {
+  const line = (number, base) => [row('a = b', 200, base, 240), row('(' + number + ')', 505, base, 528)];
+  const page = (...numbers) => [...body(60, 3), ...numbers.flatMap((number, at) => line(number, 200 + 20 * at))];
+  assert.deepEqual(targets(page('4a', '4b', '4c')), ['equation 4a', 'equation 4', 'equation 4b', 'equation 4c']);
+  assert.deepEqual(targets(page('4', '4a', '4b')), ['equation 4', 'equation 4a', 'equation 4b']);
+  assert.deepEqual(targets(page('4a')), ['equation 4a'], 'one part may be a variant of another equation');
+  const found = (...pages) =>
+    chooseTarget(nameTargets(pages.flatMap((numbers) => targetsOn(page(...numbers), 600))), 'equation', ['4']);
+  assert.deepEqual(found(['4a', '4b'], ['4c', '4d']).parts, [4, 6], 'it is named where it begins');
+  assert.equal(found(['4a', '4b'], ['4']).parts, undefined, 'a number of its own comes first');
+});
+
+test('a destination named after another counter is no figure, whatever is printed beside the link', () => {
+  for (const name of ['cite.smith2019', 'section.2', 'theorem.4', 'cite.0@key']) assert.ok(isOtherObject(name), name);
+  for (const name of ['figure.2', 'equation.2.4', 'fig:flow', '_Ref123', 'G1.1', undefined])
+    assert.ok(!isOtherObject(name), String(name));
+});
+
+test('the words of a link are a number with or without its kind', () => {
+  const cases = { '(6)': ['6'], 6: ['6'], '2b': ['2b', '2'], iv: ['iv'], 'fig. 3a': ['3a', '3'], '(a.1),': ['a.1'] };
+  for (const [text, labels] of Object.entries(cases)) assert.deepEqual(bareLabels(text), labels, text);
+  for (const text of ['', 'the model', 'section 2 and 3', '6 of them', 'smith 2019'])
+    assert.equal(bareLabels(text), null);
 });
 
 test('a name leads to its only caption, a sure one before a doubtful one, and nowhere when two fit', () => {

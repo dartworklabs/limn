@@ -51,6 +51,7 @@ import {
 import { syncBackLayer, sheetDialog, backLayer } from './flow-back.ts';
 import { NOTICE_DOT, NOTICE_KIND, NOTICE_TOPIC, isRecord } from '../platform/tables.ts';
 import { $, findElement, typingNow, findAll, focusedElement } from '../platform/dom.ts';
+import { pageBelow } from './view-page-boxes.ts';
 import { BAND_STEP, LAYOUT_BAND, LAYOUT_MODE } from '../app/rules-tables.ts';
 import { gripAria } from './view-panel-grip.ts';
 // What the frame tells the features, and what it asks them. The frame knows no feature, so these are seams: js/main.ts
@@ -1012,19 +1013,18 @@ function topAnchor(offset?: number) {
     top = scrollerTop + (offset || 0),
     atTop = COARSE_POINTER_QUERY.matches && scroller.scrollTop <= 0,
     edge = offset ? 0 : 1;
-  for (const pageElement of findAll(document, '.pg', HTMLElement)) {
-    const rect = pageElement.getBoundingClientRect();
-    if (rect.bottom > top + edge)
-      return {
-        page: Number(pageElement.dataset.page),
-        frac: Math.max(0, (top - rect.top) / rect.height),
-        gap: Math.max(0, rect.top - top),
-        atTop,
-        y: rect.top - scrollerTop,
-        h: rect.height,
-      };
-  }
-  return null;
+  const pages = document.getElementsByClassName('pg'),
+    pageElement = pages[pageBelow(pages, top + edge)];
+  if (!(pageElement instanceof HTMLElement)) return null;
+  const rect = pageElement.getBoundingClientRect();
+  return {
+    page: Number(pageElement.dataset.page),
+    frac: Math.max(0, (top - rect.top) / rect.height),
+    gap: Math.max(0, rect.top - top),
+    atTop,
+    y: rect.top - scrollerTop,
+    h: rect.height,
+  };
 }
 // The page being read and how far down it the reading line stands, readingDepth under the PDF area's top. Past the last
 // page it is still that page, at its end: a phone's area at the end of the document shows little of the last figure over

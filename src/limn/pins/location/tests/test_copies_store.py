@@ -116,3 +116,34 @@ def test_the_total_holds_for_a_single_path():
     assert copies.get("a", 2.0) is not None
     copies.put("b", 1.0, ["0123456789"])
     assert copies.get("b", 1.0) is None
+
+
+def test_a_lost_pin_is_answered_the_version_it_left_last():
+    """Lost again from a later version, the pin has that one; another pin and another path keep their own."""
+    copies = SyncedCopies()
+    copies.leave("/m/a.tex", 1.0, ["a"], {1, 2})
+    copies.leave("/m/a.tex", 2.0, ["b"], {1})
+    copies.leave("/m/b.tex", 2.0, ["c"], {3})
+    assert copies.left("/m/a.tex", 1) == (2.0, ["b"])
+    assert copies.left("/m/a.tex", 2) == (1.0, ["a"])
+    assert copies.left("/m/b.tex", 3) == (2.0, ["c"])
+    assert copies.left("/m/a.tex", 3) is None
+
+
+def test_two_versions_left_by_lost_pins_are_kept_per_path():
+    """A third version of a path lets its first go; another path's stays."""
+    copies = SyncedCopies()
+    copies.leave("/m/b.tex", 1.0, ["c"], {9})
+    for n in (1, 2, 3):
+        copies.leave("/m/a.tex", float(n), ["a"], {n})
+    assert [copies.left("/m/a.tex", n) is not None for n in (1, 2, 3)] == [False, True, True]
+    assert copies.left("/m/b.tex", 9) is not None
+
+
+def test_the_versions_lost_pins_left_stay_within_the_total():
+    """The version left first goes when all of them together are over the total."""
+    copies = SyncedCopies(total_chars=10)
+    copies.leave("/m/a.tex", 1.0, ["12345"], {1})
+    copies.leave("/m/b.tex", 1.0, ["12345"], {2})
+    assert copies.left("/m/a.tex", 1) is None
+    assert copies.left("/m/b.tex", 2) is not None

@@ -154,7 +154,7 @@ def scripted(tmp_path):
 
 
 GOOD = b"0 0 2 0 0\nOK"
-BOMB = zlib.compress(b"\0" * 1_000_001)
+BOMB = zlib.compress(b"\0" * 1_048_577)
 
 
 def assert_lost(sessions: Sessions) -> None:
@@ -242,20 +242,29 @@ def test_a_session_that_ended_while_idle_is_replaced(opened):
 @pytest.mark.parametrize(
     "answer",
     [
-        b"0 0 1000001 0 0\n",
-        b"0 0 0 1000001 0\n",
+        b"0 0 1048577 0 0\n",
+        b"0 0 0 1048577 0\n",
         b"0 0 600000 600000 0\n",
-        b"0 0 10 0 1000001\n",
-        b"0 0 1000001 0 %d\n%s" % (len(BOMB), BOMB),
-        b"0" * 200,
+        b"0 0 10 0 1048577\n",
+        b"0 0 1048577 0 %d\n%s" % (len(BOMB), BOMB),
     ],
-    ids=["output", "warnings", "both", "packed", "unpacked", "head"],
+    ids=["output", "warnings", "both", "packed", "unpacked"],
 )
 def test_an_answer_past_what_a_tool_can_say_is_not_waited_for(scripted, monkeypatch, answer):
-    """The container draws files Limn does not trust: it cannot make the server hold as much as it likes, sent as it is,
-    packed, or as a first line that never ends."""
-    monkeypatch.setattr(tex_sessions_service, "ANSWER_MAX", 1_000_000)
-    sessions, _log = scripted(answer)
+    """The container draws files Limn does not trust: it cannot make the server hold as much as it likes, sent as it is
+    or packed. The tool failed then, and is not told to be missing; the session that would go on saying it is ended."""
+    monkeypatch.setattr(tex_sessions_service, "ANSWER_MAX", 1 << 20)
+    sessions, log = scripted(answer, GOOD)
+    done = sessions.run(["tool"], 5)
+    assert (done.returncode, done.stdout) == (1, b"")
+    assert done.stderr == b"its output is over 1 MB"
+    sessions.run(["tool"], 5)
+    assert len(log.read_text().split()) == 2
+
+
+def test_a_first_line_that_never_ends_is_not_waited_for(scripted):
+    """Nor can it make the server hold a head that goes on and on."""
+    sessions, _log = scripted(b"0" * 200)
     assert_lost(sessions)
 
 

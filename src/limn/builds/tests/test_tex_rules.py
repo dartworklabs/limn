@@ -62,6 +62,7 @@ def test_a_run_without_latex_never_takes_a_container():
             "(babel)                or the language definition file ngerman.ldf\n(babel)                was not found.",
             "ngerman.ldf",
         ),
+        ("/tmp/copy/main.tex:2: LaTeX Error: File `ulem.sty' not found.", "ulem.sty"),
         ("I couldn't open style file apsrmp4-9.bst\n---line 3 of file main.aux", "apsrmp4-9.bst"),
         (
             '! Package fontspec Error: \n(fontspec)                The font "Malgun Gothic" cannot be found; this may',
@@ -79,6 +80,7 @@ def test_a_missing_package_or_font_is_known_by_name(printed, lacking):
     [
         "! Undefined control sequence.",
         "! LaTeX Error: File `chapters/two.tex' not found.",
+        "./main.tex:4: LaTeX Error: File `chapters/two.tex' not found.",
         "l.3 File `x.sty' not found",
     ],
 )

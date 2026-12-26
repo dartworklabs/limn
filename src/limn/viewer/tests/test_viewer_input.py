@@ -4876,7 +4876,7 @@ SHEETS = (
         "openHelp()",
         [
             ["#help-h", "ink"],
-            ["#help h4", "ink"],
+            ["#help h3", "ink"],
             ["#help .help-steps li", "ink"],
             ["#help table", "box"],
             ["#help table", "end"],
@@ -7650,7 +7650,7 @@ class DesktopGrid(ViewerBase):
                 page.evaluate("openHelp()")
                 page.wait_for_selector("#help[open]")
                 settle(page)
-                self.assertEqual(page.evaluate(whole, "#help h4, #help table, #help td"), [])
+                self.assertEqual(page.evaluate(whole, "#help h3, #help table, #help td"), [])
 
     def test_a_done_rows_words_stand_on_one_centre(self):
         """1440x900: a done row's number, line range and time - three sizes, two faces - have their cap heights on the

@@ -104,6 +104,7 @@ VIEWER_CLOSED_SETS = {
 }
 
 
+@functools.cache
 def extract_js_fn(name: str) -> str:
     """The served page's top-level 'function NAME(...){...}' (with its 'async', if any), exactly as written, preceded by
     the closed-set tables it names (PIN_STATE, LOCAL_LOGIN, ... from CLOSED_SET_MODULES) as `var` declarations.
@@ -144,7 +145,7 @@ JS_UPDATE_STUBS = (
     + r"""
 var LIGHT_OK_AT=0,AWAY_MS=120000,DIGEST_TAIL_MS=0,DIGEST=null;
 function digestBegin(){} function digestSoon(){} function awayTitle(){return '';} function checkVersion(){}
-function drawStatus(){} function versionDue(){return false;} function expectUpdate(){} function countPinMove(){return false;} function noteNewPins(){}
+function drawStatus(){} function announce(){} function versionDue(){return false;} function expectUpdate(){} function countPinMove(){return false;} function noteNewPins(){}
 var PAIR_PINS_STALE=false; function markPairPins(stale){PAIR_PINS_STALE=stale;} function retryLag(){}
 function refreshPair(){} function checkDocUpdate(){} function compareRedrawnSource(){} function tintChangedLines(){} function seenStore(){return {};} function visitedBefore(){return false;} function checkDocsSeen(){} function offerUnsentReplies(){} function dropLeftLayer(){} var LIST_READERS=[];
 function groupNote(group,data,view){const v=view(data); return lineNote(v.msg,v.kind,v.act,v.o);} function newsWithout(){return ()=>null;}
@@ -198,11 +199,12 @@ class Seam:
     listed: bool = False
 
 
-def viewer_seams() -> list[Seam]:
+@functools.lru_cache(maxsize=1)
+def viewer_seams() -> tuple[Seam, ...]:
     """Every seam the viewer's modules declare (all but the entry point, which registers them), read from their source
     by the shapes above (a registration function taking one argument of an interface type declared in the same module,
-    and the accessor answering that interface, or a list of it)."""
-    out = []
+    and the accessor answering that interface, or a list of it). The modules are read once a process."""
+    out: list[Seam] = []
     js = VIEWER / "js"
     for path in sorted(js.rglob("*.ts")):
         if path == js / "main.ts":
@@ -217,7 +219,7 @@ def viewer_seams() -> list[Seam]:
                 accessor = re.search(r"^function (\w+)\(\): %s \{" % answer, src, re.M)
                 assert accessor, "%s: %s has no accessor" % (path.name, setter)
                 out.append(Seam(path.relative_to(js).as_posix(), setter, interface, store, accessor.group(1), listed))
-    return out
+    return tuple(out)
 
 
 def platform_seams() -> list[Seam]:
@@ -249,6 +251,7 @@ def js_registrations(setter: str) -> list[str]:
     return out
 
 
+@functools.cache
 def js_seam_wired(setter: str, late: bool = False) -> str:
     """js_seam(setter) followed by js/main.ts's own registration of it (each, in order, for a list of handlers), as
     served. With late, each member named by a bare function name calls that name when it is called, not when it is
@@ -264,6 +267,7 @@ def js_seam_wired(setter: str, late: bool = False) -> str:
     return js_seam(setter) + "\n" + "\n".join(c + ";" for c in calls)
 
 
+@functools.cache
 def js_seams_wired(module: str) -> str:
     """js_seam_wired(setter, late=True) for every seam of one module (`documents/state-seams.ts`), for a harness that
     runs functions calling several of them and defines, under the names js/main.ts registers, only the stand-ins the
@@ -281,6 +285,7 @@ def js_case_block(label: str) -> str:
     return helpers_js.case_block(HTML, label)
 
 
+@functools.cache
 def js_call(head: str) -> str:
     """The page's first call expression that begins with head (`L.addEventListener('wheel'`), whole and as written
     (helpers_js.call_source)."""
@@ -407,6 +412,7 @@ def js_thread() -> str:
     )
 
 
+@functools.cache
 def js_i18n(lang: str = "ko") -> str:
     """The viewer's message functions translate()/translateTemplate()/translateMessage()/errText() with the language fixed - pulled functions call
     them for every UI string and API error, so a node harness needs them. Korean (the source) unless lang='en'."""
@@ -416,6 +422,9 @@ def js_i18n(lang: str = "ko") -> str:
             extract_js_fn("translate"),
             extract_js_fn("translateTemplate"),
             extract_js_fn("translateMessage"),
+            js_const("SERVER_LINES"),
+            extract_js_fn("templatePattern"),
+            extract_js_fn("serverLines"),
             extract_js_fn("errText"),
         ]
     )

@@ -44,6 +44,7 @@ from limn.security.access import (
     AUTH_PROVIDERS,
     HEADER_NAME_RE,
     LOOPBACK_AGENT_DEPRECATION,
+    AuthProvider,
     is_auth_provider,
     is_loopback_bind,
     local_owner_actor,
@@ -306,9 +307,17 @@ def state_dir(state_dir_arg: str | None, src: Path, data_home: Path) -> Path:
     )
 
 
+# What flock answers on a file system that has no locks (some network and FUSE mounts).
+NO_FILE_LOCKS = frozenset({errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
+
+
 def state_refusal(state: Path, e: OSError) -> StartupRefused:
-    """The one line for a state folder that cannot be made or written: its path and the OS's reason."""
-    return StartupRefused("limn serve: cannot use the state folder %s: %s" % (state, e.strerror or e))
+    """The one line for a state folder that cannot be made, written or locked: its path and the OS's reason. For a file
+    system without locks the reason says so and what to do, since the OS's words name neither."""
+    reason = str(e.strerror or e)
+    if e.errno in NO_FILE_LOCKS:
+        reason = "its file system has no file locks (%s); give a --state-dir on a local disk" % reason
+    return StartupRefused("limn serve: cannot use the state folder %s: %s" % (state, reason))
 
 
 @dataclass(frozen=True)
@@ -519,6 +528,15 @@ def run_accent(accent_arg: str | None, label: str) -> str | StartupRefused:
 # ---------------------------------------------------------------- the startup summary
 
 
+# Who reaches a loopback address besides this computer, for each identity mode (--auth). tailscale serve belongs to its own
+# mode alone: in front of a run that believes a proxy's headers it would let the tailnet write them.
+WAYS_IN: Mapping[AuthProvider, str] = {
+    "tailscale": "external exposure only via tailscale serve",
+    "trusted-proxy": "reached only through the proxy that signs people in",
+    "local": "for this computer only",
+}
+
+
 def summary_lines(c: RunConfig, multi_doc: bool, access_lines: Sequence[str], pdfjs_found: bool) -> list[str]:
     """The startup summary: manuscript (the folder with --doc, else the main .tex), label (ending with the interface
     language, ui-lang=<--ui-lang or browser>), state folder, address, access (access_lines), the allow list, and the
@@ -537,7 +555,7 @@ def summary_lines(c: RunConfig, multi_doc: bool, access_lines: Sequence[str], pd
         "state       %s" % c.state,
     ]
     if is_loopback_bind(bind):
-        out.append("address     http://%s:%d/   (external exposure only via tailscale serve)" % (host, c.port))
+        out.append("address     http://%s:%d/   (%s)" % (host, c.port, WAYS_IN[c.access.auth]))
     else:
         out.append("address     http://%s:%d/" % (host, c.port))
     out.extend(access_lines)

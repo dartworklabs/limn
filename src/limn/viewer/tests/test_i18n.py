@@ -5,6 +5,7 @@ found in the table, and composed strings go through translateTemplate() with a p
 contract (pins.md, API) is not translated.
 """
 
+import ast
 import importlib.util
 import json
 import re
@@ -21,10 +22,11 @@ from urllib.parse import urlparse
 
 from limn.administration import member_state, serve_documents as startup_documents
 from limn.administration.targets import cli_audit
+from limn.builds import answer as build_answer
 from limn.pins.claims import input as claims_input
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.location import http as location_http
-from limn.revisions.answer import scope_http_error
+from limn.revisions import answer as revision_answer, execution
 from limn.revisions.scope import ScopeUnreadable
 from limn.runtime import config
 from limn.security.access import LOCAL_ACTOR
@@ -43,6 +45,7 @@ from helpers import (
     extract_js_fn,
     fresh_runtime,
     js_const,
+    js_i18n,
     page_for,
     run_config,
     run_node,
@@ -492,6 +495,7 @@ class PickWarnings(unittest.TestCase):
                 table,
                 extract_js_fn("translate"),
                 extract_js_fn("translateTemplate"),
+                extract_js_fn("templatePattern"),
                 extract_js_fn("warnText"),
                 "console.log(JSON.stringify(%s));" % body,
             ]
@@ -529,6 +533,102 @@ class PickWarnings(unittest.TestCase):
             "이 영역은 원문 대조가 약합니다(23%). 줄 범위를 눈으로 확인하세요. 빌드 중이라 결과가 흔들릴 수 있습니다."
         )
         self.assertEqual(self.run_js("ko", "warnText(%s)" % json.dumps(warn, ensure_ascii=False)), warn)
+
+
+def server_line_sentences():
+    """The Korean lines the server writes into a build's log, a comparison PDF's notes and a comparison's failure, as
+    templates with {x} for each value: every Korean string of the modules that write them, documentation aside. The
+    answers' refusals (builds/answer.py, builds/http.py) have a reason code of their own, so only the failures' table
+    of builds/answer.py and the two failures that share a code are taken from the modules of answers."""
+    package = Path(build_answer.__file__).parents[1]
+    modules = [path for path in sorted((package / "builds").glob("*.py")) if path.name not in ("answer.py", "http.py")]
+    modules += [package / "revisions" / "execution.py", package / "platform" / "process.py"]
+    said = [*build_answer.BUILD_FAILURES.values(), revision_answer.FONTS_MISSING, revision_answer.LUA_NEEDED]
+    for module in modules:
+        tree = ast.parse(module.read_text(encoding="utf-8"))
+        documentation = {
+            id(node.body[0].value)
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef))
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+        }
+        said += [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in documentation
+            and HANGUL.search(node.value)
+        ]
+    return {re.sub(r"%[sd]|\{\w+\}", "{x}", sentence).strip() for sentence in said}
+
+
+class ServerLines(unittest.TestCase):
+    """What the server writes in Korean around words of its own - why a build failed and what to do about it, what a
+    comparison PDF does not show - reads in English on the English screen (serverLines)."""
+
+    def shown(self, lang, *texts):
+        """What the viewer's serverLines() makes of each text in the language lang."""
+        if not shutil.which("node"):
+            self.skipTest("node not available")
+        js = "\n".join(
+            [
+                "var LANG=%s,I18N_EN=%s;" % (json.dumps(lang), json.dumps(UI_EN, ensure_ascii=False)),
+                js_const("SERVER_LINES"),
+                *map(extract_js_fn, ("translate", "translateTemplate", "templatePattern", "serverLines")),
+                "console.log(JSON.stringify(%s.map(serverLines)));" % json.dumps(texts, ensure_ascii=False),
+            ]
+        )
+        return json.loads(run_node(js))
+
+    def test_every_line_the_server_writes_has_a_template_with_english(self):
+        """The templates of SERVER_LINES are the server's sentences, no more and no fewer, and each has English."""
+        templates = re.findall(r"'((?:[^'\\]|\\.)*)'", helpers_js.declaration_init(HTML, "SERVER_LINES"))
+        self.assertEqual(sorted(re.sub(r"\{\w+\}", "{x}", one) for one in templates), sorted(server_line_sentences()))
+        self.assertEqual([one for one in templates if not isinstance(UI_EN.get(one), str)], [])
+
+    def test_the_english_screen_says_why_a_word_document_was_not_drawn_and_what_to_do(self):
+        """The guidance inside a failure's line is put into English too, and the command to run stays."""
+        guidance = "문서를 그리는 도구가 없습니다. Docker를 설치하고 켠 뒤 터미널에서 `limn para setup`을 실행하세요."
+        log = build_answer.BUILD_FAILURES["word"].format(detail=guidance)
+        [said] = self.shown("en", log)
+        self.assertFalse(HANGUL.search(said), said)
+        self.assertIn("Word", said)
+        self.assertIn("`limn para setup`", said)
+        self.assertEqual(self.shown("ko", log), [log])
+
+    def test_only_the_lines_of_the_server_change_in_a_log(self):
+        """The compiler's own lines stay as they came, wherever the server's line stands."""
+        log = (
+            build_answer.BUILD_FAILURES["timeout"]
+            + "\n! Undefined control sequence.\nl.7 \\제목\n[시간 초과 300초 — 빌드를 중단했습니다]"
+        )
+        [said] = self.shown("en", log)
+        first, *own, last = said.split("\n")
+        self.assertEqual(own, ["! Undefined control sequence.", "l.7 \\제목"])
+        self.assertFalse(HANGUL.search(first + last), said)
+        self.assertIn("300", last)
+
+    def test_a_comparisons_notes_keep_the_names_they_carry(self):
+        """A note names files and commands of the manuscript: those stay as they are, also when they are Korean or look
+        like a template's place."""
+        [said] = self.shown("en", execution.UNMARKED_FILES_NOTE % "그림/{files}.tex, $&.tex")
+        self.assertTrue(said.endswith(": 그림/{files}.tex, $&.tex"), said)
+        self.assertFalse(HANGUL.search(said.replace("그림/", "")), said)
+
+    def test_a_comparison_that_misses_a_font_names_it_in_english(self):
+        """The failures that share compile_failed's code are more exact than that code's English."""
+        missing = {"error": revision_answer.FONTS_MISSING % "Noto Serif KR", "reason": "compile_failed"}
+        other = {"error": "비교 PDF 컴파일에 실패했습니다.", "reason": "compile_failed"}
+        js = "%s\nconsole.log(JSON.stringify(%s.map(errText)));" % (
+            js_i18n("en"),
+            json.dumps([missing, other], ensure_ascii=False),
+        )
+        named, general = json.loads(run_node(js))
+        self.assertIn("Noto Serif KR", named)
+        self.assertFalse(HANGUL.search(named), named)
+        self.assertEqual(general, UI_EN["reason:compile_failed"])
 
 
 TEX = (
@@ -866,7 +966,7 @@ class EnglishChrome(ChromiumTestCase):
         message's title, its description). The requests are refused, so the shared fixture state never changes."""
         page = self.open(lang, viewport={"width": 1400, "height": 850})
         pid = page.evaluate("PINS.find(p=>p.note==='Tighten this sentence').id")
-        scope = scope_http_error(ScopeUnreadable())  # built by the worker; no git in this fixture
+        scope = revision_answer.scope_http_error(ScopeUnreadable())  # built by the worker; no git in this fixture
         self.canned = {"/api/revision-build": (scope.code, scope.body)}
         self.addCleanup(lambda: (setattr(self, "canned", {}), setattr(self, "who", ALICE_ACTOR)))
         cases = (

@@ -58,6 +58,19 @@ def flag_line(managed=True, by=OWNER["login"]):
     return ("access_managed", {"managed": managed, "by": by})
 
 
+def flag_not_replaced():
+    """A disk that fails when access.json is to take its place; every other file is replaced as usual."""
+    real = os.replace
+
+    def replace(src, dst):
+        """os.replace but for access.json."""
+        if Path(dst).name == "access.json":
+            raise OSError("input/output error")
+        real(src, dst)
+
+    return mock.patch("limn.platform.files.os.replace", replace)
+
+
 def target(login, role="editor"):
     """One checked line of the transition screen."""
     return TargetMember(login, role)
@@ -396,7 +409,7 @@ class Transition(StateBase):
         self.seed(row("owner@example.com", "owner"))
         targets = [target("carol@example.com")]
         with (
-            mock.patch("limn.security.access_service.write_access", side_effect=OSError("disk full")),
+            flag_not_replaced(),
             self.assertRaises(FlagNotWritten) as caught,
         ):
             self.apply(targets)
@@ -411,7 +424,7 @@ class Transition(StateBase):
         is the one that says the member list stands."""
         self.seed(row("owner@example.com", "owner"))
         with (
-            mock.patch("limn.security.access_service.write_access", side_effect=OSError("disk full")),
+            flag_not_replaced(),
             self.assertRaises(FlagNotWritten),
         ):
             self.apply([target("carol@example.com")], members_only=True)
@@ -420,6 +433,76 @@ class Transition(StateBase):
         stored = [row("owner@example.com", "owner"), row("carol@example.com")]
         self.assertIn("carol@example.com", current_admitted(frozenset(), True, stored))  # in, with the flag still off
         self.assertEqual([a for a, _ in self.audited], ["member_added"])
+
+    def test_a_full_disk_changes_neither_file(self):
+        """The flag is written beside its place before the member list changes, so a disk without room for it is an
+        ordinary failure: the same rows, the same flag, no audit line."""
+        self.seed(row("owner@example.com", "owner"), row("b@example.com", "viewer"))
+        before = (self.state / "people.json").read_bytes()
+        real = os.open
+
+        def full(path, *args, **kwargs):
+            """os.open, without room for a file beside access.json."""
+            if "access.json.tmp" in str(path):
+                raise OSError("disk full")
+            return real(path, *args, **kwargs)
+
+        with (
+            mock.patch("limn.platform.files.os.open", full),
+            self.assertRaises(OSError) as caught,
+        ):
+            self.apply([target("carol@example.com")])
+        self.assertNotIsInstance(caught.exception, FlagNotWritten)
+        self.assertEqual((self.state / "people.json").read_bytes(), before)
+        self.assertEqual(self.audited, [])
+
+    def test_no_half_done_press_makes_a_viewer_a_stranger(self):
+        """An open instance lets everyone in, with the editor role for those people.json does not list. The press turns
+        management on and leaves out b, a viewer: while the flag is not on, b's row stays."""
+        self.seed(row("owner@example.com", "owner"), row("b@example.com", "viewer"))
+        with flag_not_replaced(), self.assertRaises(FlagNotWritten):
+            self.apply([target("carol@example.com")])
+        self.assertEqual(self.roles()["b@example.com"], "viewer")
+        self.assertEqual([a for a, _ in self.audited], ["member_added"])
+
+    def test_no_half_done_press_lets_in_someone_the_run_turned_away(self):
+        """--allow names alice alone and people.json still holds b, an editor from before. The press turns management
+        on without b. A row admits under management, so b's goes before the flag changes: whether the flag then lands
+        or not, b never gets in."""
+        roles = []
+        real = os.replace
+
+        def watched(src, dst):
+            """os.replace, and b's role after it once people.json decides who gets in."""
+            real(src, dst)
+            if read_access(self.state / "access.json").managed == "managed":
+                roles.append(self.roles().get("b@example.com"))
+
+        run = {"allow": {"owner@example.com"}}
+        rows = [row("owner@example.com", "owner"), row("b@example.com", "editor")]
+        for flag_lands in (True, False):
+            with self.subTest(flag_lands=flag_lands):
+                self.audited.clear()
+                self.seed(*rows)
+                if flag_lands:
+                    with mock.patch("limn.platform.files.os.replace", watched):
+                        self.apply([], **run)
+                    self.assertEqual(set(roles), {None})
+                    (self.state / "access.json").unlink()
+                else:
+                    with flag_not_replaced(), self.assertRaises(FlagNotWritten):
+                        self.apply([], **run)
+                self.assertNotIn("b@example.com", self.roles())
+                lines = [action for action, _ in self.audited]
+                self.assertEqual(lines, ["member_removed", *(["access_managed"] if flag_lands else [])])
+
+    def test_an_unusable_flag_lets_nobody_in_while_it_is_replaced(self):
+        """A damaged access.json refuses everyone. The press that mends it and leaves out b takes b's row first."""
+        self.seed(row("owner@example.com", "owner"), row("b@example.com", "viewer"))
+        (self.state / "access.json").write_text("{", encoding="utf-8")
+        with flag_not_replaced(), self.assertRaises(FlagNotWritten):
+            self.apply([])
+        self.assertNotIn("b@example.com", self.roles())
 
     def test_a_flag_only_press_records_one_audit_line(self):
         """A press that changes no row still changes access: the line names the value written and who pressed."""

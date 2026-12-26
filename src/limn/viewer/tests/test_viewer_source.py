@@ -130,7 +130,7 @@ class Tokenizer(unittest.TestCase):
         next part's code mean something else."""
         for name, src in part_sources().items():
             depth = 0
-            for t in helpers_js.code(helpers_js.tokenize(src)):
+            for t in helpers_js.script_code(src):
                 opens = t.text in ("(", "[", "{") if t.kind == "punct" else t.text.endswith("${")
                 closes = t.text in (")", "]", "}") if t.kind == "punct" else t.text.startswith("}")
                 depth += (t.kind in ("punct", "template")) * (int(opens) - int(closes))
@@ -261,15 +261,18 @@ class DeadAndDoubledFunctions(unittest.TestCase):
 
     def unreferenced(self, sources: dict[str, str]) -> list[str]:
         """The top-level functions of sources no code names outside its own body (head scripts count as code)."""
-        uses = {name: helpers_js.name_uses(src) for name, src in sources.items()}
-        heads = set().union(*(helpers_js.references(s) for s in head_scripts()))
-        out = []
+        uses: dict[str, list[tuple[str, int]]] = {}  # a name -> the part and the offset of each use
         for part, src in sources.items():
-            for f in helpers_js.top_level_functions(src):
-                outside = (t for name, ts in uses.items() for t in ts if name != part or not f.start <= t.start < f.end)
-                if f.name not in heads and not any(t.text == f.name for t in outside):
-                    out.append(f.name)
-        return out
+            for t in helpers_js.name_uses(src):
+                uses.setdefault(t.text, []).append((part, t.start))
+        heads = set().union(*(helpers_js.references(s) for s in head_scripts()))
+        return [
+            f.name
+            for part, src in sources.items()
+            for f in helpers_js.top_level_functions(src)
+            if f.name not in heads
+            and all(name == part and f.start <= start < f.end for name, start in uses.get(f.name, []))
+        ]
 
     def test_no_function_is_declared_twice(self):
         """Two parts declaring the same name would silently keep the later one."""
@@ -442,7 +445,7 @@ def unknown_members(sources: dict[str, str]) -> list[str]:
     tables = {n: v for n, v in VIEWER_CLOSED_SETS.items() if isinstance(v, dict)}
     out = []
     for part, src in sources.items():
-        toks = helpers_js.code(helpers_js.tokenize(src))
+        toks = helpers_js.script_code(src)
         for j in range(len(toks) - 2):
             t, dot, member = toks[j : j + 3]
             named = t.text in tables and dot.text == "." and (j == 0 or toks[j - 1].text not in (".", "?."))
@@ -458,7 +461,7 @@ def raw_state_reads(sources: dict[str, str]) -> list[str]:
     out = []
     for part, src in sources.items():
         own = next((f for f in helpers_js.top_level_functions(src) if f.name == "pinState"), None)
-        toks = helpers_js.code(helpers_js.tokenize(src))
+        toks = helpers_js.script_code(src)
         for j, t in enumerate(toks[1:], 1):
             inside = own is not None and own.start <= t.start < own.end
             flag = t.text in ("done", "review") and toks[j - 1].text in (".", "?.") and not inside

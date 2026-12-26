@@ -1406,9 +1406,15 @@ class PairSwitchLanding(PairDocsBase):
 
     THIRD = "nt=Notes:notes.pdf"
 
+    def turn_clock(self, page, ms):
+        """Put the page's clock (performance.now) ms on and stop it there: what the page takes for the time an answer took
+        is this, however busy the machine is."""
+        page.evaluate("ms => {const at = performance.now() + ms; performance.now = () => at;}", ms)
+
     def cached(self, page):
         """en read (its meta cached) and ms back on screen, by switches that ask nothing, settled; self.spot is the scroll
-        en's remembered spot draws at (the top of its page 1), and the requests logged so far are forgotten."""
+        en's remembered spot draws at (the top of its page 1), the requests logged so far are forgotten, and every answer
+        from here on comes in no time (turn_clock)."""
         spots = []
         for doc in ("en", "ms", "en", "ms"):
             page.evaluate("k => switchDoc(k)", doc)
@@ -1418,6 +1424,15 @@ class PairSwitchLanding(PairDocsBase):
         self.spot = spots[2]
         self.assertGreater(self.spot, 0)
         self.pair_requests.clear()
+        self.turn_clock(page, 0)
+
+    def rest(self, page):
+        """Wait until the answers sent for are in, by the stopped clock, then settle the page while its clock runs: what waits
+        for a pause of the reader (reading the printed references) would never see one. The clock stands again after it."""
+        page.wait_for_function("window.__limnIdle.fetches === 0")
+        page.evaluate("delete performance.now")
+        settle(page)
+        self.turn_clock(page, 0)
 
     def place_requests(self):
         """The GET /api/pair-place requests answered so far."""
@@ -1440,7 +1455,7 @@ class PairSwitchLanding(PairDocsBase):
         """After the answer had time to move the view (400ms) and the page settled: the pane still scrolled to scroll
         and no flash box standing."""
         page.wait_for_timeout(400)
-        settle(page)
+        self.rest(page)
         self.assertEqual(page.evaluate(SCROLL), scroll)
         self.assertEqual(page.evaluate(FLASHING), 0)
 
@@ -1512,7 +1527,7 @@ class PairSwitchLanding(PairDocsBase):
                 self.assertGreaterEqual(min(page.evaluate(spans, [1, 0.3, tall])), 6)
                 page.evaluate("switchDoc('ms')")
                 page.wait_for_function("DOC==='ms'")
-                settle(page)
+                self.rest(page)
         self.place["to"].update(boxes=[{"page": 1, "frac": [0.1, 0.3, 0.8, fits * 1.3]}])
         self.place["from"].update(y=point["y"])
         page.evaluate("forgetPlace()")
@@ -1521,12 +1536,13 @@ class PairSwitchLanding(PairDocsBase):
         until(page, lambda: abs(page.evaluate(STANDS, 0.3) - point["depth"]) <= 2)
 
     def test_an_answer_after_250ms_is_dropped(self):
-        """The answer held 400ms: en stays at its remembered spot, with no flash."""
+        """The answer comes 251ms after it was asked for: en stays at its remembered spot, with no flash."""
         page = self.view()
         self.cached(page)
         release = self.hold(page, PLACE_GLOB)
         page.click(EN_LINK)
-        page.wait_for_timeout(400)
+        until(page, lambda: page.evaluate("PLACE_ASKING !== null"))
+        self.turn_clock(page, 251)
         release()
         self.stays(page, self.spot)
         self.assertEqual(len(self.place_requests()), 1)
@@ -1619,7 +1635,7 @@ class PairSwitchLanding(PairDocsBase):
         first = page.evaluate("window.__first")
         self.assertEqual(first["doc"], "en")
         self.assertLessEqual(abs(first["stands"] - depth), 2, (first, depth))
-        settle(page)
+        self.rest(page)
         self.assertEqual(len(self.place_requests()), 1)
 
     def test_group_level_says_it_came_to_the_start(self):
@@ -1658,10 +1674,11 @@ class PairSwitchLanding(PairDocsBase):
         until(page, "%s > 0" % FLASHING)
         docs = [parse_qs(urlparse(path).query)["doc"] for path in self.place_requests()]
         self.assertEqual(docs, [["ms"], ["en"]])
-        settle(page)
+        page.evaluate("delete performance.now")  # it goes on: the page waits until the reader has rested for a while
+        self.rest(page)
         page.keyboard.press("Alt+Digit3")
         page.wait_for_function("DOC==='nt'")
-        settle(page)
+        self.rest(page)
         self.assertEqual(len(self.place_requests()), 2)
 
     def test_a_pin_jump_does_not_ask_for_a_pair_place(self):
@@ -1674,7 +1691,7 @@ class PairSwitchLanding(PairDocsBase):
         self.cached(page)
         page.evaluate("id => jumpPin(id)", pin.record["id"])
         page.wait_for_function("DOC==='en'")
-        settle(page)
+        self.rest(page)
         self.assertEqual(self.place_requests(), [])
 
     def test_the_address_does_not_ask_for_a_pair_place(self):
@@ -1683,7 +1700,7 @@ class PairSwitchLanding(PairDocsBase):
         self.cached(page)
         page.evaluate("location.hash = '#doc=en'")
         page.wait_for_function("DOC==='en'")
-        settle(page)
+        self.rest(page)
         self.assertEqual(self.place_requests(), [])
 
     def test_link_off_switches_as_today(self):
@@ -1692,7 +1709,7 @@ class PairSwitchLanding(PairDocsBase):
         page = self.view()
         self.cached(page)
         page.click(EN_LINK)
-        settle(page)
+        self.rest(page)
         self.assertEqual((page.evaluate("DOC"), page.evaluate(SCROLL)), ("en", self.spot))
         self.assertEqual(self.place_requests(), [])
 
@@ -1704,7 +1721,7 @@ class PairSwitchLanding(PairDocsBase):
         page.evaluate("META.pages_build = ''")
         page.hover(EN_LINK)
         page.click(EN_LINK)
-        settle(page)
+        self.rest(page)
         self.assertEqual((page.evaluate("DOC"), page.evaluate(SCROLL)), ("en", self.spot))
         self.assertEqual(self.place_requests(), [])
 
@@ -1719,7 +1736,7 @@ class PairSwitchLanding(PairDocsBase):
         page.evaluate("pollLight()")
         until(page, "offlineNow()")
         page.click(EN_LINK)
-        settle(page)
+        self.rest(page)
         self.assertEqual((page.evaluate("DOC"), page.evaluate(SCROLL)), ("en", self.spot))
         self.assertEqual(self.place_requests(), [])
 
@@ -1771,12 +1788,12 @@ class PairSwitchLanding(PairDocsBase):
                 page.evaluate("k => switchDoc(k)", "ms")
                 page.wait_for_function("DOC==='ms'")
                 page.evaluate("(top) => {document.querySelector('#left').scrollTop = top;}", 20 + 9 * round_index)
-                settle(page)
+                self.rest(page)
                 if hovered:
                     page.hover(EN_LINK)
                     if paired:
                         until(page, MEMO_FITS)
-                    settle(page)
+                    self.rest(page)
                 # The one switch that asks at the click gets its answer only after the frame was read.
                 release = self.hold(page, PLACE_GLOB) if paired and not hovered else None
                 page.evaluate(CLICK_TO_FRAME)
@@ -1789,7 +1806,7 @@ class PairSwitchLanding(PairDocsBase):
                     work[mode].append(frames[0] - before)
                 if release:
                     release()
-                settle(page)
+                self.rest(page)
         median = {mode: round(statistics.median(got), 1) for mode, got in work.items()}
         print("first frame median CPU ms", median)
         self.assertLessEqual(median["asking"] - median["unpaired"], 17, median)

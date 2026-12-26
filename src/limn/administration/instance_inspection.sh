@@ -17,6 +17,17 @@ cmd_list() {
     done
 }
 
+# state_check <state dir> — what is wrong with the pins and the access files there, with what to do about it, by the rule
+# `limn doctor` uses (limn.cli.state_check); prints nothing when all is well. It reads the files, not the server.
+state_check() {
+    "$PYTHON" -I -c 'import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from limn.cli import state_check
+for line in state_check(Path(sys.argv[2])):
+    print("    " + line)' "$_PKG_ROOT" "$1"
+}
+
 cmd_status() {
     local names n
     (($# <= 1)) || misuse "unknown argument: $2"
@@ -61,6 +72,7 @@ cmd_status() {
             say "  manuscript   $C_MANUSCRIPT/${C_MAIN:-(auto)}"
         fi
         say "  state        $C_STATE_DIR  (open pins $(open_pins "$C_STATE_DIR"))"
+        state_check "$C_STATE_DIR"
         local ignored=()
         ignores_claims "$C_EXTRA_ARGS" && ignored=(--ignore-claims)
         config_server_args

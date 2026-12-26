@@ -935,9 +935,9 @@ class Ladder(Base):
             with self.subTest(line):
                 self.assertEqual(mapping.end_document_at(line), -1)
         long = "\\verb" * 20_000 + "\\end{document}"
-        started = time.perf_counter()
+        started = time.process_time()
         mapping.end_document_at(long)
-        self.assertLess(time.perf_counter() - started, 1.0)
+        self.assertLess(time.process_time() - started, 1.0)
 
     def test_an_item_is_the_default_and_its_list_one_rung_up(self):
         """With the float environments `limn serve` runs with, a drag on one item of an itemize or an enumerate

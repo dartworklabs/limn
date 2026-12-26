@@ -59,6 +59,7 @@ async function loadOutline(doc: PdfDocument, gen: number) {
           up: -1,
           frac: destinationFraction(destination, shown && shown.getViewport({ scale: 1 })),
           x: destinationLeft(destination),
+          anchor: typeof item.dest === 'string' ? item.dest : '',
         };
       } catch (error) {
         return null;

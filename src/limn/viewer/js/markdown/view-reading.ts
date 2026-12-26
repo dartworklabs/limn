@@ -13,10 +13,26 @@ import { endJumpForScroll } from '../layout/flow-scroll.ts';
 let HEADING_JUMP: { el: HTMLElement; doc: string | null } | null = null;
 // The elements that carry lines, in document order (line spans and blocks). Where a reader sees them (shownTop) their tops
 // never decrease in that order - a block precedes what it holds and stands no lower - so the one at a height is found by
-// halving (lineElementAt), never by measuring them all.
-function lineElements() {
-  const column = $('#md');
-  return column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
+// halving (lineElementAt), never by measuring them all. Each frame of a scroll asks for them, and a long document has tens
+// of thousands of elements to look through, so they are kept until something in the column is added, taken away or
+// numbered anew: a change the observer has not been told of yet is asked for (takeRecords).
+let LINE_COLUMN: HTMLElement | null = null,
+  LINE_ELEMENTS: readonly HTMLElement[] | null = null;
+const LINE_CHANGES = new MutationObserver(() => {
+  LINE_ELEMENTS = null;
+});
+function lineElements(): readonly HTMLElement[] {
+  const column = findMaybe(document, '#md', HTMLElement);
+  if (LINE_CHANGES.takeRecords().length || column !== LINE_COLUMN) LINE_ELEMENTS = null;
+  if (LINE_ELEMENTS) return LINE_ELEMENTS;
+  if (column !== LINE_COLUMN) {
+    LINE_CHANGES.disconnect();
+    LINE_COLUMN = column;
+    if (column)
+      LINE_CHANGES.observe(column, { childList: true, subtree: true, attributeFilter: ['data-line', 'data-lo'] });
+  }
+  LINE_ELEMENTS = column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
+  return LINE_ELEMENTS;
 }
 // The code block that a line element stands in when that block scrolls inside itself, else null.
 function scrollingBlock(element: HTMLElement) {
@@ -37,7 +53,7 @@ function shownTop(element: HTMLElement) {
   return box ? Math.min(Math.max(top, box.top), box.bottom) : top;
 }
 // The last of elements whose top is seen at or above y (viewport px), or null before the first. O(log n) measures.
-function lineElementAt(elements: HTMLElement[], y: number) {
+function lineElementAt(elements: readonly HTMLElement[], y: number) {
   let low = 0,
     high = elements.length - 1,
     at = -1;
@@ -52,7 +68,7 @@ function lineElementAt(elements: HTMLElement[], y: number) {
 }
 // The element to come back to when y (viewport px) is at the document area's top: the one there (lineElementAt), for a
 // line of a scrolling code block that block (standing).
-function placeElementAt(elements: HTMLElement[], y: number) {
+function placeElementAt(elements: readonly HTMLElement[], y: number) {
   const element = lineElementAt(elements, y);
   return element && standing(element);
 }
@@ -262,7 +278,9 @@ function isColumnShown() {
 // Whether any of the chosen lines (.md-sel) stands in the part of the document area they can be seen in
 // (selectionRoom).
 function isChosenSeen() {
-  const chosen = chosenPassage() || document.querySelector('#md .md-sel');
+  // the browser keeps this list; a selector would look through the whole document at each frame of a scroll
+  const column = findMaybe(document, '#md', HTMLElement),
+    chosen = chosenPassage() || column?.getElementsByClassName('md-sel')[0];
   if (!chosen) return false;
   const rect = chosen.getBoundingClientRect(),
     room = selectionRoom();

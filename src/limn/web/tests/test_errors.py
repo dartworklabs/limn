@@ -11,6 +11,7 @@ Run: uv run pytest -q src/limn/web/tests/test_errors.py
 
 import ast
 import contextlib
+import functools
 import io
 import json
 import re
@@ -34,7 +35,7 @@ from limn.security.guidance import UNAUTHENTICATED
 from limn.web import handler as web_handler
 from limn.web.errors import HTTPError, InputRejected
 
-from helpers import UI_EN, extract_js_fn, ps, req, run_node, set_config, split_resp
+from helpers import UI_EN, extract_js_fn, js_const, ps, req, run_node, set_config, split_resp
 from helpers_access import A_LOGIN, ALICE, B_LOGIN, BOB, CAROL, AccessBase, talk_to, token_create
 
 # The modules that build error bodies or statuses: server.py, the services moved out of it (limn/revisions/core.py: the
@@ -63,9 +64,10 @@ SOURCES = {
 }
 
 
+@functools.cache
 def parsed():
-    """(file name, module tree) for every module in SOURCES."""
-    return [(name, ast.parse(text)) for name, text in SOURCES.items()]
+    """(file name, module tree) for every module in SOURCES, read once: no guard changes a tree."""
+    return tuple((name, ast.parse(text)) for name, text in SOURCES.items())
 
 
 HANGUL = re.compile(r"[가-힣]")
@@ -127,6 +129,7 @@ def input_rejections(tree):
     return out
 
 
+@functools.cache
 def emitted_reasons():
     """Every reason code the server can put in an error body or error status: HTTPError reason= literals, the
     InputRejected reasons, the SCOPE_REJECTIONS, RANGE_REJECTIONS, REVISION_FAILURES and PICK_REFUSALS tables and error
@@ -143,7 +146,7 @@ def emitted_reasons():
             code = _const(_dict_get(d, "reason") or ast.Constant(None))
             if code:
                 codes.add(code)
-    return codes
+    return frozenset(codes)
 
 
 class EveryErrorHasAReason(unittest.TestCase):
@@ -151,15 +154,15 @@ class EveryErrorHasAReason(unittest.TestCase):
 
     def test_every_http_error_names_a_reason_code(self):
         """Each HTTPError(...) passes reason=, a snake_case literal (or a conditional of two) - except where it passes
-        on a reason carried by a value: scope_http_error (SCOPE_REJECTIONS), range_http_error (RANGE_REJECTIONS) and
-        the answers to an InputRejected."""
+        on a reason carried by a value: scope_http_error (SCOPE_REJECTIONS), range_http_error (RANGE_REJECTIONS),
+        revision_refused for a history git did not list (UNREAD_REASONS) and the answers to an InputRejected."""
         missing = []
         for name, tree in parsed():
             for line, reason in http_error_calls(tree):
                 if (isinstance(reason, ast.Name) and reason.id == "reason") or (
                     isinstance(reason, ast.Attribute) and reason.attr == "reason"
                 ):
-                    continue  # carried: SCOPE_REJECTIONS, RANGE_REJECTIONS or InputRejected.reason
+                    continue  # carried: SCOPE_REJECTIONS, RANGE_REJECTIONS, UNREAD_REASONS or InputRejected.reason
                 codes = _codes(reason)
                 if not codes or not all(CODE.fullmatch(c) for c in codes):
                     missing.append("%s:%d" % (name, line))
@@ -457,14 +460,13 @@ class ErrText(unittest.TestCase):
     """errText(): the viewer's one way to show an API error body (node runs the real function from the viewer script)."""
 
     def run_js(self, lang, body):
-        """Run the viewer's real translate/translateTemplate/translateMessage/errText under node in lang and return the JSON of body."""
+        """Run the viewer's real errText(), with the functions it calls, under node in lang and return the JSON of body."""
         js = "\n".join(
             [
                 "var LANG=%s,I18N_EN=%s;" % (json.dumps(lang), json.dumps(UI_EN, ensure_ascii=False)),
-                extract_js_fn("translate"),
-                extract_js_fn("translateTemplate"),
-                extract_js_fn("translateMessage"),
-                extract_js_fn("errText"),
+                js_const("SERVER_LINES"),
+                *map(extract_js_fn, ("translate", "translateTemplate", "translateMessage", "templatePattern")),
+                *map(extract_js_fn, ("serverLines", "errText")),
                 "console.log(JSON.stringify(%s));" % body,
             ]
         )

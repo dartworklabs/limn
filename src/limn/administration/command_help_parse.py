@@ -63,18 +63,22 @@ back on.
 usage: limn update [--ref <tag|branch>] [--from <install source>] [--dry-run] [--force] [--no-restart]
 
 Reinstalls limn with `uv tool install --force` and restarts the instances that were running. State dirs are never
-touched. To roll back, install the previous tag: limn update --ref v<previous version>.
+touched. A limn installed another way, with pip for example, is not replaced: the command says so and exits 1.
+To roll back, install the previous tag: limn update --ref v<previous version>.
 
   --ref <tag|branch>   what to install (default: the highest v* tag on the remote)
   --from <source>      install from this source (a checkout or a git URL) instead; not together with --ref
   --dry-run, -n        show what would be installed and restarted, and do nothing
-  --force              reinstall even when <ref> is the version that is installed
+  --force              reinstall even when <ref> is the version that is installed, and go back to an older one that
+                       cannot serve every document or pin that is here
   --no-restart         install only; the running servers keep the version they loaded until they restart
 
 What it does and does not do:
   - When <ref> is the installed version and --force is not given, it prints "already vX — not reinstalling" and exits
-    0 without installing or restarting anything. A server that is still running an older version stays on it; use
-    --force to reinstall and restart. --from has no such check.
+    0 without installing or restarting anything. A server that is still running an older version stays on it
+    and is named; use --force to reinstall and restart. --from has no such check.
+  - When <ref> is an older release that does not know the kind of a registered document, or that saves no pin while a
+    pin on a HWP or Word file is open, it installs nothing and says what to remove or close first.
   - Only instances that were active before the install are restarted. A stopped instance stays stopped and starts on
     the new version when you start it.
   - Each restarted instance is checked until it answers HTTP 200 (LIMN_WAIT seconds, 240 by default - the first
@@ -84,8 +88,9 @@ What it does and does not do:
 
 Exit status:
   0  nothing failed. This includes "already vX", --dry-run, --no-restart and no running instance.
-  1  an error before any instance was restarted: bad arguments, another update is running, no remote tag, the install
-     failed (limn stays on the current version) or the unit file could not be written.
+  1  an error before any instance was restarted: bad arguments, a limn that uv tool did not install, another update is
+     running, no remote tag, an older release that cannot serve what is here, the install failed (limn stays on the
+     current version) or the unit file could not be written.
   3  limn is installed, but at least one instance that was running did not come back: its restart failed, its unit
      failed, or it did not answer 200 in time. Look at `limn status <name>` and journalctl; to go back, limn update
      --ref v<previous version>.

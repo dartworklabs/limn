@@ -110,7 +110,7 @@ class ImageReads:
             meta, _, name = item.partition(b"\t")
             path = name_among(name.decode("utf-8", "surrogateescape"), paths)
             if path is not None:
-                match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40}) +([0-9]+)", meta)
+                match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40,64}) +([0-9]+)", meta)
                 if match:
                     entries[path] = Entry(match[1].decode("ascii"), int(match[2]))
         return entries

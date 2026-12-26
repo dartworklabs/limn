@@ -18,7 +18,7 @@ from limn.pins.element import ElementFrac
 from limn.runtime.documents import Doc
 
 if TYPE_CHECKING:
-    from limn.platform.text import BibliographyText, PageNumber, SourceLine, SyncTeXInputName
+    from limn.platform.text import BibliographyText, FreeText, PageNumber, SourceLine, SyncTeXInputName
 
     # Named only in an annotation: importing it at run time would load the HTTP parser and the file module with every
     # pure pin module that names a build fact.
@@ -52,6 +52,35 @@ class PrintedReferences(Protocol):
         ...
 
 
+class LinesOfDrag(Protocol):
+    """The lines a drag is on, on a build with a line map."""
+
+    @property
+    def file(self) -> Path:
+        """The checkout path of the file."""
+        ...
+
+    @property
+    def lo(self) -> SourceLine:
+        """The first line, as that build read the file."""
+        ...
+
+    @property
+    def hi(self) -> SourceLine:
+        """The last line."""
+        ...
+
+    @property
+    def share(self) -> float:
+        """How much of the drag's letters come from the lines; 1.0 when no other line is known to have written any."""
+        ...
+
+    @property
+    def also(self) -> SourceLine | None:
+        """A line of the file that wrote some of the letters and is left out."""
+        ...
+
+
 class BuildOnScreen(Protocol):
     """The build a drag was made on - the one named in the request, not whichever is current now: the PDFs a pick
     reads and names, and what a pick reports about that build's freshness."""
@@ -78,7 +107,7 @@ class BuildOnScreen(Protocol):
         ...
 
     @property
-    def line_hit(self) -> Callable[[PageNumber, ElementFrac], tuple[Path, SourceLine, SourceLine] | None] | None:
+    def line_hit(self) -> Callable[[PageNumber, ElementFrac], LinesOfDrag | None] | None:
         """Project a drag onto one source file of this build."""
         ...
 
@@ -302,11 +331,28 @@ BoxesFor: TypeAlias = Callable[[str, int, int, LinesHold], MarkPieces]
 # document (its marks come from its element map), a Markdown or text document (no pages), a view-only PDF (no lines) -
 # and for a build that left no page to measure a mark against. The cost of answering, and the cache that makes a
 # listing of every open pin affordable, are the supplier's (docs/adr/0049-pin-marks-follow-the-range.md).
-DocumentBoxes: TypeAlias = Callable[[Doc], BoxesFor | None]
+# The second argument is the time.monotonic() after which the asker measures nothing more: a range it does not know by
+# then gets no pieces, is measured afterwards, and the supplier's count of such rounds goes up when all are known
+# (assemble_pins' mark_rounds). None measures whatever is asked, however long it takes.
+DocumentBoxes: TypeAlias = Callable[[Doc, float | None], BoxesFor | None]
+
+
+class VersionBuilt(Protocol):
+    """A version of a manuscript file that a build read."""
+
+    @property
+    def lines(self) -> Sequence[FreeText]:
+        """The file's lines then; of a document whose lines are paragraphs, its paragraphs."""
+        ...
+
+    @property
+    def src_mtime(self) -> float | None:
+        """The newest mtime of the manuscript when that build started, in epoch seconds; None when unknown."""
+        ...
 
 
 class BuildAnswers(Protocol):
-    """The seven questions pins asks the owner of builds. Each answers a completed fact; none hands out a map, a
+    """The eight questions pins asks the owner of builds. Each answers a completed fact; none hands out a map, a
     history entry or a marker path, and none writes."""
 
     @property
@@ -346,4 +392,10 @@ class BuildAnswers(Protocol):
         """Whether an element id is the root - the figure - of a page on a build's map, given the figure document,
         the build's name, the page (1-based) and the id; False when that build's map cannot say so (none, unreadable,
         no such page). What a whole-figure verdict pin is checked against."""
+        ...
+
+    @property
+    def built_versions(self) -> Callable[[Doc, Path], Sequence[VersionBuilt]]:
+        """A document's manuscript file (its checkout path) as the builds whose pages are kept read it, the one on
+        screen first; a build that kept no record of the file is left out."""
         ...

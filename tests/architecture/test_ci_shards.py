@@ -17,6 +17,7 @@ without running; these tests hold that, for any number of parts:
 Run: uv run pytest -q tests/architecture/test_ci_shards.py
 """
 
+import functools
 import json
 import re
 import subprocess
@@ -36,16 +37,46 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 BROWSER_PYTHON = "3.12"
 
 
-def collected(*args: str) -> list[str]:
-    """The node ids `pytest --collect-only` lists for args in this repository, serially."""
-    out = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-n", "0", "-p", "no:cacheprovider", *args],
+# Collects with each list of arguments it is given on stdin, as the command line would, and answers the node ids of each.
+# The modules that the first run reads are there for the others.
+COLLECT_EACH = """
+import contextlib, io, json, sys
+import pytest
+answers = []
+for args in json.load(sys.stdin):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        status = pytest.main(["--collect-only", "-q", "-n", "0", "-p", "no:cacheprovider", *args])
+    answers.append([int(status), [line for line in out.getvalue().splitlines() if "::" in line]])
+json.dump(answers, sys.stdout)
+"""
+
+
+@functools.lru_cache(maxsize=1)
+def ci_selections() -> dict[tuple[str, ...], list[str]]:
+    """What each job of browser.yml collects in this repository, by its pytest arguments: every Chromium part, both
+    engine jobs, and besides them the parts' selection unsplit and `-m browser`. One process runs pytest once for each,
+    because most of a collection is reading the test modules."""
+    found = browser_jobs()
+    parts = marker_expression(found["part"])
+    engines = [
+        marker_expression(found["engines"]).replace("${{ matrix.engine }}", engine)
+        for engine in ci_engines(found["engines"])
+    ]
+    n = ci_parts()
+    selections = [("-m", parts), ("-m", "browser"), *(("-m", engine) for engine in engines)]
+    selections += [("-m", parts, "--shard", "%d/%d" % (i, n)) for i in range(1, n + 1)]
+    r = subprocess.run(
+        [sys.executable, "-c", COLLECT_EACH],
         cwd=ROOT,
+        input=json.dumps(selections),
         capture_output=True,
         text=True,
         check=True,
-    ).stdout
-    return [line for line in out.splitlines() if "::" in line]
+    )
+    answers = json.loads(r.stdout)
+    assert [status for status, _ in answers] == [0] * len(selections), r.stderr[-2000:]
+    return {selection: ids for selection, (_, ids) in zip(selections, answers, strict=True)}
 
 
 def ci_parts() -> int:
@@ -165,22 +196,16 @@ def test_the_browser_suite_splits_into_whole_parts_for_any_n_and_the_ci_parts_ar
     up to one more than they have scopes, every test is in exactly one part. For the n CI uses, no part is empty and
     `--shard i/n` collects exactly part i, heaviest scope first."""
     parts = marker_expression(browser_jobs()["part"])
-    ids = collected("-m", parts)
+    n = ci_parts()
+    ids = ci_selections()["-m", parts]
+    got = [ci_selections()["-m", parts, "--shard", "%d/%d" % (i, n)] for i in range(1, n + 1)]
     seconds = hs.load_seconds(hs.SECONDS)
     n_scopes = len({hs.scope_of(nodeid) for nodeid in ids})
     assert n_scopes > 100, n_scopes
-    for n in range(1, n_scopes + 2):
-        check_parts(ids, hs.shards(ids, seconds, n))
-    n = ci_parts()
+    for some in range(1, n_scopes + 2):
+        check_parts(ids, hs.shards(ids, seconds, some))
     expected = hs.shards(ids, seconds, n)
     assert all(expected), [len(part) for part in expected]
-    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-n", "0", "-p", "no:cacheprovider", "-m"]
-    runs = [
-        subprocess.Popen([*command, parts, "--shard", "%d/%d" % (i, n)], cwd=ROOT, stdout=subprocess.PIPE, text=True)
-        for i in range(1, n + 1)
-    ]
-    got = [[line for line in run.communicate()[0].splitlines() if "::" in line] for run in runs]
-    assert [run.returncode for run in runs] == [0] * n
     assert got == expected
 
 
@@ -188,18 +213,12 @@ def test_the_parts_and_the_engine_jobs_run_every_browser_test_once():
     """Expand the workflow's actual engine matrix and pytest selections: each job collects only its engine's tests,
     and the Chromium parts and both engine jobs account for every browser test exactly once."""
     found = browser_jobs()
-    parts = Counter(collected("-m", marker_expression(found["part"])))
-    engine_job = found["engines"]
-    expression = marker_expression(engine_job)
-    partition = parts.copy()
-    assert parts
-    for engine in ci_engines(engine_job):
-        selection = expression.replace("${{ matrix.engine }}", engine)
-        assert selection == f"browser and {engine}", (engine, selection)
-        tests = Counter(collected("-m", selection))
-        assert tests, (engine, selection)
-        partition.update(tests)
-    assert partition == Counter(collected("-m", "browser"))
+    expression = marker_expression(found["engines"])
+    engines = [expression.replace("${{ matrix.engine }}", engine) for engine in ci_engines(found["engines"])]
+    assert sorted(engines) == ["browser and firefox", "browser and webkit"]
+    jobs_of = {chosen: ci_selections()["-m", chosen] for chosen in [marker_expression(found["part"]), *engines]}
+    assert all(jobs_of.values()), {chosen: len(ids) for chosen, ids in jobs_of.items()}
+    assert Counter(nodeid for ids in jobs_of.values() for nodeid in ids) == Counter(ci_selections()["-m", "browser"])
 
 
 def test_a_class_carries_the_marker_of_the_engine_it_selects(pytester):

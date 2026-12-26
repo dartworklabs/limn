@@ -16,14 +16,16 @@ queries and applies the resulting position facts.
 """
 
 import re
-from bisect import bisect_right
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property
-from typing import Any, Literal, TypeAlias, final
+from itertools import accumulate
+from typing import Any, Literal, TypeAlias, final, overload
 
 from limn.pins.location.mapping import (
+    STRETCH_CELLS,
     TOKEN_RE,
     TokenWeights,
     anchor_holds,
@@ -38,9 +40,14 @@ from limn.pins.location.mapping import (
     score_range,
     strip_comment,
 )
+from limn.pins.location.rows_rules import SameRows, same_rows
+from limn.pins.location.words_rules import SURE_CELLS, LineText, SureStretch
 from limn.pins.model import LineSpan, OpenPin, Pin, Record
 from limn.pins.suggestion import suggestion_of
 from limn.pins.thread import rev_after
+from limn.platform.paragraph_parts import holds_paragraphs
+from limn.platform.tex_code import OPTION
+from limn.platform.text import SourceLine
 from limn.platform.values import is_finite_num
 
 # One stored pin record as JSON gives it (estimation still reads the record).
@@ -254,6 +261,14 @@ SETTLE_CELLS = 250_000
 # The most steps telling whose rewording a line is (_Rewordings) takes for one pin, each a run of pieces looked up on one
 # line: a tenth or two of a second. Past it the pin is lost.
 REWORDING_STEPS = 2_000_000
+# The most reading a diff's stretches as words may cost for all its pins (_Stretches), in pairs of equal words looked at:
+# about a second.
+STRETCHES_CELLS = 5_000_000
+# What reading a line as words costs, and each of its characters.
+LINE_COST = 100
+CHARACTER_COST = 2
+# The most new lines between a range and a line of its own that are read before the range takes that line in (_with_own).
+OWN_REACH = 100
 # The most lines, old and new, of a replaced stretch whose new lines are read for the range's text (_text_kept).
 GROWN_LINES = 1000
 # How a line starts that a source keeps as a comment: LaTeX, Typst, and a Python script or a Markdown heading.
@@ -262,12 +277,48 @@ COMMENT_STARTS = ("%", "//", "#")
 # A whole number that divides by every n up to 16, so that two lines that share as much are exactly as near.
 RUN_WEIGHT = 720_720
 
-_OPTION_RE = re.compile(r"\[[^\]]*\]")
+_OPTION_RE = re.compile(OPTION)
 _COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
 # What two versions of a line are compared by (_Likeness): its numbers and its words, short ones and command names too.
 _PIECE_RE = re.compile(r"\d+(?:\.\d+)?|[^\W\d]+")
 # Stands before the first piece of a line: the word a row starts with names it, and says less further on.
 _LINE_START = "^"
+
+
+@final
+class _Passage:
+    """The norm()-ed lines of one version of a file, with what every pin looks for in them read once."""
+
+    def __init__(self, lines: Sequence[str]) -> None:
+        """The version's lines, norm()-ed already."""
+        self.lines: Sequence[str] = lines
+
+    @cached_property
+    def text(self) -> str:
+        """The lines joined with one space each."""
+        return " ".join(self.lines)
+
+    @cached_property
+    def starts(self) -> Sequence[int]:
+        """Where each line starts in text."""
+        return [0, *accumulate(len(line) + 1 for line in self.lines)][:-1]
+
+    @cached_property
+    def spots(self) -> Mapping[str, Sequence[int]]:
+        """The 0-based lines that hold each text."""
+        spots: dict[str, list[int]] = {}
+        for i, line in enumerate(self.lines):
+            spots.setdefault(line, []).append(i)
+        return spots
+
+    def times(self, block: Sequence[str]) -> int | None:
+        """At how many places block, one line or more, stands line by line. None when its rarest line stands at so many
+        that comparing the block at each takes more than SETTLE_CELLS lines: the search runs under the pin lock."""
+        rare = min(range(len(block)), key=lambda i: len(self.spots.get(block[i], ())))
+        starts = [i - rare for i in self.spots.get(block[rare], ()) if i >= rare]
+        if len(starts) * len(block) > SETTLE_CELLS:
+            return None
+        return sum(list(self.lines[i : i + len(block)]) == list(block) for i in starts)
 
 
 @dataclass(frozen=True)
@@ -280,6 +331,16 @@ class LineDiff:
     pairs: Sequence[int | None]
     once: Sequence[bool]
     alone: Sequence[bool]
+
+    @cached_property
+    def before(self) -> _Passage:
+        """The previous lines, norm()-ed."""
+        return _Passage([norm(line) for line in self.prev])
+
+    @cached_property
+    def after(self) -> _Passage:
+        """The lines now, norm()-ed."""
+        return _Passage([norm(line) for line in self.now])
 
     @cached_property
     def replaced(self) -> Set[int]:
@@ -300,21 +361,194 @@ class LineDiff:
         return self.once[i] and pair is not None and self.alone[pair]
 
     @cached_property
-    def enclosed(self) -> Sequence[bool]:
-        """Whether each previous line stands between two lines the diff kept, or the file's first or last line in both
-        versions, with every line from one to the other paired with the next one of now. Nothing there changed, so
-        the line is the one it was however often its text occurs. Counted in one pass each way for all the pins."""
-        pairs, size = self.pairs, len(self.pairs)
-        before = [pair is not None and (self.kept(i) or i == pair == 0) for i, pair in enumerate(pairs)]
-        behind = [
-            pair is not None and (self.kept(i) or (i == size - 1 and pair == len(self.now) - 1))
-            for i, pair in enumerate(pairs)
+    def origin(self) -> Mapping[int, int]:
+        """The previous line each paired line of now was."""
+        return {j: i for i, j in enumerate(self.pairs) if j is not None}
+
+    @cached_property
+    def places(self) -> Sequence[int]:
+        """The paired lines of now, in order."""
+        return sorted(self.origin)
+
+    @cached_property
+    def certain(self) -> Sequence[int]:
+        """The previous lines the diff kept (kept), in order."""
+        return [
+            i
+            for i, (once, j) in enumerate(zip(self.once, self.pairs, strict=True))
+            if once and j is not None and self.alone[j]
         ]
+
+    @cached_property
+    def named(self) -> Mapping[int, int]:
+        """The line of now that each previous line is certain to be: the lines the diff kept, and those that only their
+        values were changed in, told by the name of the row or by the rest of the line (_same_rows)."""
+        return {**self._sure, **self._same_rows.lines}
+
+    @cached_property
+    def _sure(self) -> Mapping[SourceLine, SourceLine]:
+        """The lines the diff kept (certain) and where they are."""
+        return {SourceLine(i): SourceLine(j) for i in self.certain if (j := self.pairs[i]) is not None}
+
+    @cached_property
+    def _same_rows(self) -> SameRows:
+        """What the names of rows tell of the lines the diff did not keep (same_rows)."""
+        prev, now = ([LineText(line) for line in lines] for lines in (self.prev, self.now))
+        return same_rows(prev, now, self._sure)
+
+    @cached_property
+    def left(self) -> Set[int]:
+        """The written previous lines that are certainly not there any more: the rows whose name is gone (SameRows), and
+        the lines of which the named lines on both sides are next to one another now, with nothing but blank lines
+        between them, when no line that came without a name is nearer to such a line than to any other (_Likeness): it
+        did not move and change at once. Only the former when telling so takes too long."""
+        gone = self._same_rows.gone
+        left: set[int] = set()
+        above, start = -1, 0
+        for i in [*sorted(self.named), len(self.prev)]:
+            j = self.named[i] if i < len(self.prev) else len(self.now)
+            if i - above > 1 and start <= j and not any(line.strip() for line in self.now[start:j]):
+                left.update(k for k in range(above + 1, i) if self.prev[k].strip() and k not in gone)
+            above, start = i, j + 1
+        came = [
+            j for j, line in enumerate(self.now) if line.strip() and j not in self.origin and j not in self.named_from
+        ]
+        if not left or not came:
+            return left | gone
+        if sum(map(self.likeness.steps, came)) > REWORDING_STEPS:
+            return gone
+        for j in came:
+            near = self.likeness.near(j)
+            most = max(near.values(), default=0)
+            left.difference_update(k for k, much in near.items() if much == most and self.likeness.half(k, j))
+        return left | gone
+
+    @cached_property
+    def renamed(self) -> Mapping[int, Set[int]]:
+        """The rows whose name is at no line now, each with the lines it may be under another name (SameRows.renamed)."""
+        return {i: alike for i, alike in self._same_rows.renamed.items()}
+
+    @cached_property
+    def named_from(self) -> Mapping[int, int]:
+        """The same the other way: the previous line that a line of now is certain to have been."""
+        return {j: i for i, j in self.named.items()}
+
+    @cached_property
+    def heard(self) -> Mapping[int, int]:
+        """The same with the lines that words which may be no names would put somewhere (SameRows.perhaps)."""
+        return {**self._same_rows.perhaps, **self.named}
+
+    @cached_property
+    def heard_from(self) -> Mapping[int, int]:
+        """The same the other way."""
+        return {**{j: i for i, j in self._same_rows.perhaps.items()}, **self.named_from}
+
+    @cached_property
+    def _runs(self) -> Sequence[tuple[int, int, int, int]]:
+        """Each run of previous lines without a pair, in order (_unpaired)."""
+        return _unpaired(self.pairs, len(self.now))
+
+    def stretch(self, i: int) -> tuple[int, int, int, int]:
+        """The unpaired stretch of the previous lines around line i, which has no pair (all 0-based): its first and last
+        line, and the first and last line of now between the pairs on either side (last < first when the stretch was
+        deleted)."""
+        first, stop, first_now, stop_now = self._runs[bisect_right(self._runs, i, key=lambda run: run[0]) - 1]
+        assert first <= i < stop, "line %d has a pair" % i
+        return first, stop - 1, first_now, stop_now - 1
+
+    @cached_property
+    def stretches(self) -> "_Stretches":
+        """The words between the certain lines, read once for all the pins that follow by this diff."""
+        return _Stretches(self)
+
+    def is_enclosed(self, i: int) -> bool:
+        """Whether previous line i stands between two lines the diff kept, or the file's first or last line in both
+        versions, with every line from one to the other paired with the next one of now or written anew in its place
+        (_linked). Nothing there moved, so the line is the one it was however often its text occurs. Which lines were
+        written anew is read in the words of the whole file (_reworded), and only for a line that depends on it."""
+        if all(links[i] for links in self._linked_by_pairs):
+            return True
+        return all(links[i] for links in self._linked_at_most) and all(links[i] for links in self._linked)
+
+    def put_for(self, i: int) -> int | None:
+        """The one line of now that was written anew (_is_anew) where previous line i stood, which has no pair: the lines
+        around it are the ones that were there (_linked). None when more or less than one line changed there."""
+        first, last, first_now, last_now = self.stretch(i)
+        if (first, first_now) != (last, last_now) or not self.after.lines[first_now] or not self._is_anew(i, first_now):
+            return None
+        before, behind = self._linked
+        above = before[i - 1] if i else first_now == 0
+        below = behind[i + 1] if i + 1 < len(self.prev) else first_now == len(self.now) - 1
+        return first_now if above and below else None
+
+    def _is_anew(self, i: int, j: int) -> bool:
+        """Whether previous line i could have been written anew as line j of now: the text of i stands at fewer places than
+        before, and that of j at more, and neither is another line reworded (_reworded) or named (named). A line that
+        changed places with another leaves both as they were, and one that was sorted away and changed is nearer to
+        itself than to what stands in its place."""
+        if not self._is_new(i, j):
+            return False
+        if self.named.get(i, j) != j or self.named_from.get(j, i) != i or self._reworded is None:
+            return False
+        came_from, went_to = self._reworded
+        return i in came_from[j] if j in came_from else went_to.get(i, {j}) == {j}
+
+    def _is_new(self, i: int, j: int) -> bool:
+        """Whether the text of previous line i stands at fewer places than before, and that of line j of now at more."""
+        (before, after), old, new = (self.before.spots, self.after.spots), self.before.lines[i], self.after.lines[j]
+        return len(after.get(old, ())) < len(before[old]) and len(after[new]) > len(before.get(new, ()))
+
+    @cached_property
+    def _reworded(self) -> tuple[Mapping[int, Set[int]], Mapping[int, Set[int]]] | None:
+        """For each line that came and is a replaced one reworded, as far as words tell, the replaced lines that it is
+        nearest to (_Likeness) and shares half its words with; and the same the other way. None when telling so takes too
+        long."""
+        came = [j for j, text in enumerate(self.after.lines) if text and j not in self.origin]
+        if sum(map(self.likeness.steps, came)) > REWORDING_STEPS:
+            return None
+        came_from: dict[int, Set[int]] = {}
+        went_to: dict[int, set[int]] = {}
+        for j in came:
+            near = self.likeness.near(j)
+            most = max(near.values(), default=0)
+            nearest = {k for k, much in near.items() if much == most and self.likeness.half(k, j)}
+            if nearest:
+                came_from[j] = nearest
+            for k in nearest:
+                went_to.setdefault(k, set()).add(j)
+        return came_from, went_to
+
+    @cached_property
+    def _linked(self) -> tuple[Sequence[bool], Sequence[bool]]:
+        """For each previous line whether an unbroken run of lines leads from it up to a line the diff kept or to the first
+        line of both versions, and whether one leads down to such a line or the last: lines paired next to one another, and
+        as many new ones where others stood, when each was written anew there (_is_anew)."""
+        return self._links(self._is_anew)
+
+    @cached_property
+    def _linked_at_most(self) -> tuple[Sequence[bool], Sequence[bool]]:
+        """_linked, with every new line that may be written anew (_is_new) taken for such a one."""
+        return self._links(self._is_new)
+
+    @cached_property
+    def _linked_by_pairs(self) -> tuple[Sequence[bool], Sequence[bool]]:
+        """_linked, by the paired lines alone."""
+        return self._links(lambda i, j: False)
+
+    def _links(self, is_anew: Callable[[int, int], bool]) -> tuple[Sequence[bool], Sequence[bool]]:
+        """What _linked says, by who is_anew takes for a line written anew. Counted in one pass each way for all the
+        pins."""
+        pairs, size = list(self.pairs), len(self.pairs)
+        for first, stop, start, end in self._runs:
+            if stop - first == end - start and all(map(is_anew, range(first, stop), range(start, end))):
+                pairs[first:stop] = range(start, end)
+        before = [self.kept(i) or i == pair == 0 for i, pair in enumerate(pairs)]
+        behind = [self.kept(i) or (i == size - 1 and pair == len(self.now) - 1) for i, pair in enumerate(pairs)]
         for i in range(1, size):
             before[i] = before[i] or (before[i - 1] and _next_to(pairs, i - 1, i))
         for i in range(size - 2, -1, -1):
             behind[i] = behind[i] or (behind[i + 1] and _next_to(pairs, i, i + 1))
-        return [a and b for a, b in zip(before, behind, strict=True)]
+        return before, behind
 
 
 def line_diff(prev: Sequence[str], now: Sequence[str]) -> LineDiff:
@@ -324,8 +558,31 @@ def line_diff(prev: Sequence[str], now: Sequence[str]) -> LineDiff:
 
 def line_pairs(prev: Sequence[str], now: Sequence[str]) -> list[int | None]:
     """For each line of prev the 0-based line of now it is paired with, or None - the pairing pick carries ranges by
-    (paired_lines), each unpaired run paired again within itself (pair_stretches)."""
-    return pair_stretches(prev, now, paired_lines(prev, now))
+    (paired_lines), each unpaired run paired again within itself (pair_stretches), and once more without regard to
+    spaces: a line that was indented is the same line. A run too long for that, such as a whole file indented, is
+    paired as paired_lines pairs a file."""
+    pairs = pair_stretches(prev, now, paired_lines(prev, now))
+    if None not in pairs:
+        return pairs
+    before, after = [norm(line) for line in prev], [norm(line) for line in now]
+    for first, last, start, stop in _unpaired(pairs, len(now)):
+        if (last - first) * (stop - start) > STRETCH_CELLS:
+            found = paired_lines(before[first:last], after[start:stop])
+            pairs[first:last] = [None if j is None else start + j for j in found]
+    return pair_stretches(before, after, pairs)
+
+
+def _unpaired(pairs: Sequence[int | None], size: int) -> list[tuple[int, int, int, int]]:
+    """Each run of previous lines without a pair as first, last + 1, and the lines of now between the pairs around it,
+    start, stop. size is len(now)."""
+    runs: list[tuple[int, int, int, int]] = []
+    first, start = 0, 0
+    for i, pair in enumerate([*pairs, size]):
+        if pair is not None:
+            if i > first:
+                runs.append((first, i, start, pair))
+            first, start = i + 1, pair + 1
+    return runs
 
 
 @final
@@ -348,6 +605,22 @@ class Previous:
             self._diff = line_diff(self.lines, self._now)
         return self._diff
 
+    def as_often(self, block: Sequence[str]) -> bool:
+        """Whether block (norm()-ed lines) stands in the file as read now, line by line, and at no fewer places than in
+        the copy. False when either is too much to count (_Passage.times)."""
+        before, after = self._before.times(block), self._after.times(block)
+        return before is not None and after is not None and after >= max(1, before)
+
+    @cached_property
+    def _before(self) -> _Passage:
+        """The copy's norm()-ed lines."""
+        return _Passage([norm(line) for line in self.lines])
+
+    @cached_property
+    def _after(self) -> _Passage:
+        """The same of the file as read now."""
+        return _Passage([norm(line) for line in self._now])
+
     @cached_property
     def passage(self) -> str:
         """The copy's norm()-ed lines joined with one space each, as _reflowed reads them."""
@@ -357,6 +630,41 @@ class Previous:
     def passage_now(self) -> str:
         """The same of the file as read now."""
         return " ".join(norm(line) for line in self._now)
+
+
+# What ended a line for str.splitlines() and is a character of its line for split_lines.
+_ENDS_NO_MORE = "\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+
+
+@final
+class NormedLines(Sequence[str]):
+    """The lines of a file as read now, each norm()-ed, worked out when one of them is first asked for: a write re-reads
+    every file with an open pin, and a pin of a file that has not changed asks for none."""
+
+    def __init__(self, now: Sequence[str]) -> None:
+        """The file as read now, one entry per line."""
+        self._now: Sequence[str] = now
+
+    @cached_property
+    def _all(self) -> list[str]:
+        """Every line norm()-ed."""
+        return [norm(line) for line in self._now]
+
+    def __len__(self) -> int:
+        """How many lines the file has."""
+        return len(self._now)
+
+    @overload
+    def __getitem__(self, index: int) -> str: ...
+    @overload
+    def __getitem__(self, index: slice) -> list[str]: ...
+    def __getitem__(self, index: int | slice) -> str | list[str]:
+        """The norm()-ed line at index, or a list of those in a slice, as a list gives them."""
+        return self._all[index]
+
+    def __iter__(self) -> Iterator[str]:
+        """The norm()-ed lines in order."""
+        return iter(self._all)
 
 
 @final
@@ -372,7 +680,11 @@ class EarlierCount:
 
     @cached_property
     def _pieces(self) -> list[tuple[int, str]]:
-        """Each line of the earlier count with today's number of the line it stands in; none when the two agree."""
+        """Each line of the earlier count with today's number of the line it stands in; none when the two agree. They
+        do in nearly every file, which its text as a whole tells without taking each line apart."""
+        text = "\n".join(self._now)
+        if text.count("\n") < len(self._now) and "\r" not in text and not any(end in text for end in _ENDS_NO_MORE):
+            return []
         found = [(n, piece) for n, line in enumerate(self._now, 1) for piece in (line + "\n").splitlines()]
         return found if len(found) != len(self._now) else []
 
@@ -398,7 +710,297 @@ def follow_by_diff(
     hi: int,
     diff: LineDiff | None = None,
     *,
-    nlines: Sequence[str] | None = None,
+    paragraphs: bool = False,
+) -> tuple[int, int] | None:
+    """Where lines lo..hi (1-based, inclusive) of prev - the file as the pin was last matched on it - are in now, or None:
+    the pin is lost. Rows whose values alone changed are told by their names (_by_names, ADR-0127). Any other range the
+    diff of whole lines answers for (_by_lines); where it cannot vouch for an answer, the words that are sure to have been
+    kept do (_by_words, ADR-0110). An answer that the names speak against is none (_says_otherwise).
+
+    A range of several lines is widened to those of its lines that the answer leaves out (_with_own).
+
+    paragraphs says that a line is a paragraph of a HWP or Word document. There a line is a thing, not a piece of a
+    figure or an equation: one that alone was written anew between lines that stayed is still the pinned one, whatever
+    it says now (_written_anew).
+
+    diff is line_diff(prev, now) when the caller already has it: a sync reads it once for all the pins of a file."""
+    if not 1 <= lo <= hi <= len(prev):
+        return None
+    diff = line_diff(prev, now) if diff is None else diff
+    place = _followed(prev, now, lo, hi, diff)
+    if lo < hi:
+        return _with_own(diff, lo - 1, hi - 1, place, paragraphs)
+    return _written_anew(diff, lo - 1) if place is None and paragraphs else place
+
+
+def _followed(prev: Sequence[str], now: Sequence[str], lo: int, hi: int, diff: LineDiff) -> tuple[int, int] | None:
+    """The answer of follow_by_diff by names, the diff of lines or words, before the range's own lines are counted."""
+    named = _by_names(diff, lo - 1, hi - 1)
+    if named is not None and not _is_beside_new(diff, named):
+        return named
+    place = _by_lines(prev, now, lo, hi, diff) or _by_words(diff, lo - 1, hi - 1)
+    if place is None or _says_otherwise(diff, lo - 1, hi - 1, place):
+        return named
+    # A row that was parted into two lines is on both, and its name on the first.
+    return place if named is None or place[0] <= named[0] <= named[1] <= place[1] else named
+
+
+@final
+class _Stretches:
+    """The stretches of a diff between two certain lines (LineDiff.certain) as words (SureStretch), each read when a pin
+    first asks. Together they cost at most STRETCHES_CELLS: the search runs under the pin lock."""
+
+    def __init__(self, diff: LineDiff) -> None:
+        """Nothing read yet."""
+        self._diff = diff
+        self._left = STRETCHES_CELLS
+        self._read: dict[tuple[int, int, bool], SureStretch | None] = {}
+
+    def carried(self, first: int, last: int) -> tuple[int, int] | None:
+        """Where the words of the previous lines first..last (0-based) are now, or None when they do not tell or reading
+        them would take too long. A range over a certain line is read with the stretches on both its sides.
+
+        Text that is now a comment is the range's only when nothing took its place: the old wording is often left as a
+        comment beside the new. So the stretch is read again without its comments, and when that tells nothing either, a
+        line beside the comment that is not one and is new leaves the pin lost."""
+        now = self._diff.now
+        place = self._place(first, last, False) or self._by_ends(first, last)
+        if place is None or any(map(_is_comment, self._diff.prev[first : last + 1])):
+            return place
+        if not all(_is_comment(line) for line in now[place[0] : place[1] + 1] if line.strip()):
+            return place
+        beside = (j for j in (place[0] - 1, place[1] + 1) if 0 <= j < len(now) and j not in self._diff.origin)
+        rewritten = any(now[j].strip() and not _is_comment(now[j]) for j in beside)
+        return self._place(first, last, True) or (None if rewritten else place)
+
+    def _by_ends(self, first: int, last: int) -> tuple[int, int] | None:
+        """Where a range too long to be read as a whole is, by its lines before its first certain line and after its last
+        alone, when one of its lines and at least half of them are certain. An end that is no certain line is where its own lines are carried, or,
+        with none there now, at the certain line. When its words do not tell and no line outside the range stands before
+        the next certain one, all that is new there took the place of the range's lines."""
+        diff, certain = self._diff, self._diff.certain
+        a, b = bisect_left(certain, first), bisect_right(certain, last) - 1
+        written = sum(1 for line in diff.prev[first : last + 1] if line.strip())
+        if a > b or 2 * (b - a + 1) < written or self._read_whole(first, last):
+            return None
+        top, bottom = diff.pairs[certain[a]] or 0, diff.pairs[certain[b]] or 0
+        if first < certain[a]:
+            above = certain[a - 1] if a else -1
+            fresh = range((diff.pairs[above] or 0) + 1 if a else 0, top)
+            top = self._end(first, certain[a] - 1, above + 1 == first, [*fresh, top])[0]
+        if last > certain[b]:
+            below = certain[b + 1] if b + 1 < len(certain) else len(diff.prev)
+            fresh = range(bottom + 1, (diff.pairs[below] or 0) if below < len(diff.prev) else len(diff.now))
+            bottom = self._end(certain[b] + 1, last, below - 1 == last, [*reversed(fresh), bottom])[1]
+        return None if top < 0 or bottom < 0 else (top, bottom)
+
+    def _read_whole(self, first: int, last: int) -> bool:
+        """Whether _place has read the stretch around first..last, so that its answer was the words' own."""
+        return self._read.get(self._around(first, last), None) is not None
+
+    def _around(self, first: int, last: int, uncommented: bool = False) -> tuple[int, int, bool]:
+        """The previous lines between the certain lines around first..last, as the first and the one past the last."""
+        certain = self._diff.certain
+        a, b = bisect_left(certain, first), bisect_right(certain, last)
+        return certain[a - 1] + 1 if a else 0, certain[b] if b < len(certain) else len(self._diff.prev), uncommented
+
+    def _end(self, first: int, last: int, alone: bool, places: Sequence[int]) -> tuple[int, int]:
+        """The lines now of the previous lines first..last, which end a range before or after its certain line. places are
+        the lines now from the certain line outside to the one inside, that one included; alone says that first..last
+        are all that stood there. (-1, -1) when nothing tells."""
+        said = next((j for j in places if self._diff.now[j].strip()), places[-1])
+        if said == places[-1]:
+            return said, said
+        return self._place(first, last, False) or ((said, said) if alone else (-1, -1))
+
+    def _place(self, first: int, last: int, uncommented: bool) -> tuple[int, int] | None:
+        """carried() by one reading of the stretch, with the comments that are there now left out if uncommented."""
+        diff = self._diff
+        key = top, below, _ = self._around(first, last, uncommented)
+        start = (diff.pairs[top - 1] or 0) + 1 if top else 0
+        if key not in self._read:
+            now = diff.now[start : (diff.pairs[below] or 0) if below < len(diff.prev) else len(diff.now)]
+            now = ["" if _is_comment(line) else line for line in now] if uncommented else now
+            self._read[key] = self._stretch(diff.prev[top:below], now)
+        stretch = self._read[key]
+        place = None if stretch is None else stretch.carried(SourceLine(first - top), SourceLine(last - top))
+        return None if place is None else (start + place[0], start + place[1])
+
+    def _stretch(self, old: Sequence[str], new: Sequence[str]) -> SureStretch | None:
+        """The lines of one stretch as words, or None when one side has none or comparing them takes more than may be
+        spent; what it takes is counted, and a line is not read before the count of lines says that it can fit."""
+        if not old or not new or len(old) * len(new) > SURE_CELLS:
+            return None
+        reading = sum(LINE_COST + CHARACTER_COST * len(line) for lines in (old, new) for line in lines)
+        if reading > self._left:
+            return None
+        self._left -= reading
+        stretch = SureStretch([LineText(line) for line in old], [LineText(line) for line in new])
+        if stretch.cells > min(SURE_CELLS, self._left):
+            return None
+        self._left -= stretch.cells
+        return stretch
+
+
+def _is_comment(line: str) -> bool:
+    """Whether line starts as a comment does in one of the sources a pin can be on (COMMENT_STARTS)."""
+    return line.lstrip().startswith(COMMENT_STARTS)
+
+
+def _by_words(diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
+    """The 1-based range the previous lines first..last (0-based) are on by their words, when the diff of whole lines does
+    not tell; None when the words do not either, or an end of the answer is a line outside the range reworded."""
+    place = diff.stretches.carried(first, last)
+    if place is None:
+        return None
+    rewordings = _Rewordings(diff, (first, last))
+    return None if any(rewordings.came_from_another(j) for j in place) else (place[0] + 1, place[1] + 1)
+
+
+def _by_names(diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
+    """The 1-based range the previous lines first..last (0-based) are on, told by names (LineDiff.named), those that left
+    the file (LineDiff.left) set aside. Where every line of them has one, in whatever order they stand now, as in a table
+    that was sorted anew; else from the first to the last, when these have one. None when the diff kept both ends, which
+    answers better, or when the lines there are not the range's alone: a named line of it stands elsewhere, or another
+    line there, named or reworded."""
+    if diff.pairs[first] is not None and diff.pairs[last] is not None:
+        return None
+    if diff.named.keys().isdisjoint(range(first, last + 1)):
+        return None
+    rows = [i for i in range(first, last + 1) if diff.prev[i].strip() and i not in diff.left]
+    places = [diff.named.get(i) for i in rows]
+    known = [j for j in places if j is not None]
+    if not rows or places[0] is None or places[-1] is None:
+        return None
+    top, bottom = min(known), max(known)
+    if len(known) < len(places) and (top, bottom) != (places[0], places[-1]):
+        return None
+    if any(not first <= diff.named_from.get(j, first) <= last for j in range(top, bottom + 1)):
+        return None
+    if bottom - top > last - first or len(known) < len(places):
+        rewordings = _Rewordings(diff, (first, last))
+        brought = (j for j in range(top, bottom + 1) if j not in diff.named_from and diff.now[j].strip())
+        if any(rewordings.came_from_another(j) for j in brought):
+            return None
+    return top + 1, bottom + 1
+
+
+def _written_anew(diff: LineDiff, i: int) -> tuple[int, int] | None:
+    """The 1-based place of previous line i (0-based), without a pair, when its text alone was replaced between two lines
+    that stayed (LineDiff.put_for). None when the text there is a line of another place, moved or reworded, or when the
+    pinned text itself went elsewhere."""
+    j = diff.put_for(i) if diff.pairs[i] is None else None
+    if j is None:
+        return None
+    return None if _Rewordings(diff, (i, i)).came_from_another(j) else (j + 1, j + 1)
+
+
+def _with_own(
+    diff: LineDiff, first: int, last: int, place: tuple[int, int] | None, paragraphs: bool
+) -> tuple[int, int] | None:
+    """The 1-based range place, where the previous lines first..last (0-based) were followed to, widened to the lines
+    beside it that are the range's own: their text stood nowhere else before and stands no more often now. Rows that
+    change places, and a row or a copy put in among them, pair one end of a table with a line inside it. A line is
+    taken in only when nothing stands between it and the range but lines of the range and new ones (_strangers), and no
+    more of these than lines that are won: a line that went into another paragraph does not bring that along.
+
+    A lost range (place None) is where its lines are when all of them stand, in whatever order, with nothing of another
+    between them and no more new lines than its own."""
+    block = diff.before.lines[first : last + 1]
+    own: set[int] = set()
+    for text in filter(None, dict.fromkeys(block)):
+        there, before = diff.after.spots.get(text, ()), diff.before.spots[text]
+        only = len(there) <= len(before) and first <= before[0] and before[-1] <= last
+        if only and (place is not None or len(there) == len(before)):
+            own.update(there)
+        elif place is None:
+            return None
+    rewordings = _Rewordings(diff, (first, last))
+    is_parted = paragraphs or "" in block
+    if place is None:
+        if not own:
+            return None
+        top, bottom = min(own), max(own)
+        strangers = _strangers(diff, rewordings, set(range(top, bottom + 1)) - own, is_parted)
+        return None if strangers is None or strangers > len(own) else (top + 1, bottom + 1)
+    top, bottom = place[0] - 1, place[1] - 1
+    above = _reach(diff, rewordings, top, sorted((j for j in own if j < top), reverse=True), is_parted)
+    return above + 1, _reach(diff, rewordings, bottom, sorted(j for j in own if j > bottom), is_parted) + 1
+
+
+def _reach(diff: LineDiff, rewordings: "_Rewordings", edge: int, own: Sequence[int], is_parted: bool) -> int:
+    """The line of now (0-based) that the range whose end is at edge goes to, by the lines of its own beyond it, the nearest
+    first (_with_own)."""
+    reached, at, strangers = edge, edge, 0
+    for won, j in enumerate(own, 1):
+        crossed = _strangers(diff, rewordings, range(min(at, j) + 1, max(at, j)), is_parted)
+        if crossed is None:
+            break
+        at, strangers = j, strangers + crossed
+        if strangers <= won:
+            reached = j
+    return reached
+
+
+def _strangers(diff: LineDiff, rewordings: "_Rewordings", places: Collection[int], is_parted: bool) -> int | None:
+    """How many of these lines of now (0-based) are new, or one more copy of a line of the range of rewordings. None when
+    one of them was a line outside the range: paired, named, of a text that stood outside only, or reworded; when one is
+    blank, which ends the paragraph or the table, and another is a stranger, unless is_parted: the range has such a line
+    itself, or an empty paragraph ends nothing; and for more than OWN_REACH new lines: the search runs under the pin
+    lock."""
+    first, last = rewordings.own
+    new, copies, is_over = 0, 0, False
+    for j in places:
+        was = diff.origin.get(j, diff.named_from.get(j))
+        text = diff.after.lines[j]
+        is_over = is_over or (not text and not is_parted)
+        if was is not None or not text:
+            if not first <= (first if was is None else was) <= last:
+                return None
+        elif text in diff.before.spots:
+            spots = diff.before.spots[text]
+            if bisect_left(spots, first) == bisect_right(spots, last):
+                return None
+            copies += 1
+        else:
+            new += 1
+            if new > OWN_REACH or rewordings.came_from_another(j):
+                return None
+    return None if is_over and new + copies else new + copies
+
+
+def _is_beside_new(diff: LineDiff, place: tuple[int, int]) -> bool:
+    """Whether the line above or below this 1-based range came in the save and no name tells what it was."""
+    around = (j for j in (place[0] - 2, place[1]) if 0 <= j < len(diff.now) and diff.now[j].strip())
+    return any(j not in diff.origin and j not in diff.named_from for j in around)
+
+
+def _says_otherwise(diff: LineDiff, first: int, last: int, place: tuple[int, int]) -> bool:
+    """Whether a name, also one that is not sure (LineDiff.heard), tells that the 1-based range place is not where the
+    previous lines first..last (0-based) are: it ends on a line that was another one outside the range. Where the diff did
+    not keep both ends itself, also when any line in it was, or when one of the range's own stands outside it, or when
+    the name of every row in the range is gone and nothing that only these rows had is there (LineDiff.renamed)."""
+    top, bottom = place[0] - 1, place[1] - 1
+    if (top, bottom) == (diff.pairs[first], diff.pairs[last]) and diff.once[first] and diff.once[last]:
+        return False
+    rows = [i for i in range(first, last + 1) if diff.prev[i].strip()]
+    if rows and all(i in diff.renamed and not any(top <= j <= bottom for j in diff.renamed[i]) for i in rows):
+        return True
+    if diff.pairs[first] is not None and diff.pairs[last] is not None:
+        ends, own = [top, bottom], range(0)
+    else:
+        ends, own = range(top, bottom + 1), range(first, last + 1)
+    return any(not first <= diff.heard_from.get(j, first) <= last for j in ends) or any(
+        not top <= diff.heard.get(i, top) <= bottom for i in own
+    )
+
+
+def _by_lines(
+    prev: Sequence[str],
+    now: Sequence[str],
+    lo: int,
+    hi: int,
+    diff: LineDiff | None = None,
 ) -> tuple[int, int] | None:
     """Where lines lo..hi (1-based, inclusive) of prev - the file as the pin was last matched on it - are in now, or
     None when the line diff cannot vouch for an answer: the pin is lost.
@@ -417,17 +1019,16 @@ def follow_by_diff(
     a line, (2) a line of mostly the same words that replaced a line occurring once and is no line outside the range
     reworded, or (3) the diff's own answer, every line of the range paired and each one's run of paired neighbours,
     reaching at most RUN_REACH lines past the range, holding such a line, or (4) the diff's own answer, every line of
-    the range between two such lines with nothing changed from one to the other (LineDiff.enclosed). A figure replaced
+    the range between two such lines with nothing changed from one to the other (LineDiff.is_enclosed). A figure replaced
     in place pairs only its structure lines, which every figure holds, and is lost, unless its whole text stands at one
-    other place: two figures that changed places (_moved). The caller can share line_diff(prev, now) and now's
-    normalised lines across a file's pins."""
+    other place: two figures that changed places (_moved). The caller can share line_diff(prev, now) across a file's
+    pins."""
     if not 1 <= lo <= hi <= len(prev):
         return None
     diff = line_diff(prev, now) if diff is None else diff
     if diff.pairs[lo - 1] is None or diff.pairs[hi - 1] is None:
         block = [norm(line) for line in prev[lo - 1 : hi]]
-        fresh = [norm(line) for line in now] if nlines is None else nlines
-        reflow = _reflowed(block, fresh)
+        reflow = _reflowed(block, diff.after)
         if reflow == "ambiguous":
             return None
         if reflow is not None:
@@ -438,48 +1039,39 @@ def follow_by_diff(
                 pair is not None and pair < end for pair in diff.pairs[hi:]
             ):
                 return None
-            before = " ".join(norm(line) for line in prev)
-            text = " ".join(block)
-            original = before.find(text)
-            return reflow if before.find(text, original + 1) < 0 else None
+            before, text = diff.before.text, " ".join(block)
+            return reflow if before.find(text, before.find(text) + 1) < 0 else None
     paired = any(pair is not None for pair in diff.pairs[lo - 1 : hi])
-    if not paired and (moved := _moved(diff, lo - 1, hi - 1, nlines)) is not None:
+    if not paired and (moved := _moved(diff, lo - 1, hi - 1)) is not None:
         return moved
     carried = _carried(prev, now, diff, lo - 1, hi - 1)
-    return _moved(diff, lo - 1, hi - 1, nlines) if carried is None and paired else carried
+    return _moved(diff, lo - 1, hi - 1) if carried is None and paired else carried
 
 
-def _reflowed(block: list[str], nlines: Sequence[str]) -> tuple[int, int] | Literal["ambiguous"] | None:
-    """The 1-based complete lines now holding the same passage with different line breaks. Both inputs are
-    normalised line by line. Joining with one space preserves blank lines as paragraph barriers. A duplicate,
-    including an overlapping copy, must not fall through to a weaker partial match. Substrings of larger lines
-    cannot replace a whole range."""
+def _reflowed(block: list[str], passage: _Passage) -> tuple[int, int] | Literal["ambiguous"] | None:
+    """The 1-based complete lines of passage holding the same text as block (norm()-ed lines) with different line breaks.
+    Joining with one space preserves blank lines as paragraph barriers. A duplicate, including an overlapping copy, must
+    not fall through to a weaker partial match. Substrings of larger lines cannot replace a whole range."""
     if not block or any(not line for line in block):
         return None
     text = " ".join(block)
-    current = " ".join(nlines)
-    start = current.find(text)
+    start = passage.text.find(text)
     if start < 0 or len(_words(text)) < REFLOW_MIN_WORDS:
         return None
-    if current.find(text, start + 1) >= 0:
+    if passage.text.find(text, start + 1) >= 0:
         return "ambiguous"
     stop = start + len(text)
-    offset = 0
-    lo = 0
-    for hi, line in enumerate(nlines, 1):
-        if offset == start:
-            lo = hi
-        offset += len(line)
-        if offset >= stop:
-            if not lo or offset != stop:
-                return None
-            candidate = list(nlines[lo - 1 : hi])
-            # A new break can turn inline text into a source comment or expose words previously in a comment.
-            if candidate == block or any("%" in t or "//" in t or t.startswith("#") for t in block + candidate):
-                return None
-            return lo, hi
-        offset += 1
-    return None
+    first = bisect_left(passage.starts, start)
+    last = bisect_left(passage.starts, stop) - 1
+    if first == len(passage.starts) or passage.starts[first] != start:
+        return None
+    if passage.starts[last] + len(passage.lines[last]) != stop:
+        return None
+    candidate = list(passage.lines[first : last + 1])
+    # A new break can turn inline text into a source comment or expose words previously in a comment.
+    if candidate == block or any("%" in t or "//" in t or t.startswith("#") for t in block + candidate):
+        return None
+    return first + 1, last + 1
 
 
 def _carried(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
@@ -500,7 +1092,7 @@ def _carried(prev: Sequence[str], now: Sequence[str], diff: LineDiff, first: int
         diff.once[i] and _replaced_alike(prev, now, pairs, i, settled, rewordings) for i in lines
     )
     if not trusted and settled == (start, end) and all(pairs[i] is not None for i in lines):
-        trusted = all(diff.enclosed[i] for i in lines) or _runs_anchored(diff, first, last)
+        trusted = all(map(diff.is_enclosed, lines)) or _runs_anchored(diff, first, last)
     return (s + 1, e + 1) if trusted else None
 
 
@@ -559,20 +1151,6 @@ def _counts(lines: Sequence[str]) -> dict[str, int]:
 def _matched(prev: Sequence[str], now: Sequence[str], old: tuple[int, int], shift: int) -> int:
     """How many lines of prev[old] (0-based, inclusive) stand as they are in now, shift lines away."""
     return sum(1 for j in range(old[0], old[1] + 1) if now[j + shift] == prev[j])
-
-
-def _stretch(pairs: Sequence[int | None], i: int, size: int) -> tuple[int, int, int, int]:
-    """The unpaired stretch of prev around line i (0-based): its first and last line, and the first and last line of now
-    between the pairs on either side (last < first when the stretch was deleted). size is len(now)."""
-    a = i
-    while a >= 0 and pairs[a] is None:
-        a -= 1
-    b = i
-    while b < len(pairs) and pairs[b] is None:
-        b += 1
-    left = pairs[a] if a >= 0 else None
-    right = pairs[b] if b < len(pairs) else None
-    return a + 1, b - 1, 0 if left is None else left + 1, size - 1 if right is None else right - 1
 
 
 @dataclass(frozen=True)
@@ -706,19 +1284,12 @@ class _Rewordings:
         self.own = own
         self._diff = diff
         self._left = REWORDING_STEPS
-        self._around: list[tuple[int, int, int, int]] = []
         self._answers: dict[int, bool] = {}
         self._grown: dict[tuple[int, int, int, int], tuple[int, int] | None] = {}
 
     def stretch(self, i: int) -> tuple[int, int, int, int]:
-        """_stretch around line i of prev. The two asked for last are remembered, one around the range and one around
-        the line compared with it: walking a long one again for each of its lines would take longer than the
-        comparisons that are bounded."""
-        around = next((known for known in self._around if known[0] <= i <= known[1]), None)
-        if around is None:
-            around = _stretch(self._diff.pairs, i, len(self._diff.now))
-        self._around = [around, *(known for known in self._around if known != around)][:2]
-        return around
+        """The unpaired stretch around line i of prev (LineDiff.stretch)."""
+        return self._diff.stretch(i)
 
     @cached_property
     def _alone(self) -> bool:
@@ -733,6 +1304,22 @@ class _Rewordings:
         if j not in self._answers:
             self._answers[j] = self._anothers(self.stretch(i), j)
         return self._answers[j] or self._left <= 0
+
+    def came_from_another(self, j: int) -> bool:
+        """of_another for a line j of now wherever it stands: a line paired with one of prev is another's when that one
+        is outside the range."""
+        at = self._diff.origin
+        if j in at:
+            return not self.own[0] <= at[j] <= self.own[1]
+        if self._alone:
+            return False
+        places = self._diff.places
+        n = bisect_left(places, j)
+        before = places[n - 1] if n else None
+        i = 0 if before is None else at[before] + 1
+        if i < len(self._diff.pairs) and self._diff.pairs[i] is None:
+            return self.of_another(i, j)
+        return self._anothers((i, i - 1, 0 if before is None else before + 1, j), j) or self._left <= 0
 
     def grown(self, i: int) -> tuple[int, int] | None:
         """The first and last line of now (0-based) that hold the text of the range's lines around line i, when more lines
@@ -961,9 +1548,9 @@ def _next_to(pairs: Sequence[int | None], a: int, b: int) -> bool:
     return pa is not None and pb is not None and pb == pa + 1
 
 
-def _moved(diff: LineDiff, first: int, last: int, nlines: Sequence[str] | None) -> tuple[int, int] | None:
+def _moved(diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
     """Where the range first..last (0-based) of the previous lines went as a whole: the one place of now where its text
-    stands, line by line (norm()-ed; nlines are now's lines so, when the caller has them), as a 1-based range. None when
+    stands, line by line (norm()-ed), as a 1-based range. None when
     it stands nowhere or at several places.
 
     The text must hold a line that occurs once among the previous lines, so that it stood nowhere else before: a line
@@ -972,11 +1559,10 @@ def _moved(diff: LineDiff, first: int, last: int, nlines: Sequence[str] | None) 
     under the pin lock."""
     if not any(diff.once[first : last + 1]):
         return None
-    old = [norm(line) for line in diff.prev[first : last + 1]]
-    fresh = [norm(line) for line in diff.now] if nlines is None else nlines
+    old, fresh = diff.before.lines[first : last + 1], diff.after.lines
     key = next(i for i in range(first, last + 1) if diff.once[i]) - first
     n = len(old)
-    starts = [j - key for j, t in enumerate(fresh) if t == old[key] and key <= j <= len(fresh) - n + key]
+    starts = [j - key for j in diff.after.spots.get(old[key], ()) if key <= j <= len(fresh) - n + key]
     if len(starts) * n > SETTLE_CELLS:
         return None
     hits = [s for s in starts if all(fresh[j] == old[j - s] for j in range(s, s + n))]
@@ -1057,7 +1643,7 @@ def find_anchor(
             or (reach == 1 and not any(i + 1 < len(nlines) and nlines[i + 1] == tail for i in heads))
         )
     ):
-        reflow = _reflowed([head] if reach == 0 else [head, tail], nlines)
+        reflow = _reflowed([head] if reach == 0 else [head, tail], _Passage(nlines))
         if reflow == "ambiguous":
             return None
         if reflow is not None:
@@ -1212,7 +1798,7 @@ def _applied(text: str, nlines: Sequence[str], span: LineSpan, prev: Previous) -
     above = max((pair for pair in pairs[: span.lo - 1] if pair is not None), default=-1)
     below = min((pair for pair in pairs[span.hi :] if pair is not None), default=len(nlines))
     between = nlines[above + 1 : below]
-    place = _standing(block, between) or _reflowed(block, between)
+    place = _standing(block, between) or _reflowed(block, _Passage(between))
     if place is None or place == "ambiguous":
         return None
     first, last = above + place[0], above + place[1]
@@ -1274,6 +1860,7 @@ def resync(
     earlier: EarlierCount | None = None,
     *,
     renamed: bool = False,
+    stood: Previous | None = None,
 ) -> OpenPin | None:
     """Open line pin `pin`, placed at span (its core.place), re-matched against its file as read now - the file at
     path (where the pin's file is found today, ADR-0006), its lines, their normalised form nlines and its mtime.
@@ -1284,16 +1871,16 @@ def resync(
       file's kind, limn.pins.location.mapping.comment_marker) - never from a file the record does not name (path differs
       from the stored file: it may be a guess).
     - A pin that selected only blank lines (empty anchor) has nothing to follow.
-    - When the file is not newer than synced_at the pin is left alone - unless path is another file than the stored
+    - When the file still has the time synced_at the pin is left alone - unless path is another file than the stored
       one (a moved checkout: synced_at was measured on the old file) and the anchor no longer holds at lo, or the pin
       was numbered by an earlier release's count of the file's lines (earlier, the same file by that count): then it
       gets today's numbers of the same text (_recounted).
     - Otherwise prev - the file's lines as the pin was last matched on them, when the caller kept them, diffed
       against lines (Previous) - is followed if the pin is not lost, the record is not moved and its anchor stands in
       prev at lo..hi: to the pin's own suggested edit when that was put in as it was suggested (_applied), else by the
-      diff (follow_by_diff). The anchor is then taken again from the lines it follows to. Without such a copy the
-      anchor is looked up
-      (find_anchor), with the words of the pin's quote weighed by weigh only for a pin placed by a pick (via): an edit
+      diff (follow_by_diff). The anchor is then taken again from the lines it follows to. A lost pin is
+      back where the diff from stood - the version it stood on last, when that is known - finds its text unchanged
+      (_returned). Without such a copy, or when a lost pin's text is not back, the anchor is looked up (find_anchor), with the words of the pin's quote weighed by weigh only for a pin placed by a pick (via): an edit
       of lo/hi drops via and keeps a quote of the old place. An anchor not found is looked up once more by the count of
       an earlier release (earlier), whose lines may be pieces of today's. The anchor is taken again there only on an
       exact match (Found.exact). Moved lines or a lost anchor bump rev; a re-match on a moved record writes path into
@@ -1316,19 +1903,25 @@ def resync(
     if not anchor:  # a pin that selected only blank lines has no anchor to follow
         return OpenPin.from_record({**_found_again(pin), "synced_at": mtime}) if back and not moved else None
     synced_at = pin.core.synced_at if pin.core.synced_at is not None else 0
-    if synced_at >= mtime and not renamed and (not moved or anchor_holds(anchor, span.lo, nlines)):
+    same = synced_at >= mtime and anchor_holds(anchor, span.lo, nlines) if moved else synced_at == mtime
+    if same and not renamed:
         return None if earlier is None else _recounted(pin, span, anchor, lines, nlines, path, earlier)
     out = dict(pin.record)
     stale = bool(pin.core.stale) and not back
     copy = prev if (renamed or not moved) and not stale and prev is not None else None
     if copy is not None and not anchor_stands(anchor, span.lo, span.hi, copy.lines):
         copy = None
+    returned = None
+    if stale and not moved and stood is not None and anchor_stands(anchor, span.lo, span.hi, stood.lines):
+        returned = _returned(stood, span, lines, nlines)
     suggested = suggestion_of(pin.record.get("suggest"))
     applied = None if suggested is None or copy is None else _applied(suggested.text, nlines, span, copy)
-    if applied is not None:
+    if returned is not None:
+        found = returned
+    elif applied is not None:
         found = Found(applied[0], applied[1], True)
     elif copy is not None:
-        carried = follow_by_diff(copy.lines, lines, span.lo, span.hi, copy.diff, nlines=nlines)
+        carried = follow_by_diff(copy.lines, lines, span.lo, span.hi, copy.diff, paragraphs=holds_paragraphs(path))
         found = None if carried is None else Found(carried[0], carried[1], True)
     else:
         quote = _text(pin.record.get("quote"))
@@ -1355,6 +1948,21 @@ def resync(
         out["name"] = path.rpartition("/")[2]  # what a card shows
     out["synced_at"] = mtime
     return OpenPin.from_record(out)
+
+
+def _returned(stood: Previous, span: LineSpan, lines: Sequence[str], nlines: Sequence[str]) -> Found | None:
+    """Where the text of a lost pin is again in the file as read now (lines, and nlines, the same norm()-ed), None when it
+    is not. stood is the version the pin stood on last, at span.
+
+    The diff from that version tells which lines are the pin's among lines like them, as it would have had the text
+    never gone. The pin has been lost since, so nothing but its whole text as it was brings it back: a block that begins
+    and ends alike may have come in its place. The files are not compared while the text stands at fewer places than it
+    did: it is not back."""
+    was = [norm(line) for line in stood.lines[span.lo - 1 : span.hi]]
+    if not stood.as_often(was):
+        return None
+    place = follow_by_diff(stood.lines, lines, span.lo, span.hi, stood.diff)
+    return Found(*place, True) if place is not None and list(nlines[place[0] - 1 : place[1]]) == was else None
 
 
 def lose_file(pin: OpenPin) -> OpenPin | None:

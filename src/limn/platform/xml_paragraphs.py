@@ -48,8 +48,9 @@ Atom: TypeAlias = Written | Fixed
 @dataclass
 class Run:
     """One run of a paragraph: the offsets of its start tag and of what follows it, the prefix of its element's name,
-    and the byte ranges of its properties element and of the colour in it, when it has them. marks says that its look is
-    that of a mark or a link in a Word paragraph and not of the paragraph's text."""
+    and the byte ranges of its properties element, of the colour in it and of the record of its look before a tracked
+    change, when it has them. marks says that its look is that of a mark or a link in a Word paragraph and not of the
+    paragraph's text, inserted that it was put or moved in while changes were tracked."""
 
     start: int
     inner: int
@@ -58,6 +59,8 @@ class Run:
     style_inner: int | None = None  # where the properties' content begins; None for an element without content
     colour: tuple[int, int] | None = None
     marks: bool = False
+    former: tuple[int, int] | None = None
+    inserted: bool = False
 
 
 @dataclass
@@ -89,6 +92,7 @@ class XmlParagraph:
     atoms: list[Atom] = field(default_factory=list)
     runs: list[Run] = field(default_factory=list)
     properties: tuple[int, int] | None = None  # the bytes of Word's paragraph properties element
+    former: tuple[int, int] | None = None  # of the record of its properties before a tracked change
     breaks_section: bool = False  # Word keeps a section's page settings in its last paragraph
     open_end: bool = False  # a field, a tracked change or a bound content control goes on behind it
     link: Link | None = None  # the one the walk is in

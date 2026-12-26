@@ -1,9 +1,9 @@
 """The Trash (pins.dropped.jsonl) and clear (docs/handbook/domain.md §전이와 할 수 있는 쪽, docs/handbook/api.md §휴지통).
 
 A dropped pin stays restorable for trash_days, counted from dropped_at (local time, like every *_at string). Reading
-never writes: GET /api/pins/dropped hides expired entries and copies of live pins; the file is pruned at startup,
-by independent sixty-second maintenance, on drop/restore, and by the owner's permanent delete. An entry without a readable
-dropped_at is kept unless its id is live - its age cannot be known, and guessing would delete data. ids stay reserved
+never writes: GET /api/pins/dropped hides expired entries and copies of live pins. Only upkeep, at startup and every
+sixty seconds, deletes expired entries from the file, a while after it first found them so (limn.pins.retention.due_now):
+the clock may be wrong. An entry without a readable dropped_at is kept unless its id is live - its age cannot be known, and guessing would delete data. ids stay reserved
 in pins.seq, so a purged number is never reused.
 
 Every write of the Trash happens under the pin store's lock. The irreversible operations (purge, clear) leave a
@@ -19,7 +19,7 @@ from limn.pins.context import Event, Json, PinContext, load_pin, typed_actor
 from limn.pins.model import DonePin, OpenPin, Pin, PinNotFound, ReviewPin, TrashedPin, parse_pin
 from limn.pins.pages import page_fields_kept
 from limn.pins.retention import unexpired, without_live_shadows
-from limn.pins.store import log_expired, pin_index
+from limn.pins.store import pin_index
 from limn.pins.trash.rules import (
     AlreadyLive,
     NotInTrash,
@@ -45,19 +45,15 @@ def _without(entries: Sequence[TrashedPin], pid: int) -> list[TrashedPin]:
 def _rewrite_trash(
     ctx: PinContext, entries: Sequence[TrashedPin], bad: list[int], pid: int, dropped: Sequence[TrashedPin] = ()
 ) -> None:
-    """Replace the Trash, read as (entries, bad), with its entries without the copies of pin pid and those past their
-    days, then dropped; log how many went for their age (log_expired). Callers hold the lock."""
-    others = _without(entries, pid)
-    keep = _live_trash(ctx, others)
-    ctx.store.write_dropped([*keep, *dropped], bad)
-    log_expired(len(others) - len(keep), ctx.trash_days)
+    """Replace the Trash, read as (entries, bad), with its entries without the copies of pin pid, then dropped. Entries
+    past their days stay: upkeep deletes them (limn.pins.retention.due_now). Callers hold the lock."""
+    ctx.store.write_dropped([*_without(entries, pid), *dropped], bad)
 
 
 def drop_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | PinNotFound | VerdictByAgent:
     """Removes a pin from pins.jsonl and moves it to the Trash (pins.dropped.jsonl). restore brings the same id back.
 
-    The author is told when someone else deletes their pin (a `dropped` event, with [Restore] in the viewer). Expired
-    Trash entries are purged in the same write. An agent's drop of a verdict pin is refused and writes nothing
+    The author is told when someone else deletes their pin (a `dropped` event, with [Restore] in the viewer). An agent's drop of a verdict pin is refused and writes nothing
     (VerdictByAgent, D16). The Trash copy of a line pin on a document without pages has no page field (ctx.has_pages,
     limn.pins.pages)."""
     require_authority(actor, ctx.authority_scope, "drop", pid)
@@ -95,7 +91,8 @@ def drop_pin(ctx: PinContext, pid: int, actor: PostAuthority) -> TrashedPin | Pi
 def restore_pin(
     ctx: PinContext, pid: int, actor: PostAuthority
 ) -> OpenPin | ReviewPin | DonePin | NotInTrash | AlreadyLive | VerdictByAgent:
-    """Writes to pins.jsonl first, then removes its Trash copy. An interrupted restore may leave both copies;
+    """Writes to pins.jsonl first, then removes its Trash copy. An interrupted restore may leave both copies, and so
+    does one whose Trash cannot be written, which is answered as the restore it is (PinStore.tidy_trash);
     retry returns AlreadyLive as before and removes that shadow copy. An agent's restore of a verdict pin is refused and
     writes nothing (VerdictByAgent, D16)."""
     require_authority(actor, ctx.authority_scope, "restore", pid)
@@ -110,7 +107,7 @@ def restore_pin(
             if any(entry.pin.core.id == pid for entry in old):
                 ctx.store.write_dropped(_without(old, pid), bad)
             return result
-        _rewrite_trash(ctx, old, bad, pid)
+        ctx.store.tidy_trash(lambda: _rewrite_trash(ctx, old, bad, pid))
         return result
 
 

@@ -13,8 +13,17 @@ from typing import Any, NamedTuple, Protocol, TypeAlias, final
 
 from limn.pins.location import position
 from limn.pins.location.copies_store import SyncedCopies
-from limn.pins.location.mapping import TokenWeights, norm, pin_rel_path
-from limn.pins.location.position import EarlierCount, EstContext, Previous, follow_by_diff, line_diff, lose_file, resync
+from limn.pins.location.mapping import TokenWeights, pin_rel_path
+from limn.pins.location.position import (
+    EarlierCount,
+    EstContext,
+    NormedLines,
+    Previous,
+    follow_by_diff,
+    line_diff,
+    lose_file,
+    resync,
+)
 from limn.pins.location.source import TokenCache
 from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
 from limn.pins.needs import BuildAnswers
@@ -506,7 +515,7 @@ def sync_all(
     copies: SyncedCopies | None = None,
     lost: LostFiles = lambda pin: None,
 ) -> bool:
-    """If the manuscript is newer than a pin, re-match its line numbers (limn.pins.location.position.resync).
+    """If the manuscript has another time than a pin, re-match its line numbers (limn.pins.location.position.resync).
     A re-matched pin replaces its old state in pins - written like any pin, so without the page fields of a line pin
     whose document has none (has_pages, limn.pins.pages.keep_pages); returns whether any pin changed. The pin store
     calls this under its lock before every transaction (limn.pins.store.PinStore.sync).
@@ -520,13 +529,16 @@ def sync_all(
 
     copies is the run's (ADR-0064 D1): each pin gets the version of its file it was synced at, if kept, to follow
     its lines by a line diff, counted once per version (Previous); once every pin is re-matched each file read is kept as its version at its mtime -
-    after every read succeeded, so a failed call keeps nothing. A quote is weighed by the words of the file read
+    after every read succeeded, so a failed call keeps nothing. A pin lost in this call leaves the version it stood on there, and
+    a lost pin is given that version to come back by when its text does (SyncedCopies.leave). A quote is weighed by the words of the file read
     now, counted once per file per call (TokenCache keyed by the path alone: the run's shared cache is keyed by a
     stat taken apart from this read, which could describe a newer file). A pin that a release through 0.6.0 numbered
     past a form feed or U+2028 gets today's numbers (EarlierCount), also when its file has not changed since."""
     changed = False
-    cache: dict[Path, tuple[list[str], list[str], float, Callable[[str], TokenWeights], EarlierCount]] = {}
+    cache: dict[Path, tuple[list[str], NormedLines, float, Callable[[str], TokenWeights], EarlierCount]] = {}
     kept: dict[tuple[Path, Path, float], Previous | None] = {}  # each file version a pin was synced at, diffed once
+    stood_on: dict[tuple[Path, float], Previous] = {}  # each file version lost pins stood on last, the same way
+    lost_from: dict[tuple[Path, float], tuple[Previous, set[int]]] = {}  # the versions pins are lost from in this call
     for i, pin in enumerate(pins):
         match pin:
             case OpenPin(core=PinCore(place=LineSpan() as span)):
@@ -545,7 +557,7 @@ def sync_all(
         f = loc.path
         if f not in cache:
             ls, mtime = loc.source.snapshot_checked()
-            cache[f] = (ls, [norm(t) for t in ls], mtime, _weigher(ls, str(f)), EarlierCount(ls))
+            cache[f] = (ls, NormedLines(ls), mtime, _weigher(ls, str(f)), EarlierCount(ls))
         lines, nlines, mtime, weigh, earlier = cache[f]
         prev = None
         if copies is not None and pin.core.synced_at is not None:
@@ -555,13 +567,24 @@ def sync_all(
                 copy = copies.get(str(was), pin.core.synced_at)
                 kept[at] = None if copy is None else Previous(copy, lines)
             prev = kept[at]
-        new = resync(pin, span, lines, nlines, mtime, str(f), prev, weigh, earlier, renamed=gone is not None)
+        left = None
+        if copies is not None and gone is None and pin.core.stale and pin.core.id is not None:
+            left = copies.left(str(f), pin.core.id)
+        stood = None if left is None else stood_on.setdefault((f, left.mtime), Previous(left.lines, lines))
+        new = resync(
+            pin, span, lines, nlines, mtime, str(f), prev, weigh, earlier, renamed=gone is not None, stood=stood
+        )
         if gone is not None and (new is None or new.core.stale):
             new = lose_file(pin)  # its text did not go with the file
         if new is not None:
+            now_lost = new.core.stale and not pin.core.stale and gone is None
+            if now_lost and prev is not None and pin.core.id is not None and pin.core.synced_at is not None:
+                lost_from.setdefault((f, pin.core.synced_at), (prev, set()))[1].add(pin.core.id)
             pins[i] = keep_pages(new, has_pages(new.record))
             changed = True
     if copies is not None:
+        for (f, at_mtime), (was_on, ids) in lost_from.items():
+            copies.leave(str(f), at_mtime, was_on.lines, ids)
         for f, (lines, _, mtime, _, _) in cache.items():
             copies.put(str(f), mtime, lines)
     return changed

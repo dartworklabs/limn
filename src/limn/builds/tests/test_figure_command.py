@@ -593,10 +593,13 @@ class FailedRunLeftovers(CommandTree):
         lock is held) nor in the ticks after; a later export by hand is imported."""
         self.first_build()
         self.stage(OTHER_PDF)
-        self.command(COPY_STAGED + "touch written\nsleep 0.3\nexit 3\n")
+        self.command(COPY_STAGED + "touch written\nwhile [ ! -e go ]; do sleep 0.02; done\nexit 3\n")
+        self.addCleanup((self.figs / "go").touch)
         self.assertIsInstance(self.requests.build_async(self.doc), BuildStarted)
         self.wait_for(self.figs / "written")
         self.assertFalse(self.requests.refresh_watched(self.doc))
+        self.assertTrue(self.doc.lock.locked(), "the command was over before the watch looked")
+        (self.figs / "go").touch()
         self.assertTrue(self.doc.lock.acquire(timeout=10))
         self.doc.lock.release()
         for _ in range(2):

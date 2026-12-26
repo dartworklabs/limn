@@ -29,6 +29,10 @@ class SessionLost(Exception):
     """The session ended or broke off its answer; the call may be made again on another one."""
 
 
+class AnswerTooLong(Exception):
+    """The answer is more than ANSWER_MAX, and would be again: the tool failed, and its session is of no more use."""
+
+
 @dataclass(frozen=True)
 class Head:
     """The first line of an answer (tex_image/serve.pl): the tool's exit status, whether it ran out of time, how long its
@@ -42,14 +46,14 @@ class Head:
 
 
 def read_head(line: bytes) -> Head:
-    """The head that line is, whole, as serve.pl writes it. Raises SessionLost for any other line, and for one that
-    announces more than ANSWER_MAX."""
+    """The head that line is, whole, as serve.pl writes it. Raises SessionLost for any other line, and
+    AnswerTooLong for one that announces more than ANSWER_MAX."""
     found = re.fullmatch(rb"(\d{1,3}) ([01]) (\d{1,10}) (\d{1,10}) (\d{1,10})\n", line)
     if found is None:
         raise SessionLost
     status, late, said, warned, packed = (int(word) for word in found.groups())
     if said + warned > ANSWER_MAX or packed + warned > ANSWER_MAX:
-        raise SessionLost
+        raise AnswerTooLong
     return Head(status, late == 1, said, warned, packed)
 
 
@@ -122,8 +126,8 @@ class Session:
     def call(self, command: Sequence[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
         """Run one tool. Raises subprocess.TimeoutExpired when it ran longer than timeout, rounded up to a second, or
         when the session did not say so within GRACE_S more, which ends the session; SessionLost when the session ended
-        before its answer did, or said anything but one answer in serve.pl's form: what it says after that is no
-        answer either, so the caller closes it."""
+        before its answer did, or said anything but one answer in serve.pl's form, and AnswerTooLong: what it says
+        after either is no answer, so the caller closes it."""
         request = b"\0".join(os.fsencode(part) for part in command)
         seconds = max(1, math.ceil(timeout))
         deadline = time.monotonic() + seconds + GRACE_S
@@ -170,7 +174,8 @@ class Sessions:
         self._lock = threading.Lock()
 
     def run(self, command: Sequence[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
-        """Run one tool, on a fresh session when an idle one turns out to have ended. Raises subprocess.TimeoutExpired
+        """Run one tool, on a fresh session when an idle one turns out to have ended. One that says more than ANSWER_MAX
+        failed, with status 1 and a line that says so. Raises subprocess.TimeoutExpired
         as subprocess.run does, and FileNotFoundError when the container has no such tool or cannot be reached, or
         these sessions are closed."""
         while True:
@@ -192,6 +197,11 @@ class Sessions:
                 if kept is None:
                     raise FileNotFoundError(command[0]) from None
                 continue
+            except AnswerTooLong:
+                session.close()
+                return subprocess.CompletedProcess(
+                    list(command), 1, b"", b"its output is over %d MB" % (ANSWER_MAX >> 20)
+                )
             except BaseException:
                 session.close()
                 raise

@@ -8,6 +8,7 @@ from typing import Any, Generic, Protocol, TypeVar
 
 from limn.platform.effects import require_writer
 from limn.platform.files import FolderHold
+from limn.platform.high_water import HighWater
 from limn.platform.tailnet import DirectoryCache
 from limn.security import access, people_store as people
 from limn.security.access_store import AccessFile
@@ -58,6 +59,8 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     pin_copies: Copies
     counted_copies: Copies
     pin_lock: threading.RLock = field(default_factory=threading.RLock)
+    # The highest pin number of the run, under pin_lock (limn.pins.store.PinStore.next_id).
+    pin_numbers: HighWater = field(default_factory=HighWater)
     people_lock: threading.Lock = field(default_factory=threading.Lock)
     events_lock: threading.Lock = field(default_factory=threading.Lock)
     people_seen: people.SeenMemo = field(default_factory=dict)
@@ -105,6 +108,12 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
         finally:
             while self.closers:
                 self.closers.pop()()
+
+    def finish_pin_write(self, timeout: float = 5.0) -> None:
+        """Wait, at most timeout seconds, until the pin write in progress has ended with the notice that tells the
+        people it concerns, and let none start: pin_lock, which every writer holds until the notice is written, stays
+        taken. For a process about to exit, whose request threads end wherever they are."""
+        self.pin_lock.acquire(timeout=timeout)
 
     def stop_writers(self, timeout: float) -> None:
         """Stop registered background work and join each thread once, then let the run's state folder go

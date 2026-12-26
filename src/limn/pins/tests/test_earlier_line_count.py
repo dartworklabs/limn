@@ -127,6 +127,17 @@ class Recount(unittest.TestCase):
         text = "a\x0bb\x0c\nc\x1cd\x1de\x1ef\n\ng\x85h\u2028i\u2029j\n"
         self.assertEqual(position.EarlierCount(split_lines(text)).lines, text.splitlines())
 
+    def test_one_such_character_anywhere_is_enough_for_the_earlier_count(self):
+        """Every character of the first planes that str.splitlines() ends a line at, alone in a file, is counted; every
+        other one leaves the two counts the same."""
+        for code in range(0x3000):
+            end = chr(code)
+            text = "one\ntwo" + end + "\nthree\n"
+            if end not in "\r\n":
+                earlier = text.splitlines()
+                expected = earlier if len(earlier) != 3 else []
+                self.assertEqual(position.EarlierCount(split_lines(text)).lines, expected, hex(code))
+
     def test_a_pin_that_stands_by_todays_count_is_left_alone(self):
         """The same line stands at the pin's number by both counts: nothing tells the pin was numbered before."""
         self.assertIsNone(self.sync("x\x0cy\nsame\nsame\n", 3, 3, "same", "same"))

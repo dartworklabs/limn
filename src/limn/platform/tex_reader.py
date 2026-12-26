@@ -30,6 +30,7 @@ from limn.platform.tex_words import (
     LISTS_APART,
     NUMBERED,
     OPERATORS,
+    PICTURES,
     PRINTS_ELSE,
     PRINTS_KEPT,
     PRINTS_LIST,
@@ -75,7 +76,7 @@ _WORD = re.compile(r"[^\W_]+")
 _WORD_OR_GIVEN = re.compile(r"[^\W_]+|[%s-%s]" % (chr(GIVEN + 1), chr(GIVEN + 9)))
 # Commands that print the name of the command right behind them, and what defines another when its name follows.
 _NAMES_NEXT = frozenset({"string", "meaning", "cmd", "DescribeMacro", "cs"})
-_NEXT = re.compile(r"\s*\{?\s*\\([A-Za-z@]+)")
+_NEXT = re.compile(r"\s*(?:\{\s*)?\\([A-Za-z@]+)")
 _KEY_FOLLOWS = re.compile(r"=\s*\{")  # behind a key: city={Paris}
 _NAME_FOLLOWS = re.compile(r"\*?\s*(?:$|[\\{%])")
 _NAMED = re.compile(r"\s*([^\s\\{}]+?)\s*\\endcsname")
@@ -91,7 +92,7 @@ _FOR_TEX = {
     "newif": re.compile(r"\s*\\[A-Za-z@]+"),
     "input": re.compile(r"\s*[^\s{}\\]+"),  # the file \input names without braces
     "advance": re.compile(r"\s*\\[A-Za-z@]+\s*(?:by\s*)?%s" % _CONTROL),
-    "cmidrule": re.compile(r"\s*(?:%s)?\s*(?:\([^()]{0,200}\))?\s*\{[^{}]{0,200}\}" % OPTION),
+    "cmidrule": re.compile(r"\s*(?:%s\s*)?(?:\([^()]{0,200}\)\s*)?\{[^{}]{0,200}\}" % OPTION),
 }
 # The commands that TeX's \fi ends; not a sign, nor one that takes its branches in braces, as those of ifthen and etoolbox.
 _CONDITION = re.compile(r"(?!\\iff\b|\\if(?:un)?def(?!ined\b))\\if[A-Za-z@]*(?!\s*\{)(?![A-Za-z@])")
@@ -100,15 +101,16 @@ _OVERLAY = re.compile(r"<[\w,+.|: -]*>")  # the slides of a beamer frame an item
 _OPTION_IN_MATH = frozenset({"sqrt", "\\", "xrightarrow", "xleftarrow", "begin"})
 
 _NO_ARGUMENTS: frozenset[int] = frozenset()
+_DOTLESS = str.maketrans("\u0131\u0237", "ij")  # as TeX prints them below an accent
 
 
 def folded(text: str) -> str:
     """text as words are compared: compatibility forms (a ligature, a bold or script letter) as plain ones, no accent (a
-    formula writes it apart from its letter), no case."""
+    formula writes it apart from its letter), no case, and an i and a j that TeX took the dot off as those."""
     if text.isascii():
         return text.lower()
     plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not "\u0300" <= c <= "\u036f")
-    return unicodedata.normalize("NFKC", plain).casefold()
+    return unicodedata.normalize("NFKC", plain).casefold().translate(_DOTLESS)
 
 
 def words_in(text: str) -> list[str]:
@@ -123,8 +125,8 @@ class Atoms:
     writes it; `lent`, whether it is a macro's text, put in at the macro's call; `pieces`, those that begin a text of its
     own, such as one of several authors; `aside`, those of a group whose text may be printed elsewhere, such as a caption;
     `refers`, those of a command that prints what it refers to and no text TeX kept, such as a citation, or one of the
-    manuscript's own of which the code does not tell what it prints; `counts`, those of one that prints a number of its
-    own, such as a footnote; `homes`, the number of the float, the caption or the note each stands in, 0 for none: its
+    manuscript's own of which the code does not tell what it prints; `pictures`, those of these that put in a picture,
+    whose words stand in no row that TeX set; `counts`, those of one that prints a number of its own, such as a footnote; `homes`, the number of the float, the caption or the note each stands in, 0 for none: its
     text is a list of its own on the page, which no word around it is printed in; `labels`, by that number, the command
     that prints the caption's or the note's number in both; `where`, the atoms of each text. Which may be printed right
     beside which other: before, after."""
@@ -136,6 +138,7 @@ class Atoms:
     pieces: frozenset[int]
     aside: frozenset[int]
     refers: frozenset[int]
+    pictures: frozenset[int]
     counts: frozenset[int]
     homes: tuple[int, ...]
     labels: Mapping[int, int]
@@ -206,6 +209,7 @@ class _Copy:
     lent: bool
     home: int
     refers: bool
+    pictures: bool
     counts: bool
     labels: int
 
@@ -222,6 +226,7 @@ class Texts:
     lent: list[bool] = field(default_factory=list)
     pieces: set[int] = field(default_factory=set)
     refers: set[int] = field(default_factory=set)
+    pictures: set[int] = field(default_factory=set)
     counts: set[int] = field(default_factory=set)
     homes: list[int] = field(default_factory=list)
     labels: dict[int, int] = field(default_factory=dict)
@@ -292,6 +297,7 @@ class Texts:
             self.turns.pop(atom, None)
         for atom in range(start, len(self.texts)):
             self.refers.discard(atom)
+            self.pictures.discard(atom)
             self.counts.discard(atom)
             self.labels.pop(atom, None)
         del self.texts[start:], self.places[start:], self.written[start:], self.lent[start:], self.homes[start:]
@@ -306,6 +312,7 @@ class Texts:
                 self.lent[atom],
                 self.homes[atom],
                 atom in self.refers,
+                atom in self.pictures,
                 atom in self.counts,
                 self.labels.get(atom, 0),
             )
@@ -337,6 +344,7 @@ class Texts:
             frozenset(self.pieces),
             frozenset(atom for atom, depth in enumerate(depths) if depth > 0),
             frozenset(self.refers),
+            frozenset(self.pictures),
             frozenset(self.counts),
             tuple(self.homes),
             {home: atom for atom, home in self.labels.items()},
@@ -963,7 +971,9 @@ class Reader:
         elif name in _DEFINING:
             call.defines, call.names = _DEFINING[name], True
         elif name in PRINTS_ELSE:
-            self._print_number(place, self.printed.refers)
+            atom = self._print_number(place, self.printed.refers)
+            if atom is not None and name in PICTURES and own is None and not is_loose:
+                self.printed.pictures.add(atom)
             call.owed = ELSE_KEYS.get(name, 1)
         elif name in PRINTS_KEPT:
             self._print_kept(place)
@@ -1026,8 +1036,13 @@ class Reader:
             self._print(place, each.text, written=each.written, lent=each.lent, home=homes.get(each.home, each.home))
             if len(texts.texts) == atom:
                 continue
-            for among in (*([texts.refers] if each.refers else ()), *([texts.counts] if each.counts else ())):
-                among.add(atom)
+            for held, among in (
+                (each.refers, texts.refers),
+                (each.pictures, texts.pictures),
+                (each.counts, texts.counts),
+            ):
+                if held:
+                    among.add(atom)
             if each.labels:
                 texts.labels[atom] = homes.get(each.labels, each.labels)
 

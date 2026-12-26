@@ -1152,7 +1152,9 @@ class ProcessRuntime(Base):
                     result = ps.start(mock.Mock(port=0, no_build=True))
                     self.assertNotIsInstance(result, StartupRefused)
                     started.append(result)
-                    thread = threading.Thread(target=result.server.serve_forever, daemon=True)
+                    thread = threading.Thread(
+                        target=result.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+                    )
                     thread.start()
                     threads.append(thread)
 

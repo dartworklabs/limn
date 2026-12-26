@@ -19,8 +19,8 @@ dialog .help-legend+.help-legend{margin-top:var(--space-1)}
 #help .help-guide{margin:0;font-size:var(--text-base);line-height:round(1.55em,1px);word-break:keep-all;text-wrap:pretty}
 #help-guide{color:var(--primary);text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 #help-guide .ic{width:14px;height:14px;margin-left:var(--space-1);vertical-align:calc(.5cap - 7px)}
-dialog h4{margin:var(--space-4) 0 var(--space-1);font-size:var(--text-base)}
-dialog :is(h4,li,table,.help-legend){line-height:round(1.55em,1px)}   /* a whole pixel per line (13px: 20, not 20.15): the help's rows and rules stand on whole pixels down the dialog */
+dialog h4,#help h3{margin:var(--space-4) 0 var(--space-1);font-size:var(--text-base)}
+dialog :is(h4,li,table,.help-legend),#help h3{line-height:round(1.55em,1px)}   /* a whole pixel per line (13px: 20, not 20.15): the help's rows and rules stand on whole pixels down the dialog */
 dialog table{border-collapse:separate;border-spacing:0;font-size:var(--text-base);width:100%}   /* separate: a collapsed table hangs half its 1px rule outside itself, and every row stood on a half pixel */
 dialog td{border-top:1px solid var(--border);padding:var(--space-1) var(--space-2);vertical-align:top}
 /* The help's tables share one key column, so what each key does starts on one line down the dialog: sized by its own keys,

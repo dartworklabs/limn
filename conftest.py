@@ -11,10 +11,17 @@ process they start; test_tex_container.py and test_office_container.py put back 
 it was not set).
 
 `--shard i/n` (tests/support/helpers_shards.py) runs part i of n of the selected tests; CI splits the browser suite with it.
+
+Reading the test modules makes a few million objects that live as long as the run. Python's garbage collector would go
+through all of them again and again, for nothing, while they are read and in every full round after: so it waits until
+they are read, and then leaves them out (pytest_collection). What a test makes is collected as ever.
 """
 
+import gc
 import os
+from collections.abc import Generator
 
+import pytest
 from hypothesis import HealthCheck, settings
 
 os.environ.setdefault("LIMN_TEST_DOCKER_HOST", os.environ.get("DOCKER_HOST", ""))  # a parallel worker keeps the first
@@ -24,3 +31,17 @@ pytest_plugins = ["helpers_shards", "helpers_csp"]
 
 settings.register_profile("limn", deadline=None, suppress_health_check=[HealthCheck.too_slow])
 settings.load_profile("limn")
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_collection() -> Generator[None, object, object]:
+    """Read the test modules without the garbage collector, and take what they left out of its later rounds. A second
+    run in the same process (tests/architecture/test_ci_shards.py) first gives back what the one before it left."""
+    gc.unfreeze()
+    gc.disable()
+    try:
+        return (yield)
+    finally:
+        gc.collect()
+        gc.freeze()
+        gc.enable()

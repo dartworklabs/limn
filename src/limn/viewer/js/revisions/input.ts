@@ -231,6 +231,7 @@ async function mountRevisionPdf(pdf: PdfDocument, seq: number, docKey: string | 
     const pageElement = document.createElement('div');
     pageElement.className = 'revision-page';
     pageElement.dataset.page = String(pageNumber);
+    pageElement.setAttribute('role', 'group');
     pageElement.setAttribute('aria-label', translateTemplate('비교 PDF {page}쪽', { page: pageNumber }));
     pages.push({ el: pageElement, page, base: page.getViewport({ scale: 1 }), canvas: null, task: null, read: false });
   }

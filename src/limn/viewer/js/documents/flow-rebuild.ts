@@ -17,7 +17,7 @@ import {
   setMeta,
 } from '../app/state.ts';
 import { html, setHtml } from '../platform/markup.ts';
-import { translate } from '../platform/i18n.ts';
+import { serverLines, translate } from '../platform/i18n.ts';
 import { api } from '../platform/api.ts';
 import { announce, sourceOk } from '../platform/notices.ts';
 import { drawMeta } from './view-meta.ts';
@@ -153,7 +153,7 @@ function showBuildErr(build: BuildStatus, say?: boolean) {
   const panel = $('#build-err');
   const title = buildErrTitle(build);
   if (say) announce(title, true);
-  const log = String(build.log_tail || '')
+  const log = serverLines(String(build.log_tail || ''))
     .split('\n')
     .slice(-20)
     .join('\n');

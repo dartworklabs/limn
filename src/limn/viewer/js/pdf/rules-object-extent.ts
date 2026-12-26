@@ -1,12 +1,21 @@
 /** Tell which part of a page is the figure, the table or the equation that a caption or a number stands at. */
-import { columnOf, goesOn, linePitch, onOneLine, pageColumns } from './rules-caption.ts';
+import {
+  FUNCTION_WORD,
+  MATH,
+  columnOf,
+  goesOn,
+  linePitch,
+  numberSide,
+  onOneLine,
+  pageColumns,
+} from './rules-caption.ts';
 import type { Column, PageRow, PageTarget } from './rules-caption.ts';
 import { areaAround, drawnParts, inkBands, inkWithin, withoutInk } from './rules-page-ink.ts';
 import type { Area, InkGrid } from './rules-page-ink.ts';
 
 /** A numbered object on its page: all of it with its caption or number, or null where the page does not tell; the lines
- * of the caption or the number alone; and for an equation the blank stretch before its number, which a narrow card may
- * leave out. */
+ * of the caption or the number alone; and for an equation the blank stretch between it and its number, which a narrow
+ * card may leave out. */
 interface ObjectExtent {
   area: Area | null;
   marked: Area[];
@@ -30,6 +39,8 @@ interface PageLayout {
   parts: Area[];
   captions: CaptionBlock[];
   height: number;
+  /** The usual distance of two lines of its text, in em. */
+  pitch: number;
 }
 /** The room on one side of a caption, up to body text, another caption or the page's end, and what stands in it.
  * `rival` is the caption that ends it, and `open` says that only the page's end does. */
@@ -43,10 +54,9 @@ interface Room {
 }
 
 const NOTE = /^(?:\*|※|†|‡|notes?\b|sources?\b|주 ?\d{0,2} ?[).:]|주석|자료|출처|비고)/u;
+/** A note that a raised letter opens: aHere is the first. */
+const LETTERED_NOTE = /^[a-z]\p{Lu}/u;
 const PART_LABEL = /^\(?[a-z가-힣]\)/u;
-const MATH = /[=+∑∫∏<>≤≥≈±\u00d7·∂√∞]/u;
-const FUNCTION_WORD =
-  /(?<!\p{L})(?:sin|cos|tan|exp|log|lim|sup|inf|max|min|arg|det|var|cov|diag|and|for|otherwise)(?!\p{L})/gu;
 
 /** The rectangle a row of text takes. */
 function rowArea({ left, right, base, size }: PageRow): Area {
@@ -64,7 +74,13 @@ function contains(outer: Area, inner: Area, slack: number) {
   );
 }
 
-/** The rows of a caption: the one it starts on, what stands beside its label, and each line it runs on to. */
+/** The middle of a stretch. */
+function middle({ left, right }: Column) {
+  return (left + right) / 2;
+}
+
+/** The rows of a caption: the one it starts on, the title beside its label or centred under it, and each line it runs on
+ * to. */
 function captionRows(rows: readonly PageRow[], target: PageTarget, starts: ReadonlySet<PageRow>, pitch: number) {
   const first = rows[target.row];
   const block = [first];
@@ -73,7 +89,22 @@ function captionRows(rows: readonly PageRow[], target: PageTarget, starts: Reado
     (row) =>
       row !== first && onOneLine(first, row) && row.left >= first.right && row.left - first.right <= 3 * first.size,
   );
-  if (title && !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '')) block.push(title);
+  const bare = !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '');
+  if (title && bare) block.push(title);
+  // A fraction or a sum in a caption's first line can break it into pieces that nearly touch.
+  for (let end = first.right; !bare;) {
+    const piece = rows.find(
+      (row) =>
+        !block.includes(row) &&
+        row.right > end &&
+        onOneLine(first, row) &&
+        Math.abs(row.left - end) <= first.size &&
+        Math.abs(row.size - first.size) <= 0.4,
+    );
+    if (!piece) break;
+    block.push(piece);
+    end = piece.right;
+  }
   let last = areaAround(block.map(rowArea)),
     base = first.base;
   for (let count = 0; count < 12; count++) {
@@ -82,22 +113,23 @@ function captionRows(rows: readonly PageRow[], target: PageTarget, starts: Reado
         (row) =>
           row.turn === first.turn &&
           row.base - base > 0.6 * first.size &&
-          row.base - base <= Math.max(1.5, 1.1 * pitch) * first.size &&
+          row.base - base <= Math.max(1.5, 1.2 * pitch) * first.size &&
           across(row, last) > 0,
       )
       .sort((one, other) => one.base - other.base);
     const next = under.filter((row) => onOneLine(under[0], row));
     const [row] = next;
-    // A wrapped line is full, so the line after it is no longer. Several pieces on a line are a table's cells.
-    if (
-      next.length !== 1 ||
-      starts.has(row) ||
-      Math.abs(row.size - first.size) > 0.4 ||
-      row.right > last.right + first.size ||
-      row.left < last.left - 2 * first.size ||
-      last.right - last.left < 16 * first.size
-    )
-      break;
+    // Several pieces on a line are a table's cells.
+    if (next.length !== 1 || starts.has(row) || Math.abs(row.size - first.size) > 0.4) break;
+    // TABLE I over its title: both are set to one middle, or a table's to one left edge.
+    const centred = Math.abs(middle(row) - middle(last)) <= first.size;
+    const flush = target.kind === 'table' && Math.abs(row.left - last.left) <= 0.5 * first.size;
+    const titles = bare && block.length === 1 && (centred || flush);
+    // A wrapped line is full, so the line after it is no longer. In a narrow box it starts where that one did.
+    const full = last.right - last.left >= (Math.abs(row.left - last.left) <= 0.5 * first.size ? 8 : 16) * first.size;
+    const aligned = row.left >= last.left - 0.5 * first.size || centred; // else a text under a centred caption
+    const wraps = full && aligned && row.right <= last.right + first.size && row.left >= last.left - 2 * first.size;
+    if (!wraps && !(titles && /\p{L}{2}/u.test(row.text))) break;
     block.push(row);
     base = row.base;
     last = rowArea(row);
@@ -147,6 +179,21 @@ function isJustified(rows: readonly PageRow[], row: PageRow, pitch: number) {
   return row.text.trim().split(' ').length >= 4 && alike(1) + alike(-1) >= 2;
 }
 
+/** The edge of a paragraph set beside a caption on one side of it, or null: of the lines near the caption that end before
+ * it, or start behind it, three or more meet one edge. */
+function besideEdge(rows: readonly PageRow[], caption: Area, size: number, side: 'left' | 'right') {
+  const edges = rows.flatMap((row) => {
+    const { left, right, top, bottom } = rowArea(row);
+    const near = bottom > caption.top - 8 * size && top < caption.bottom + 8 * size && right - left >= 8 * size;
+    if (!near || row.text.trim().split(' ').length < 3) return [];
+    if (side === 'left') return right <= caption.left ? [right] : [];
+    return left >= caption.right ? [left] : [];
+  });
+  const met = edges.filter((edge) => edges.filter((other) => Math.abs(other - edge) <= 0.5 * size).length >= 3);
+  if (!met.length) return null;
+  return side === 'left' ? Math.max(...met) : Math.min(...met);
+}
+
 /** The rows of body text: long lines, lines set to one width, and the lines that go on from one. What a drawn frame
  * holds is none. */
 function proseRows(rows: readonly PageRow[], frames: readonly Area[], columns: readonly Column[], pitch: number) {
@@ -160,11 +207,25 @@ function proseRows(rows: readonly PageRow[], frames: readonly Area[], columns: r
         across(other, column) > 0 &&
         (other.text.match(/\p{L}/gu)?.length ?? 0) >= 2,
     );
+  const celled: PageRow[] = [];
+  /** Whether a row is a further line of a cell that others stand to the left of: a column of descriptions. */
+  const goesOnInCell = (row: PageRow, column: Column) =>
+    row.left > column.left + 3 * row.size &&
+    celled.some(
+      (other) =>
+        other.base < row.base &&
+        row.base - other.base <= 1.3 * pitch * row.size &&
+        Math.abs(other.left - row.left) <= 0.3 * row.size,
+    );
   const order = rows.map((row, index) => ({ row, index })).sort((one, other) => one.row.base - other.row.base);
   for (const { row, index } of order) {
-    if (row.turn !== 0 || frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
-    const column = columnOf(columns, row.left, row.right);
-    if (!column || inCells(row, column)) continue;
+    const column = row.turn === 0 ? columnOf(columns, row.left, row.right) : null;
+    if (!column) continue;
+    if (inCells(row, column) || goesOnInCell(row, column)) {
+      celled.push(row);
+      continue;
+    }
+    if (frames.some((frame) => contains(frame, rowArea(row), 2))) continue;
     const letters = row.text.match(/\p{L}/gu)?.length ?? 0;
     const long =
       letters >= 16 && (row.right - row.left >= 0.6 * (column.right - column.left) || isJustified(rows, row, pitch));
@@ -220,6 +281,9 @@ function layoutOf(
     const area = areaAround(lines);
     const span = { ...(columnOf(columns, area.left, area.right) ?? { left: 0.04 * width, right: 0.96 * width }) };
     // What stands beside the caption bounds its object: text a figure is set into, or another object's caption.
+    const { size } = block[0];
+    span.left = Math.max(span.left, besideEdge(rest, area, size, 'left') ?? span.left);
+    span.right = Math.min(span.right, besideEdge(rest, area, size, 'right') ?? span.right);
     for (const row of [...prose, ...taken]) {
       const other = rowArea(row);
       if (block.includes(row) || other.bottom <= area.top || other.top >= area.bottom) continue;
@@ -228,9 +292,9 @@ function layoutOf(
       else if (other.left >= area.right)
         span.right = Math.min(span.right, other.left - share * (other.left - area.right));
     }
-    return { target, area, lines, size: block[0].size, span };
+    return { target, area, lines, size, span };
   });
-  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height };
+  return { rows: rest, prose, margin, parts: parts.filter((part) => !ruled(part)), captions, height, pitch };
 }
 
 function opposite(side: Side): Side {
@@ -320,10 +384,26 @@ function likelyRooms(layout: PageLayout, caption: CaptionBlock): { rooms: Room[]
     ]);
   };
   const second = holds(caption, other) && gap(other) <= 2.5 * size ? [other] : [];
-  if (!holds(caption, usual))
-    return { rooms: usual.open && usual.limit < 0.3 * layout.height ? [] : second, sure: true };
+  // A caption with nothing under it at a page's end may have its object on the next page.
+  const atPageEnd = usual.open && usual.limit < 0.3 * layout.height && !usual.rows.length;
+  if (!holds(caption, usual)) return { rooms: atPageEnd ? [] : second, sure: true };
   if (second.length && gap(usual) > 2.5 * size && gap(other) < 1.5 * size) {
-    const between = usual.rows.filter((row) => !/^[(<[]/.test(row.text)).map(rowArea);
+    // The words along a plot's axis are the plot's own.
+    const labels = (area: Area) =>
+      usual.parts.some(
+        (part) =>
+          part.right - part.left >= 3 * size &&
+          area.left >= part.left - 1.5 * size &&
+          area.right <= part.right + 1.5 * size &&
+          area.top - part.bottom < 1.5 * size &&
+          part.top - area.bottom < 1.5 * size,
+      );
+    const between = usual.rows
+      .filter((row) => !/^[(<[]/.test(row.text))
+      .flatMap((row) => {
+        const area = rowArea(row);
+        return labels(area) ? [] : [area];
+      });
     if (near(usual, between) < gap(usual) - size) return { rooms: second, sure: true };
     return { rooms: [usual, other], sure: false };
   }
@@ -405,10 +485,17 @@ function tableReach(layout: PageLayout, caption: CaptionBlock, side: Side): numb
   const { size } = caption;
   const items = outward(layout, caption, side);
   const cells = new Set(celledRows(items.flatMap(({ row }) => row ?? [])));
+  // A line alone under a column of cells is that column's: an example, or a long cell's further line.
+  const lefts = [...cells].map((row) => row.left);
+  const edge = Math.min(...lefts);
+  const isCell = (row: PageRow) =>
+    cells.has(row) ||
+    (row.left > edge + size && lefts.filter((left) => Math.abs(left - row.left) <= 0.3 * size).length >= 3);
   let first: Area | null = null,
     end: number | null = null,
     last = 0,
     rules = 0,
+    ruled = false, // the last thing seen is a rule as wide as the first
     text = false; // body text since the table's last sure part
   for (const { area, row, near, far } of items) {
     if (near - last > (end === null ? 6 : 1.8) * size) break;
@@ -418,8 +505,11 @@ function tableReach(layout: PageLayout, caption: CaptionBlock, side: Side): numb
       if (!first || !rules || rules > 2) break;
       text = true;
     } else if (row) {
-      if (cells.has(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
+      if (isCell(row) && !text && (end === null ? cells.size >= 4 : near <= end + 1.6 * size))
         end = Math.max(end ?? 0, far);
+      // A line beyond the closing rule or the frame round all cells: only one more such rule goes on.
+      else if ((ruled && rules > 2) || (first && first.bottom - first.top >= 4 * size && near >= (end ?? 0) - 1))
+        text = true;
     } else if (!first) {
       if (!wide) continue;
       first = area;
@@ -428,16 +518,18 @@ function tableReach(layout: PageLayout, caption: CaptionBlock, side: Side): numb
     } else {
       const same = Math.abs(area.left - first.left) <= 5 && Math.abs(area.right - first.right) <= 5;
       if (text && !(same && thin)) continue;
+      if (ruled && rules > 1 && !same && !thin && near - last > 0.5 * size) break; // the next object's drawing
       end = Math.max(end ?? 0, far);
       if (same && thin) rules++;
       text = false;
     }
+    ruled = !row && !!first && area.bottom - area.top <= 3 * size && Math.abs(area.right - first.right) <= 5;
     last = Math.max(last, far);
   }
   return end;
 }
 
-/** The notes right under a table: lines that open with an asterisk, Note or 주, and what they run on to. */
+/** The notes right under a table: lines that open with an asterisk, a raised letter, Note or 주, and what they run on to. */
 function noteRows(layout: PageLayout, table: Area, size: number) {
   const notes: PageRow[] = [];
   let end = table.bottom;
@@ -447,7 +539,12 @@ function noteRows(layout: PageLayout, table: Area, size: number) {
     const last = notes[notes.length - 1];
     const gap = area.top - end;
     if (gap > 1.6 * size || notes.length >= 6) break;
-    if (!NOTE.test(row.text.trim()) && !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= 0.5 * size)) break;
+    if (
+      !NOTE.test(row.text.trim()) &&
+      !LETTERED_NOTE.test(row.printed.trim()) &&
+      !(last && Math.abs(last.size - row.size) <= 0.3 && gap <= Math.max(0.5, layout.pitch - 0.8) * size)
+    )
+      break;
     notes.push(row);
     end = area.bottom;
   }
@@ -517,7 +614,11 @@ function captionedExtent(layout: PageLayout, target: PageTarget): ObjectExtent {
     const side = opposite(room.side);
     const table = room.rival?.target.kind === 'table' && rooms.get(room.rival)?.side === side ? room.rival : null;
     const end = table && tableReach(layout, table, side);
-    const free = (area: Area) => !table || end === null || reachOf(table, side, area).near >= end - 1;
+    const free = (area: Area) => {
+      if (!table || end === null) return true;
+      const { near, far } = reachOf(table, side, area);
+      return near >= end - 1 && far > end + 0.5; // the table's last rule ends with it
+    };
     areas = figureAreas(caption, {
       ...room,
       parts: room.parts.filter(free),
@@ -541,9 +642,9 @@ function isWording(row: PageRow, column: Column) {
   return opens && (row.text.match(/(?<!\p{L})[a-z]{2,}(?!\p{L})/gu)?.length ?? 0) >= 3;
 }
 
-/** The lines of an equation up to the text over and under it, and its number. Equations one under the other are told
- * apart by the clear blank between them; where there is none, all of them are shown. Nothing before the number leaves the
- * extent open. Pure. */
+/** The lines of an equation up to the text over and under it, and its number, on its right or on its left. Equations one
+ * under the other are told apart by the clear blank between them; where there is none, all of them are shown. Nothing
+ * beside the number leaves the extent open. Pure. */
 function equationExtent(
   rows: readonly PageRow[],
   grid: InkGrid,
@@ -554,8 +655,12 @@ function equationExtent(
 ): ObjectExtent {
   const row = rows[target.row];
   const { size, base } = row;
-  const column = columnOf(pageColumns(rows, width), row.right - size, row.right);
-  // The number may end a piece that starts with dot leaders.
+  const columns = pageColumns(rows, width);
+  const alone = row.text.trim().length === target.label.length + 2;
+  const from = alone ? columnOf(columns, row.left, row.left + size) : null;
+  const atLeft = !!from && numberSide(row, from) === 'left';
+  const column = atLeft ? from : columnOf(columns, row.right - size, row.right);
+  // The number may end a piece that starts with dot leaders or with the equation.
   const numberLeft = Math.max(row.left, row.right - 0.62 * size * (target.printed.length + 2));
   const number = { ...rowArea(row), left: numberLeft };
   const unknown = { area: null, marked: [number], blank: null };
@@ -589,7 +694,8 @@ function equationExtent(
   while (last < bands.length - 1 && bands[last + 1].top - bands[last].bottom < 1.6 * size) last++;
   for (const other of targets) {
     const sibling = rows[other.row];
-    if (other === target || other.kind !== 'equation' || Math.abs(sibling.right - row.right) > 2 * size) continue;
+    const aside = atLeft ? sibling.left - row.left : sibling.right - row.right;
+    if (other.row === target.row || other.kind !== 'equation' || Math.abs(aside) > 2 * size) continue;
     if (sibling.base < bands[first].top || sibling.base > bands[last].bottom) continue; // already apart
     const between: { index: number; gap: number; off: number }[] = [];
     const under = sibling.base > base;
@@ -607,12 +713,27 @@ function equationExtent(
     else first = Math.max(first, between[0].index + 1);
   }
   const lines = { ...area, top: bands[first].top, bottom: bands[last].bottom };
-  const formula = inkWithin(grid, { ...lines, right: number.left - 1 });
+  const formula = inkWithin(grid, atLeft ? { ...lines, left: number.right + 1 } : { ...lines, right: number.left - 1 });
   if (!formula || formula.right - formula.left < 0.5 * size) return unknown;
+  const [before, after] = atLeft ? [number, formula] : [formula, number];
   return {
     area: areaAround([formula, number]),
     marked: [number],
-    blank: number.left - formula.right > 2 * size ? { left: formula.right, right: number.left } : null,
+    blank: after.left - before.right > 2 * size ? { left: before.right, right: after.left } : null,
+  };
+}
+
+/** The lines of all the parts of an equation that is numbered only in parts. */
+function partsExtent(extents: readonly ObjectExtent[]): ObjectExtent {
+  const marked = extents.flatMap((extent) => extent.marked);
+  const areas = extents.flatMap((extent) => extent.area ?? []);
+  const blanks = extents.flatMap((extent) => extent.blank ?? []);
+  const left = Math.max(...blanks.map((blank) => blank.left)),
+    right = Math.min(...blanks.map((blank) => blank.right));
+  return {
+    area: areas.length ? areaAround([...areas, ...marked]) : null,
+    marked,
+    blank: blanks.length === extents.length && left < right ? { left, right } : null,
   };
 }
 
@@ -625,6 +746,10 @@ function objectExtent(
   width: number,
   height: number,
 ): ObjectExtent {
+  if (target.parts) {
+    const parts = targets.filter((other) => !other.parts && target.parts?.includes(other.row));
+    return partsExtent(parts.map((part) => equationExtent(rows, grid, targets, part, width, height)));
+  }
   return target.kind === 'equation'
     ? equationExtent(rows, grid, targets, target, width, height)
     : captionedExtent(layoutOf(rows, grid, targets, width, height), target);

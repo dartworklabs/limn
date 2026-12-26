@@ -128,7 +128,8 @@ def answered_from_cache(cached: CachedComparison, scoped: bool) -> bool:
 def status_body(status: ComparisonStatus, spec: RevisionSpec) -> Json:
     """The JSON a revision-build route answers with for spec in status: the stored or running fields with spec's
     identity (job_id, base, head, engine) and its per-request fields - a pin request's (spec.meta), and merge_base for
-    a range compared from the merge base (issue #188). A running job's fields already carry the identity. Pure."""
+    a range compared from the merge base (issue #188). A running job's fields already carry the identity. engine is what
+    set a finished PDF, else pdflatex. Pure."""
     meta: dict[str, Any] = dict(spec.meta or {})
     if spec.merge_base is not None:
         meta["merge_base"] = spec.merge_base
@@ -136,7 +137,9 @@ def status_body(status: ComparisonStatus, spec: RevisionSpec) -> Json:
     match status:
         case RunningComparison(fields=fields):
             return dict(_without_meta(fields), **meta)
-        case ReadyComparison(fields=fields) | FailedComparison(fields=fields):
+        case ReadyComparison(fields=fields):
+            return {**fields, **identity, "engine": "xelatex" if fields.get("engine") == "xelatex" else "pdflatex"}
+        case FailedComparison(fields=fields):
             return dict(fields, **identity)
         case IdleComparison():
             return dict(identity, state="idle", warnings=[], error=None, reason=None)
@@ -311,10 +314,17 @@ def _start_job(
 
 
 def _finished(built: ComparisonBuilt | BuildFailure, running: RunningComparison, ctx: RevisionContext) -> Json:
-    """The final status fields of a job whose build returned: running's fields with the build's warnings ("ready"), or
-    with the text and API reason ctx.describe gives the failure ("error")."""
+    """The final status fields of a job whose build returned: running's fields with the build's warnings and engine
+    ("ready"), or with the text and API reason ctx.describe gives the failure ("error")."""
     if isinstance(built, ComparisonBuilt):
-        return {**running.fields, "state": "ready", "warnings": built.warnings, "error": None, "reason": None}
+        return {
+            **running.fields,
+            "state": "ready",
+            "engine": built.engine,
+            "warnings": built.warnings,
+            "error": None,
+            "reason": None,
+        }
     message, reason = ctx.describe(built)
     return {**running.fields, "state": "error", "error": message, "reason": reason, "warnings": []}
 

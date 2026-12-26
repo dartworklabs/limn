@@ -158,11 +158,11 @@ class PrintedReferences(PrintedPages):
     def test_a_link_of_the_pdf_keeps_its_place(self):
         """Where the PDF has a link over the words, only that one is there, and the order of reading holds over both
         kinds, also on one line."""
-        for rect, at in (("160 696 206 712", 0), ("404 696 447 712", 1)):
+        for rect, at, words in (("160 696 206 712", 0, "Figure 1"), ("404 696 447 712", 1, "Table 1")):
             with self.subTest(rect):
                 page = self.open(links={1: [(rect, 2, 72, 700)]})
                 names = ["그림 1 미리보기", "표 1 미리보기", "식 (1) 미리보기", "그림 1 미리보기"]
-                names[at] = "참조 미리보기"
+                names[at] = words + " 참조 미리보기"  # the PDF's own link, named by what it stands on
                 self.assertEqual(page.locator("#p1 .pdf-ref").evaluate_all(NAMES), names)
 
     def test_a_link_to_a_float_opens_the_object_its_words_name(self):
@@ -171,6 +171,30 @@ class PrintedReferences(PrintedPages):
         page.get_by_role("button", name="참조 미리보기").click()
         page.locator(".ref-preview.ref-object canvas").wait_for()
         self.assertEqual(page.locator(".ref-head span").inner_text(), "표 1 · 3쪽")
+
+    def test_a_link_over_a_bare_number_opens_the_equation_of_that_number(self):
+        """LaTeX leads a link to a point over its equation, which the equation before it can be nearer to. The number
+        printed under the link says which one is meant, also where the link covers it without its brackets or word."""
+        citing = [*body(740, 2), (72, 676, [("F1", "From (2) and (1) follows the sum, and the whole is (3).")])]
+        numbered = [("(1)", 640), ("(2)", 616), ("(3a)", 560), ("(3b)", 536)]
+        held = [
+            *body(740, 3),
+            *[(220, base, [("F1", "Q = UA + G")]) for _, base in numbered],
+            *[(540 - 7 * len(number), base, [("F1", number)]) for number, base in numbered],
+            *body(480),
+        ]
+        spots = {"equation.2": ("106 674 113 688", "(2)"), "equation.1": ("145 672 162 688", "(1)")}
+        spots["equation.3"] = ("345 674 353 688", "(3)")
+        links = [(rect, 2, 72, 575 if name == "equation.3" else 650, name) for name, (rect, _) in spots.items()]
+        page = self.open(pages=(citing, held, body(740)), drawings={}, links={1: links})
+        for at, (_, number) in enumerate(spots.values()):
+            with self.subTest(number):
+                page.locator("#p1 .pdf-ref").nth(at).click()
+                page.locator(".ref-preview.ref-object canvas").wait_for()
+                self.assertEqual(page.locator(".ref-head span").inner_text(), "식 %s · 2쪽" % number)
+                self.assertEqual(page.locator(".ref-highlight").count(), 2 if number == "(3)" else 1)
+                page.keyboard.press("Escape")
+                page.locator(".ref-preview").wait_for(state="detached")
 
     def test_a_sentence_at_a_pages_top_takes_no_reference_from_the_caption(self):
         """A sentence that opens a page with "Table 1." looks like a caption. The form of the document's other captions
@@ -431,3 +455,20 @@ class OtherDocumentWhileReading(FiveDocsBase):
         page.evaluate("__text.all()")
         page.wait_for_function("!INDEXES.get(__left)?.reading")
         self.assertEqual(page.evaluate("__text.asked.length"), 1)
+
+    def test_the_pages_of_a_document_that_was_left_are_let_go(self):
+        """A drawn page has a layer with its reference buttons and their listeners. A tab that stays open for days comes
+        to many documents: nothing of the pages of one that it has left may stay in memory."""
+        page = self.view()
+        # asks for a plain value: a locator's wait keeps a handle on the node it found
+        page.wait_for_function("!!document.querySelector('#p1 .ref-layer')")
+        page.evaluate(
+            "window.__left = [...document.querySelectorAll('.pg, .ref-layer')].map(node => new WeakRef(node))"
+        )
+        other = page.evaluate("DOCS.map(doc => doc.key).find(key => key !== DOC)")
+        page.evaluate("key => switchDoc(key)", other)
+        page.wait_for_function("!window.__left.some(node => node.deref()?.isConnected)")
+        settle(page)
+        page.context.new_cdp_session(page).send("HeapProfiler.collectGarbage")
+        kept = "window.__left.flatMap(node => node.deref()?.className ?? [])"
+        self.assertEqual(page.evaluate(kept), [])

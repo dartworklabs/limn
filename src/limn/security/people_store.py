@@ -21,7 +21,8 @@ import json
 import sys
 import threading
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -337,45 +338,93 @@ def remove_member(rows: list[Row], login: str) -> tuple[Row | None, MemberChange
     return hit, MemberChange("member_removed", {"login": login, "previous_role": role_value(hit.get("role"))})
 
 
+@dataclass(frozen=True)
+class SecondFile:
+    """A file that is to follow people.json in one change, the access flag: `staged` writes it beside its place and
+    hands over the step that puts it there, `change` is its audit line, and `refused` picks from the logins of
+    people.json those whom the instance turns away as things stand, although they have a row."""
+
+    staged: Callable[[], AbstractContextManager[Callable[[], None]]]
+    change: MemberChange
+    refused: Callable[[Collection[str]], Collection[str]]
+
+
+def _write_both(
+    people: Path,
+    before: list[Row],
+    after: list[Row],
+    second: SecondFile,
+    audit: PeopleAudit,
+    changes: Sequence[MemberChange],
+) -> None:
+    """Replace people.json, whose rows are before, with after, and put second in place, so that no moment between the
+    writes gives anybody more than they had or were just given.
+
+    The two files cannot be replaced at once, and a process may end, or a disk fail, between any two writes. A row that
+    goes is therefore the last to go: while the flag is still off, someone without a row is a stranger, whom an open
+    instance lets in as an editor, although the row said viewer. A row whose person the instance turns away now
+    (`second.refused`: --allow does not name them) goes with the first write instead: with the flag on, a row lets in.
+    The second file is written beside its place before people.json changes, so a full disk changes nothing. OSError from
+    that, or from the first write, means that nothing changed; one of `second`'s step that the first write stands; one
+    of the last write that only the rows that were to go last still stand. What stands has its audit lines."""
+    left = {row_login(row) for row in after}
+    out = second.refused({row_login(row) for row in before})
+    last = [row for row in before if row_login(row) not in left and row_login(row) not in out]
+    waiting = {row_login(row) for row in last}
+    standing = [change for change in changes if change.details.get("login") not in waiting]
+    with second.staged() as put:
+        atomic_write(people, people_text([*after, *last]), mode=0o600)
+        try:
+            put()
+            standing.append(second.change)
+            if last:
+                atomic_write(people, people_text(after), mode=0o600)
+            standing = [*changes, second.change]
+        finally:
+            for change in standing:
+                audit(change.action, change.details)
+
+
 def people_transaction(
     state: Path,
     step: Callable[[list[Row]], tuple[T, Sequence[MemberChange]]],
     audit: PeopleAudit,
-    then: Callable[[], object] | None = None,
+    second: SecondFile | None = None,
 ) -> T:
     """The one write of people.json for a membership change: takes the people lock once, reads the file, runs
-    step(rows), writes the result in people_text's format (atomic, mode 0600), records each change step returned to
-    audit and finally runs `then`, all while the lock is still held, so audit lines follow the order of the changes
-    and `then` (a second file that must follow people.json, such as the access flag) is serialised with it. Returns
-    step's result.
+    step(rows), writes the result in people_text's format (atomic, mode 0600) and records each change step returned to
+    audit, all while the lock is still held, so audit lines follow the order of the changes. Returns step's result.
 
-    `then` runs under the lock, after the write and after the audit lines. If it raises, the member changes stand
-    and are audited, and the error propagates: for the access flag that leaves the rows on disk with the flag as it
-    was, which is half done rather than nothing. Who that admits depends on the run: under --members-only, and on an
-    instance the flag already governed, people.json decides entry now, so a row this write created admits that person
-    at once. The caller is the one that can say which of the two writes stands (its failure value, not a bare error),
-    and the owner can press again since the operation writes a target state.
+    With `second`, a file that must follow people.json (the access flag) changes with it under the same lock, in the
+    order _write_both gives, and its audit line comes last. If its step raises, the added and changed rows stand and are
+    audited, and the error propagates: the flag is as it was, which is half done rather than nothing. Who that admits
+    depends on the run: under --members-only, and on an instance the flag already governed, people.json decides entry
+    now, so a row this write created admits that person at once. The caller is the one that can say which of the writes
+    stands (its failure value, not a bare error), and the owner can press again since the operation writes a target
+    state.
 
     step edits rows in place and returns (result, changes); it runs under the lock and must not take it again
     (store_lock does not nest). ValueError for an unusable people.json, and anything step raises (ValueError,
     LastOwner), propagates before anything is written or audited. So does LastOwner when the file held an owner and
     step left none: the per-edit guards (remove_member, set_member_role) do not see a step that rewrites rows
-    wholesale. An error from `then` propagates after the write and the audit lines, which are not undone."""
+    wholesale."""
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
     with store_lock(state, "people"):
         rows = load_people(state / PEOPLE_FILE)
         if type(rows) is PeopleUnreadable:
             raise PeopleUnusable(rows.reason)
+        before = [dict(row) for row in rows]
         owners = _owners(rows)
         out, changes = step(rows)
         if owners and not _owners(rows):
             raise LastOwner(owners[0])
+        if second is not None:
+            _write_both(state / PEOPLE_FILE, before, rows, second, audit, changes)
+            return out
         atomic_write(state / PEOPLE_FILE, people_text(rows), mode=0o600)
         for change in changes:
             audit(change.action, change.details)
-        if then is not None:
-            then()
     return out
 
 

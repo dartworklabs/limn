@@ -34,8 +34,12 @@ import {
 const PDFJS_VERSION = '__PDFJS_VERSION__';
 // Multiple documents: holds up to VECTOR_CACHE_MAX recently opened PDF document objects keyed by 'document|build', so
 // switching tabs back draws immediately without re-fetching. Beyond that, the least recently used is closed first
-// (worker memory). An old build of the same document is closed when a new build opens.
-const VECTOR_CACHE_MAX = 3;
+// (worker memory). An old build of the same document is closed when a new build opens. An open document holds its whole
+// PDF, so those beside the one just opened are kept only while they all come to VECTOR_CACHE_BYTES: three manuscripts
+// full of photographs are more than a phone gives a tab.
+const VECTOR_CACHE_MAX = 3,
+  VECTOR_CACHE_BYTES = 128 << 20;
+const PDF_BYTES = new WeakMap<PdfDocument, number>(); // the size of the PDF each document was opened from
 function vectorCacheKey(docName: string | null, build: string) {
   return (docName || '') + '|' + (build || '');
 }
@@ -50,7 +54,8 @@ function cacheVectorDocument(key: string, doc: PdfDocument) {
       if (cachedDoc !== VECTOR_PDF.doc) closeVectorDocument(cachedDoc);
     }
   });
-  while (cache.size > VECTOR_CACHE_MAX) {
+  const held = () => Array.from(cache.values()).reduce((sum, cachedDoc) => sum + (PDF_BYTES.get(cachedDoc) || 0), 0);
+  while (cache.size > VECTOR_CACHE_MAX || (cache.size > 1 && held() > VECTOR_CACHE_BYTES)) {
     const [cachedKey, cachedDoc] = Array.from(cache)[0];
     cache.delete(cachedKey);
     if (cachedDoc !== VECTOR_PDF.doc && cachedDoc !== doc) closeVectorDocument(cachedDoc);
@@ -93,7 +98,8 @@ async function loadPdfBuild(
     { signal },
   );
   if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-  const data = new Uint8Array(await response.arrayBuffer());
+  const data = new Uint8Array(await response.arrayBuffer()),
+    bytes = data.length; // asked before PDF.js takes the array away to its worker
   if (!current() || signal?.aborted) return null;
   const task = library.getDocument({ data, isEvalSupported: false, useWasm: false, enableXfa: false });
   const release = () => {
@@ -101,7 +107,9 @@ async function loadPdfBuild(
   };
   signal?.addEventListener('abort', release, { once: true });
   try {
-    return await task.promise;
+    const opened = await task.promise;
+    PDF_BYTES.set(opened, bytes);
+    return opened;
   } catch (error) {
     signal?.removeEventListener('abort', release);
     if (!signal?.aborted) release();

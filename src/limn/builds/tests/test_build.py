@@ -11,6 +11,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_build.py
 
 import ast
 import contextlib
+import itertools
 import json
 import os
 import signal
@@ -23,6 +24,7 @@ import time
 import tracemalloc
 import unicodedata
 import unittest
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from unittest import mock
@@ -65,10 +67,10 @@ from limn.builds.figure_map import FigureMap, MapRejected
 from limn.builds.queries import BuildQueries, document_build_queries, history_pdf
 from limn.documents import reads as limn_meta
 from limn.platform import files
-from limn.runtime.documents import NO_APART, ApartPaths, Doc, InputSetCache, MemoClock, RunPaths
+from limn.runtime.documents import NO_APART, ApartPaths, Doc, FreshnessMemo, InputSetCache, MemoClock, RunPaths
 from limn.web.errors import HTTPError
 
-from helpers import MINI_PDF, Base, GatedBuild, blank_png, figure_map, map_bytes, needs_tex, ps, req
+from helpers import MINI_PDF, Base, GatedBuild, blank_png, figure_map, map_bytes, needs_tex, ps, req, set_config
 from helpers_figure import BUILD1, b2_map, figure_doc, write_build
 from helpers_folder_names import another_name
 from helpers_process import process_gone
@@ -137,6 +139,7 @@ class PlainDoc:
     renders_in_browser: bool = False
     apart: ApartPaths = NO_APART
     input_sets: InputSetCache = field(default_factory=InputSetCache)
+    freshness: FreshnessMemo = field(default_factory=FreshnessMemo)
     withheld_pages: tuple[str, Path] | None = None
 
     @property
@@ -153,6 +156,16 @@ class PlainDoc:
     def main_rel(self) -> Path:
         """The main .tex relative to the build root."""
         return self.main.relative_to(self.src)
+
+    @property
+    def registered_main(self) -> Path:
+        """main as it was given."""
+        return self.main
+
+    @property
+    def registered_manuscript(self) -> Path:
+        """The build root stands for the whole manuscript here."""
+        return self.src
 
     @property
     def out(self) -> Path:
@@ -226,11 +239,11 @@ class LatexErrors(unittest.TestCase):
     """latex_errors turns a TeX log into the error list the viewer's error panel shows."""
 
     def test_error_line_and_its_line_number(self):
-        """Each '! ' line is an error; the first following 'l.<n>' is its line."""
+        """Each '! ' line is an error; the first following 'l.<n>' is its line, and what stands there names an unknown command."""
         log = "noise\n! Undefined control sequence.\nl.12 \\foo\n! Missing $ inserted.\nnothing here"
         self.assertEqual(
             build_engine.latex_errors(log.splitlines()),
-            [{"line": 12, "msg": "Undefined control sequence."}, {"line": None, "msg": "Missing $ inserted."}],
+            [{"line": 12, "msg": "Undefined control sequence. \\foo"}, {"line": None, "msg": "Missing $ inserted."}],
         )
 
     def test_at_most_five_errors(self):
@@ -299,6 +312,26 @@ class CompileTimeout(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 15)
             self.assertEqual((rc, timed_out), (None, True))
             self.assertIn("시간 초과", out)
+
+    def test_a_command_out_of_time_can_say_where_it_stood(self):
+        """TeX names the line it is at, and writes the errors it still held, when it is interrupted and not when it is
+        killed: the interrupt comes first, and what the command says to it is in the output, above the limit's line."""
+        code = (
+            "import time\nprint('started', flush=True)\ntry:\n    time.sleep(60)\n"
+            "except KeyboardInterrupt:\n    print('stood at line 11')\n"
+        )
+        rc, out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path.cwd(), 1)
+        self.assertEqual((rc, timed_out), (None, True))
+        self.assertEqual(out.splitlines()[:2], ["started", "stood at line 11"])
+        self.assertIn("시간 초과 1초", out.splitlines()[-1])
+
+    def test_a_command_that_does_not_heed_the_interrupt_is_killed(self):
+        """The interrupt is a courtesy: whatever ignores it ends soon after its time all the same."""
+        code = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\ntime.sleep(60)\n"
+        started = time.monotonic()
+        rc, _out, timed_out = build_engine.run_logged([sys.executable, "-c", code], Path.cwd(), 1)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual((rc, timed_out), (None, True))
 
 
 def peak_mb(work) -> tuple[object, float]:
@@ -383,7 +416,7 @@ class RunawayOutput(unittest.TestCase):
             "dd if=/dev/zero of=main.log bs=1048576 seek=99 count=1 conv=notrunc 2> /dev/null"
         )
         self.assertIsInstance(res, BuildFailed)
-        self.assertEqual(res.errors, [{"line": 4, "msg": "Undefined control sequence."}])
+        self.assertEqual(res.errors, [{"line": 4, "msg": "Undefined control sequence. \\x"}])
         self.assertLess(peak, 64)
 
     def test_an_error_anywhere_in_a_long_log_is_reported(self):
@@ -452,6 +485,12 @@ class ToolsEndWithTheServer(unittest.TestCase):
 
     def test_the_tool_of_a_startup_build_ends_with_the_server(self):
         """The startup build runs in the main thread, which is the one that answers the signal."""
+        self.startup_tools_end("")
+
+    def test_the_copy_of_the_manuscript_ends_with_the_server(self):
+        """Stopped while rsync copies a manuscript with gigabytes beside it, the server takes rsync with it. Left behind,
+        it wrote the old manuscript into the build folder under the hands of the next server."""
+        (self.folder / "bin" / "latexmk").rename(self.folder / "bin" / "rsync")
         self.startup_tools_end("")
 
     def test_the_tool_of_a_build_in_the_background_ends_with_the_server(self):
@@ -687,18 +726,31 @@ HANG_STAND_IN_ENDS = 120
 
 # latexmk stand-in whose behaviour LIMN_TEST_LATEXMK picks: ok (PDF, SyncTeX, clean log), errors (the same with a
 # '! ' line in the log), nopdf (output only), nosynctex (a PDF without SyncTeX) or hang (a child `sleep` that outlasts
-# HANG_STAND_IN_ENDS, so only a timeout that kills the whole process group ends the run sooner).
+# HANG_STAND_IN_ENDS, so only a timeout that kills the whole process group ends the run sooner). stuck hangs, silent or
+# (LIMN_TEST_FLOOD) printing without end, only while the manuscript holds the word STUCK, and slow takes LIMN_TEST_SLOW
+# seconds, printing a line every tenth of one when LIMN_TEST_SAYS is set; both count their runs in $LIMN_TEST_RUNS.
 MODAL_LATEXMK = """#!/bin/sh
 for a; do main=$a; done
 stem=${main%.tex}
 echo "latexmk ran $stem"
 case "$LIMN_TEST_LATEXMK" in
   hang) sleep @HANG@ ;;
+  stuck|slow) echo run >> "$LIMN_TEST_RUNS" ;;
   nopdf) exit 12 ;;
   nosynctex) cp "$main" "$stem.pdf" ;;
   errors) cp "$main" "$stem.pdf"; printf 'synctex' > "$stem.synctex.gz"
           printf '! Undefined control sequence.\\nl.3 \\\\foo\\n' > "$stem.log" ;;
   *) cp "$main" "$stem.pdf"; printf 'synctex' > "$stem.synctex.gz"; : > "$stem.log" ;;
+esac
+if [ "$LIMN_TEST_LATEXMK" = stuck ] && grep -q STUCK "$main"; then
+  if [ -n "$LIMN_TEST_FLOOD" ]; then exec yes "Overfull and overfull again, without an end in sight"; fi
+  sleep @HANG@
+fi
+if [ "$LIMN_TEST_LATEXMK" = slow ]; then
+  for tenth in $(seq "$LIMN_TEST_SLOW"); do sleep 0.1; [ -n "$LIMN_TEST_SAYS" ] && echo "[$tenth]"; done
+fi
+case "$LIMN_TEST_LATEXMK" in
+  stuck|slow) cp "$main" "$stem.pdf"; printf 'synctex' > "$stem.synctex.gz"; : > "$stem.log" ;;
 esac
 """.replace("@HANG@", str(HANG_STAND_IN_ENDS))
 
@@ -769,7 +821,7 @@ class Outcomes(unittest.TestCase):
         """New pages with '! ' lines in the log are BuildOkWithErrors holding those errors."""
         res = self.compile("errors")
         self.assertIsInstance(res, BuildOkWithErrors)
-        self.assertEqual(res.errors, [{"line": 3, "msg": "Undefined control sequence."}])
+        self.assertEqual(res.errors, [{"line": 3, "msg": "Undefined control sequence. \\foo"}])
 
     def test_each_failed_compile_names_its_kind(self):
         """No PDF, no SyncTeX and a failed render are BuildFailed with that kind, latexmk's output kept; a failed
@@ -795,10 +847,79 @@ class Outcomes(unittest.TestCase):
         res = self.compile("hang", timeout=HANG_TIMEOUT)
         self.assertLess(time.monotonic() - started, GENEROUS_TIMEOUT, "the timeout did not kill the process group")
         self.assertLess(GENEROUS_TIMEOUT, HANG_STAND_IN_ENDS)
+        self.assertIn("--build-timeout", build_failure_log(res), "nothing says how to give a long manuscript its time")
         self.assertIsInstance(res, BuildFailed)
         self.assertEqual((res.kind, res.detail), ("timeout", ""))
         self.assertIn("[시간 초과 %d초" % HANG_TIMEOUT, res.output)
         self.assertEqual(build_failure_log(res), BUILD_FAILURES["timeout"].format(detail="") + "\n" + res.output)
+
+    def compile_while_edited(
+        self, latexmk: str, edits: Iterable[str], still_s: float = 0.4, **env: str
+    ) -> tuple[object, int]:
+        """compile_tex under a stand-in mode with a new main file saved every 0.3 s once latexmk has first run, for as
+        long as edits lasts, where a compile stands still after still_s. The outcome, and how often latexmk ran."""
+        runs = Path(self.tmp.name) / "runs"
+        done = threading.Event()
+
+        def edit() -> None:
+            """The author."""
+            while not runs.is_file() and not done.wait(0.02):
+                pass
+            for text in edits:
+                if done.wait(0.3):
+                    return
+                self.D.main.write_text(text, encoding="utf-8")
+
+        author = threading.Thread(target=edit)
+        author.start()
+        try:
+            with (
+                mock.patch.dict(os.environ, dict(env, LIMN_TEST_RUNS=str(runs))),
+                mock.patch.object(build_engine, "STILL_S", still_s),
+            ):
+                res = self.compile(latexmk)
+        finally:
+            done.set()
+            author.join()
+        return res, len(runs.read_text().splitlines())
+
+    def test_a_stuck_compile_makes_way_for_the_corrected_manuscript(self):
+        """A missing \\\\ before a \\midrule keeps TeX busy for ever. Once the manuscript is corrected, the same build
+        compiles it, long before the time limit: what comes out is the corrected text."""
+        for flood in ("", "1"):
+            with self.subTest(flood=flood):
+                self.D.main.write_text("STUCK", encoding="utf-8")
+                started = time.monotonic()
+                res, runs = self.compile_while_edited("stuck", ["corrected"], LIMN_TEST_FLOOD=flood)
+                self.assertLess(time.monotonic() - started, GENEROUS_TIMEOUT / 2)
+                self.assertIsInstance(res, BuildOk)
+                self.assertEqual(runs, 2)
+                self.assertEqual((build.cur_pages(self.D) / "main.pdf").read_text(), "corrected")
+                self.assertEqual(res.src_hash, build.doc_fingerprint(self.D, self.state))
+                (Path(self.tmp.name) / "runs").unlink()
+
+    def test_a_stuck_compile_of_the_manuscript_as_it_is_runs_to_its_time_limit(self):
+        """Nothing newer waits for it, and it may only be slow."""
+        self.D.main.write_text("STUCK", encoding="utf-8")
+        with mock.patch.object(self, "cfg", replace(self.cfg, timeout=3)):
+            res, runs = self.compile_while_edited("stuck", [])
+        self.assertIsInstance(res, BuildFailed)
+        self.assertEqual((res.kind, runs), ("timeout", 1))
+
+    def test_a_compile_that_gets_on_is_not_ended_for_an_edit(self):
+        """While latexmk keeps telling of its pages, the newer manuscript waits for the next build, as ever."""
+        res, runs = self.compile_while_edited("slow", ["edited"], 1.5, LIMN_TEST_SLOW="40", LIMN_TEST_SAYS="1")
+        self.assertIsInstance(res, BuildOk)
+        self.assertEqual(runs, 1)
+        self.assertNotEqual((build.cur_pages(self.D) / "main.pdf").read_text(), "edited")
+
+    def test_a_slow_silent_compile_ends_although_the_manuscript_is_edited_all_the_time(self):
+        """One figure can take TeX longer than STILL_S without a word. Each time a compile makes way, the next may stand
+        still for twice as long, so an author who never stops typing gets pages too."""
+        edits = ("edit %d" % n for n in itertools.count())
+        res, runs = self.compile_while_edited("slow", edits, LIMN_TEST_SLOW="25")
+        self.assertIsInstance(res, BuildOk)
+        self.assertGreater(runs, 1)
 
     def test_pull_record_rides_along(self):
         """The --git-pull step's record is the outcome's pull, success or failure."""
@@ -1910,7 +2031,7 @@ class AsyncBuild(Base):
         doc = ps.APP.docs[0]
         entered, release = threading.Event(), threading.Event()
 
-        def controlled_compile(cmd, cwd, timeout, env=None):
+        def controlled_compile(cmd, cwd, timeout, env=None, **_how):
             """Hold the external compiler boundary until the HTTP running response is observed."""
             entered.set()
             if not release.wait(10):
@@ -2000,6 +2121,28 @@ class AsyncBuild(Base):
         counts = [p["done"] for p in seen if p is not None]
         self.assertEqual(counts, sorted(counts))
         self.assertEqual({p["total"] for p in seen if p is not None}, {3})
+
+    @needs_tex("latexmk", "pdflatex", "pdftoppm")
+    def test_a_build_out_of_time_tells_the_mistake_that_kept_tex_busy(self):
+        """A macro that calls itself keeps TeX busy for ever, and so does a table row without its last \\\\ before a
+        \\midrule. TeX writes its log in blocks, so when it was only killed the log ended before the first error;
+        interrupted, it writes what it held and the line it was at."""
+        doc = ps.APP.docs[0]
+        doc.main.write_text(
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "\\undefinedmacro\n"
+            "\\def\\again{\\again}\n"
+            "\\again\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        set_config(timeout=8)
+        res = ps.APP.build_requests.build_all(doc)
+        self.assertIsInstance(res, BuildFailed)
+        self.assertEqual(res.kind, "timeout")
+        self.assertEqual(res.errors[0], {"line": 3, "msg": "Undefined control sequence. \\undefinedmacro"})
+        self.assertEqual(res.errors[1], {"line": 5, "msg": "Interruption."})
 
     @needs_tex("latexmk", "pdftoppm")
     def test_real_build_progresses_through_all_phases(self):

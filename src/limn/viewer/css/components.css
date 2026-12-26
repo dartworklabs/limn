@@ -114,6 +114,10 @@ input.n{width:58px;text-align:center}
 .pg>canvas{position:absolute;display:block;pointer-events:none}
 .pg>canvas.vb{left:0;top:0;width:100%;height:100%}
 .pg.drawn>img{visibility:hidden}
+/* A page's words for a screen reader (pdf/view-page-text.ts): off screen (.sr-only), and laid out apart from the page, so
+   that no zoom lays out the text again. */
+.pg-text{left:0;top:0;contain:strict;pointer-events:none}
+.pg-text>p::after{content:attr(data-words)}
 /* The page number: in the page's top-left corner, or - where a wider page leaves room left of a page centred under it
    (pageNoSides) - outside it, level with its top: in the corner it covered the start of a narrow figure's title. A page
    whose verdict line or summary names it ('7쪽 · PL18', .pv-fig-id, .pv-sum-id) needs none: the badge lay over the figure. */

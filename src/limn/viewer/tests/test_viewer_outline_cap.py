@@ -76,13 +76,69 @@ class OutlineLogic(unittest.TestCase):
             ],
         )
 
+    def test_an_entry_takes_the_number_of_the_heading_it_leads_to(self):
+        """mergeOutlineLabels: a bookmark that names its place (hyperref's anchor) has the number LaTeX wrote with that
+        anchor, whatever the printed page is called - page 3 of a book after its front matter is not the PDF's third - and
+        though its title is a short form. Of several headings with one anchor the one of its title is taken, then the next
+        in order. A title that says its number already gets none, so it is not said twice; an entry that names no place is
+        still matched by its title and page."""
+        got = self.run_js(
+            ["outlineTitleKey", "outlineTitleNumbered", "mergeOutlineLabels"],
+            "mergeOutlineLabels([{title:'Intro',page:19,depth:0,anchor:'chapter.1'},"
+            "{title:'E = mc2',page:20,depth:1,anchor:'section.1.1'},"
+            "{title:'2. Methods',page:21,depth:0,anchor:'chapter.2'},"
+            "{title:'Appendix A. Proofs',page:22,depth:0,anchor:'appendix.A'},"
+            "{title:'Second',page:23,depth:0,anchor:'twice'},{title:'First',page:24,depth:0,anchor:'twice'},"
+            "{title:'2010 census',page:25,depth:0,anchor:'section.2'},"
+            "{title:'Plain',page:26,depth:0},{title:'Plain',page:3,depth:0,anchor:'elsewhere'}],"
+            "[{number:'1',title:'Introduction',page:'1',level:'chapter',anchor:'chapter.1'},"
+            "{number:'1.1',title:'Energy',page:'2',level:'section',anchor:'section.1.1'},"
+            "{number:'2',title:'Methods',page:'3',level:'chapter',anchor:'chapter.2'},"
+            "{number:'A',title:'Proofs',page:'iv',level:'chapter',anchor:'appendix.A'},"
+            "{number:'8',title:'First',page:'6',level:'chapter',anchor:'twice'},"
+            "{number:'9',title:'Second',page:'5',level:'chapter',anchor:'twice'},"
+            "{number:'2',title:'2010 census',page:'7',level:'chapter',anchor:'section.2'},"
+            "{number:'3',title:'Plain',page:'3',level:'chapter',anchor:'chapter.3'}]).map(e=>[e.number,e.pageLabel])",
+        )
+        self.assertEqual(
+            got,
+            [["1", "1"], ["1.1", "2"], ["", "3"], ["", "iv"], ["9", "5"], ["8", "6"], ["2", "7"], ["", ""], ["3", "3"]],
+        )
+
+    def test_the_finder_finds_an_entry_however_it_is_spelt(self):
+        """outlineFound(entries, query) compares as the other finds do: Hangul in jamo (a file name of macOS, a pasted
+        title), an accent of its own, full-width letters, curly quotes, a dash for a hyphen, a no-break or double space
+        and either case are the same text; a number leads to its title; letters that differ find nothing."""
+        entries = [
+            {"title": "연구 방법", "number": "2"},
+            {"title": "D\u00fcsseldorf \u2013 \u201cthe city\u201d", "number": "2.1"},
+            {"title": "Ｆｕｌｌ\u00a0width", "number": ""},
+            {"title": "\u110b\u116d\u110b\u1163\u11a8"},
+        ]
+        queries = [
+            "\u110b\u1167\u11ab\u1100\u116e  방법",
+            'du\u0308sseldorf - "THE city',
+            "full width",
+            "요약",
+            "2 연구",
+            "2.1 D",
+            "dusseldorf",
+        ]
+        got = self.run_js(
+            ["searchFold", "outlineFound"],
+            "(()=>{OUTLINE_FOLDED={for:null,texts:[]};const E=%s;"
+            "return %s.map(q=>outlineFound(E,searchFold(q).t.trim())).concat([outlineFound(E,'')]);})()"
+            % (json.dumps(entries), json.dumps(queries)),
+        )
+        self.assertEqual(got, [[0], [1], [2], [3], [0], [1], [], [0, 1, 2, 3]])
+
     def test_a_filter_names_the_group_of_an_entry_another_group_also_has(self):
         """outlineGrouped(entries): the entries under a group whose number and title another entry has under another group -
         a figure under its status and under the manuscript figure that holds it - and no others: a name said once, twice under
         one group, or at the top has no group to say; a different number or a different spelling of a title (case, width,
         spaces) is judged by what it is. outlineGroupName: the group's number and title."""
         got = self.run_js(
-            ["outlineGrouped", "outlineGroupName"],
+            ["outlineTitleKey", "outlineGrouped", "outlineGroupName"],
             "(()=>{OUTLINE_GROUPED={for:null,set:new Set()};"
             "const E=[{title:'채택',up:-1},{title:'PL64 · 달력',up:0},{title:'PL65',up:0},{title:'본문 그림',up:-1},"
             "{title:'pl64  · 달력',up:3},{title:'PL65',up:0},{title:'PL66',up:3},{title:'PL66',up:3},"
@@ -1511,6 +1567,16 @@ class OutlineFilter(OutlineBase):
                 g.getBoundingClientRect().bottom <= n.getBoundingClientRect().top + 1]; }"""
         )
         self.assertEqual(look, [True, "400", True, True])
+
+    def test_a_title_pasted_in_jamo_or_with_other_quotes_is_found(self):
+        """What is typed is folded as the titles are: '달력' in jamo, a full-width PL and a double space find the row."""
+        page = self.figures()
+        for query in ("\u1103\u1161\u11af\u1105\u1167\u11a8", "ＰＬ６４  ·  달력"):
+            with self.subTest(query=query):
+                page.fill("#outline-search", query)
+                self.assertEqual(
+                    [r["text"] for r in page.evaluate(ROWS_OF, "#outline-items")], ["PL64 · 달력", "PL64 · 달력"]
+                )
 
     def test_a_long_group_name_is_one_line_cut_and_never_makes_the_list_wider_or_the_row_taller(self):
         """A group named by a whole figure title (the figure document's `Fig. 3 · PL1 · … — 대안 4장`) takes the one line it has

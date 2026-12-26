@@ -351,7 +351,7 @@ def _text_refusals(text: str, js: bool) -> list[tuple[int, str]]:
 
 def _js_refusals(src: str) -> list[tuple[int, str]]:
     """(offset in src, what) for a script: its literals as markup text, and its calls."""
-    toks = helpers_js.code(helpers_js.tokenize(src))
+    toks = helpers_js.script_code(src)
     found = _js_calls(toks)
     for start, value in _js_literals(toks):
         for at, what in _text_refusals(value, js=True):

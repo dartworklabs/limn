@@ -19,13 +19,19 @@ import { wheelFactor } from './rules-zoom-step.ts';
 import { cancelDrag, cancelLongPress } from './input-selection.ts';
 import { $ } from '../platform/dom.ts';
 import { isMarkdownDoc } from '../documents/state.ts';
-// The zoom a key event asks for: 'in', 'out', 'fit' (fit width), or null for any other key.
+// The zoom a key event asks for: 'in', 'out', 'fit' (fit width), or null for any other key. The character says it; the
+// key's place only where the key types none of ASCII, as on a French keyboard, whose 0 place types 'à'. On Dvorak the
+// places of '-' and '=' type '[' and ']', and ⌘[ is the browser's Back.
 function zoomKey(event: KeyboardEvent) {
   const key = event.key,
     code = event.code;
-  if (key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd') return 'in';
-  if (key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract') return 'out';
-  if (key === '0' || code === 'Digit0' || code === 'Numpad0') return 'fit';
+  if (key === '=' || key === '+') return 'in';
+  if (key === '-' || key === '_') return 'out';
+  if (key === '0') return 'fit';
+  if (/^[ -~]$/.test(key)) return null;
+  if (code === 'Equal' || code === 'NumpadAdd') return 'in';
+  if (code === 'Minus' || code === 'NumpadSubtract') return 'out';
+  if (code === 'Digit0' || code === 'Numpad0') return 'fit';
   return null;
 }
 (function () {

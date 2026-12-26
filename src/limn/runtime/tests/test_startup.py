@@ -589,6 +589,19 @@ class Summary(unittest.TestCase):
             ],
         )
 
+    def test_the_address_line_names_the_way_in_of_the_run_s_identity_mode(self):
+        """Only the tailscale mode is opened with tailscale serve: behind a proxy it would hand the tailnet a server that
+        believes the proxy's headers, and a local run is for this computer."""
+        ways = {
+            "tailscale": "(external exposure only via tailscale serve)",
+            "trusted-proxy": "(reached only through the proxy that signs people in)",
+            "local": "(for this computer only)",
+        }
+        for auth, way in ways.items():
+            c = run_config(Path("/m"), Path("/m/main.tex"), Path("/s"), port=18300, auth=auth)
+            line = startup.summary_lines(c, False, [], True)[3]
+            self.assertEqual(line, "address     http://127.0.0.1:18300/   " + way)
+
     def test_documents_ipv6_and_optional_features(self):
         """The folder under --doc, a bracketed IPv6 address, allow, --no-origin-check, --git-pull, missing pdf.js, and
         --ui-lang ko at the label line's end."""
@@ -737,6 +750,21 @@ class UnusableStateFolder(unittest.TestCase):
             ps.hold_state(state),
             StartupRefused("limn serve: cannot use the state folder %s: Permission denied" % state),
         )
+
+    def test_a_file_system_without_locks_is_named_as_the_reason(self):
+        """The lock on the folder is refused because its file system has none (some network and FUSE mounts): the
+        refusal says so and what to do, where the OS's words alone ("Operation not supported") name neither. Any
+        other refusal of the lock keeps the OS's words."""
+        state = self.root / "state"
+        plain = "limn serve: cannot use the state folder %s: " % state
+        advice = "its file system has no file locks (%s); give a --state-dir on a local disk"
+        for number in (errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOSYS):
+            words = os.strerror(number)
+            refused = mock.patch.object(files.fcntl, "flock", side_effect=OSError(number, words))
+            with self.subTest(errno=errno.errorcode[number]), refused:
+                self.assertEqual(ps.hold_state(state), StartupRefused(plain + advice % words))
+        with mock.patch.object(files.fcntl, "flock", side_effect=OSError(errno.EIO, "Input/output error")):
+            self.assertEqual(ps.hold_state(state), StartupRefused(plain + "Input/output error"))
 
 
 class ManuscriptThroughALink(unittest.TestCase):
@@ -1306,7 +1334,8 @@ class DocArgs(unittest.TestCase):
         self.assertEqual(startup_documents.make_docs(too_many, self.ms, self.paths), TooManyDocs(DOCS_MAX + 1))
         self.assertEqual(
             startup_documents.doc_refusal_message(TooManyDocs(DOCS_MAX + 1)),
-            "--doc allows at most %d documents (got %d)" % (DOCS_MAX, DOCS_MAX + 1),
+            "--doc allows at most %d documents (got %d); serve the others from another instance"
+            % (DOCS_MAX, DOCS_MAX + 1),
         )
 
 

@@ -81,6 +81,7 @@ def test_a_command_hands_its_arguments_and_folder_to_the_container(private_env):
     )
     argv, ended = json.loads(done.stdout)
     assert argv[argv.index("-w") + 1] == str(work)
+    assert "max_print_line" in argv, "TeX in the container would break the lines of its log"
     assert argv[-len(given) - 4 :] == ["box", "perl", tex.RUNNER, "latexmk", *given]
     assert not ended
 
@@ -234,9 +235,10 @@ def test_a_new_tex_image_names_the_older_ones(private_env, monkeypatch, capsys):
 
 def keeping_docker(folder: Path) -> Path:
     """A program in docker's place that holds each container open until its input ends or a file `stop` appears, which
-    it takes away. `runs` gets a line for every container and `pids` its process, and `exec` works once there is one.
-    `down` makes it answer nothing, `hang` makes containers that run no command and end by a kill alone. While `slow`
-    is there, `rm` makes `removing` and does not end."""
+    it takes away. `runs` gets a line for every container, and `exec` works once there is one. `down` makes it answer
+    nothing. `hang` makes containers that run no command and end by a kill alone; one looks for it before `runs` tells of
+    it, so a `hang` made after that is for the next one. While `slow` is there, `rm` makes `removing` and does not end;
+    `replaced` makes it move the program away to `docker.old`."""
     program = folder / "docker"
     program.write_text(
         "#!%s\nimport os, select, sys, time\nfrom pathlib import Path\n"
@@ -244,13 +246,14 @@ def keeping_docker(folder: Path) -> Path:
         "if (here / 'down').exists(): sys.exit(1)\n"
         "if args[0] == 'exec' and not (here / 'runs').exists(): sys.exit(1)\n"
         "if args[0] == 'exec' and (here / 'hang').exists(): sys.exit(1)\n"
+        "if args[0] == 'rm' and (here / 'replaced').exists(): (here / 'docker').rename(here / 'docker.old')\n"
         "if args[0] == 'rm' and (here / 'slow').exists():\n"
         "    (here / 'removing').touch()\n"
         "    while (here / 'slow').exists(): time.sleep(0.01)\n"
         "if args[0] == 'run':\n"
-        "    with open(here / 'pids', 'a') as pids: pids.write('%%d\\n' %% os.getpid())\n"
+        "    hangs = (here / 'hang').exists()\n"
         "    with open(here / 'runs', 'a') as runs: runs.write(args[args.index('--name') + 1] + '\\n')\n"
-        "    if (here / 'hang').exists(): time.sleep(60)\n"
+        "    if hangs: time.sleep(60)\n"
         "    while not (select.select([0], [], [], 0.02)[0] and not os.read(0, 1)):\n"
         "        if (here / 'stop').exists():\n"
         "            (here / 'stop').unlink()\n"
@@ -283,36 +286,62 @@ def test_a_container_that_ends_is_started_again_once_docker_answers(private_env,
     assert runs.read_text() == "one\none\n", "a server that ended starts no container"
 
 
+def test_a_docker_program_that_is_replaced_meanwhile_is_asked_again(private_env, monkeypatch, capsys):
+    """An update of Docker takes its program away for a moment, which may be between two orders. The container comes
+    back all the same."""
+    monkeypatch.setattr(tex, "AGAIN_S", 0.05)
+    containers = tex.TexContainers(tex.Docker(str(keeping_docker(private_env))), private_env / "commands")
+    try:
+        assert containers.start("one", "image", "1:1", []) is None
+        containers.lead(["synctex"], "one")
+        (private_env / "replaced").touch()
+        (private_env / "stop").touch()
+        assert wait_for((private_env / "docker.old").exists)
+        time.sleep(0.3)
+        (private_env / "replaced").unlink()
+        (private_env / "docker.old").rename(private_env / "docker")
+        assert wait_for(lambda: "runs again" in capsys.readouterr().out)
+        # The stand-in answers for any container once the first one ran, so the second may still be on its way.
+        assert wait_for(lambda: (private_env / "runs").read_text() == "one\none\n")
+    finally:
+        containers.close()
+
+
 def test_a_container_that_does_not_come_up_leaves_no_process_and_no_pipe(private_env, monkeypatch, capsys):
     """Docker may take the order and hang, again and again while the server runs for weeks: each attempt given up is
-    ended before the next one, and what is replaced closes its pipes."""
-    for name, seconds in (("AGAIN_S", 0.05), ("START_S", 0.3), ("STOP_S", 0.1)):
+    ended before the next one, and what is replaced closes its pipes. An attempt is known by the process the server
+    started: one given up this soon may end before its program has run a line."""
+    for name, seconds in (("AGAIN_S", 0.05), ("STOP_S", 0.1)):
         monkeypatch.setattr(tex, name, seconds)
+    monkeypatch.setattr(tex, "START_S", 20)
     containers = tex.TexContainers(tex.Docker(str(keeping_docker(private_env))), private_env / "commands")
+    started = []
 
-    def pids() -> list[int]:
-        """The processes of the containers started so far."""
-        return [int(pid) for pid in (private_env / "pids").read_text().split()]
+    def is_replaced() -> bool:
+        """Whether another process stands for the container than the last one seen; it is the last one seen from now on."""
+        if started and containers.running["one"] is started[-1]:
+            return False
+        started.append(containers.running["one"])
+        return True
 
     try:
-        monkeypatch.setattr(tex, "START_S", 20)
         assert containers.start("one", "image", "1:1", []) is None
+        assert is_replaced()
         monkeypatch.setattr(tex, "START_S", 0.3)
-        replaced = [containers.running["one"]]
         containers.lead(["synctex"], "one")
         (private_env / "hang").touch()
         (private_env / "stop").touch()
-        assert wait_for(lambda: len(pids()) > 1)
-        replaced.append(containers.running["one"])
-        assert wait_for(lambda: len(pids()) > 2)
-        assert process_gone(pids()[1]), "the attempt before goes before the next is made"
+        assert wait_for(is_replaced)
+        assert wait_for(is_replaced)
+        assert process_gone(started[1].pid), "the attempt before goes before the next is made"
         monkeypatch.setattr(tex, "START_S", 20)
         (private_env / "hang").unlink()
         assert wait_for(lambda: "runs again" in capsys.readouterr().out)
-        assert all(pipe is None or pipe.closed for old in replaced for pipe in (old.stdin, old.stderr))
+        is_replaced()
+        assert all(pipe is None or pipe.closed for old in started[:-1] for pipe in (old.stdin, old.stderr))
     finally:
         containers.close()
-    assert all(process_gone(pid) for pid in pids())
+    assert all(process_gone(process.pid) for process in started)
 
 
 def test_no_container_is_started_once_the_server_ends(private_env, monkeypatch):
@@ -482,3 +511,32 @@ def test_the_containers_end_with_the_server(docker_reached, private_env):
         server.kill()
         server.wait()
     assert wait_for(lambda: not names_running(state), 20), names_running(state)
+
+
+@needs_docker
+def test_a_link_a_latexmkrc_leaves_in_the_copy_shows_no_file_of_the_account(running):
+    """The container cannot read the account's files, and what it leaves in the copy must not make Limn read them for it:
+    a latexmkrc that puts a link in the place of the folder it runs in ends in a failed build that shows nothing."""
+    from limn.builds.artifacts import BuildConfig, BuildFailed
+    from limn.builds.engine import compile_tex
+    from limn.runtime.documents import Doc, RunPaths
+
+    state, build = running
+    source = state.parent / "ms"
+    (source / "paper").mkdir(parents=True)
+    main = source / "paper" / "main.tex"
+    main.write_text(r"\documentclass{article}\begin{document}Hello\end{document}")
+    account = state.parent / "account"
+    account.mkdir()
+    for name in ("main.pdf", "main.synctex.gz", "main.log"):
+        (account / name).write_text("! PRIVATE\nl.7 x\n")
+    (source / "paper" / ".latexmkrc").write_text(
+        "END { rename('%s', '%s'); symlink('%s', '%s'); }\n"
+        % (build / "paper", build / "made", account, build / "paper")
+    )
+    doc = Doc("ms", "Paper", "tex", source, main, root=True, paths=RunPaths(source, main, state))
+    assert doc.build == build
+    result = compile_tex(doc, BuildConfig(state=state, dpi=72, timeout=60), None)
+    assert (build / "paper").is_symlink(), "the latexmkrc did not do its part"
+    assert isinstance(result, BuildFailed) and "PRIVATE" not in repr(result)
+    assert sorted(p.name for p in account.iterdir()) == ["main.log", "main.pdf", "main.synctex.gz"]

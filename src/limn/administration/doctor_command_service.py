@@ -10,6 +10,7 @@ from limn.administration.doctor_scan_service import DEPTH, FOLDERS_MAX, locate
 from limn.administration.doctor_service import (
     AskDocker,
     OwnListener,
+    Surroundings,
     installed_programs,
     place_of,
     publishing,
@@ -92,6 +93,7 @@ from limn.administration.doctor_values import (
 )
 from limn.administration.document_claims_service import DocumentsOf
 from limn.administration.instance_config_store import CliError, config_dir
+from limn.administration.state_folder_service import CheckState, trouble_lines
 from limn.platform.lock_files import not_the_document
 from limn.runtime.documents import DOC_NAME_MAX
 
@@ -628,8 +630,24 @@ def nothing_lines(found: NoDocument | NotADocument | LockFile | SectionWithoutMa
             ]
 
 
+def kept_in(document: Candidate, place: Place, around: Surroundings) -> list[Path]:
+    """The state folders with the pins of the document: those of the instances and servers that hold it, else the one a
+    new server would take."""
+    file = document.file.resolve()
+    holders = [one for one in (*around.instances, *around.servers.values()) if file in one.documents]
+    if states := list(dict.fromkeys(one.state for one in holders if one.state is not None)):
+        return states
+    if holders:
+        return []
+    match place:
+        case MainInHome() | NameRefused() | ReadsTooFarUp():
+            return []
+        case MainFile() | MainBelow() | SingleDoc():
+            return [command_line(document, place, around.states()).state.folder]
+
+
 def report(
-    found: Found, own_listener: OwnListener, ask_docker: AskDocker, documents_of: DocumentsOf
+    found: Found, own_listener: OwnListener, ask_docker: AskDocker, documents_of: DocumentsOf, check_state: CheckState
 ) -> tuple[int, list[str]]:
     """The exit status and the whole answer."""
     match found:
@@ -644,23 +662,31 @@ def report(
             reach = publishing(installed, around)
             servers = serving(chosen.file, reach, around)
             status, steps = next_lines(chosen, servers, tools, place, reach, around.states())
+            troubles = [one for state in kept_in(chosen, place, around) for one in check_state(state)]
             return status, [
                 *section("Document", document_lines(found, place)),
                 *section("Tools", tools_lines(tools, chosen.kind)),
                 *section("Open now", serving_lines(servers)),
                 *section("Agents", agent_lines(servers)),
+                *(section("Pins", trouble_lines(troubles)) if troubles else ()),
                 "",
                 *section("Next", steps),
             ]
 
 
-def cmd_doctor(argv: Sequence[str], own_listener: OwnListener, ask_docker: AskDocker, documents_of: DocumentsOf) -> int:
-    """`limn doctor` -> exit status (EXITS). CliError for a path that is not there."""
+def cmd_doctor(
+    argv: Sequence[str],
+    own_listener: OwnListener,
+    ask_docker: AskDocker,
+    documents_of: DocumentsOf,
+    check_state: CheckState,
+) -> int:
+    """`limn doctor` -> exit status (EXITS); what is wrong with the pins is said and does not change it. CliError for a path that is not there."""
     given = Path(parse_doctor(argv).path)
     if not given.exists() and given.parts[:1] == ("~",):  # a shell leaves a quoted `~` as it is
         given = given.expanduser()
     if not given.exists():
         raise CliError("no such folder or file: %s" % given)
-    status, lines = report(locate(given.resolve()), own_listener, ask_docker, documents_of)
+    status, lines = report(locate(given.resolve()), own_listener, ask_docker, documents_of, check_state)
     print("\n".join(lines))
     return status

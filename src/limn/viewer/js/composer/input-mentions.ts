@@ -201,8 +201,22 @@ function mentionBadSettled(bad: string[], text: string, typing: { start: number;
   return bad.filter((badWord) => badWord !== typed.normalize('NFC') || before.includes('@' + typed));
 }
 function mentionClose() {
+  if (MENTION.ta) mentionPoint(MENTION.ta, null);
   MENTION.ta = null;
   $('#mention-pop').hidden = true;
+}
+// Says in the field, which keeps the focus, that a list of people is open for it and which row is chosen (null: no list;
+// -1: a list of nobody). A screen reader reads the row the field points at each time the arrow keys move it.
+function mentionPoint(field: HTMLTextAreaElement, chosen: number | null) {
+  const open = chosen !== null;
+  for (const [name, value] of [
+    ['aria-autocomplete', open && 'list'],
+    ['aria-controls', open && 'mention-pop'],
+    ['aria-activedescendant', open && chosen >= 0 && 'mention-' + chosen],
+  ] as const) {
+    if (value) field.setAttribute(name, value);
+    else field.removeAttribute(name);
+  }
 }
 // The line below the input field: who will be notified on save (resolved @names) and any '@word' that won't resolve
 // ('not a registered person'). Since text can't be colored inside a textarea, this is previewed here instead - so it's
@@ -497,6 +511,7 @@ function mentionUpdate(field: HTMLTextAreaElement) {
     return;
   }
   const me = META && META.me && META.me.login;
+  if (MENTION.ta && MENTION.ta !== field) mentionPoint(MENTION.ta, null);
   MENTION.ta = field;
   MENTION.start = query.start;
   MENTION.q = query.q;
@@ -516,12 +531,13 @@ function mentionUpdate(field: HTMLTextAreaElement) {
           (
             person,
             index,
-          ) => html`<button type="button" role="option" aria-selected="${index === MENTION.sel}" data-act="mention-pick" data-i="${index}">\
+          ) => html`<button type="button" id="mention-${index}" role="option" aria-selected="${index === MENTION.sel}" data-act="mention-pick" data-i="${index}">\
 ${avatar(person)}<span>${person.name}</span><span class="ml">${person.login}</span></button>`,
         )}`
       : html`<div class="dim">${none}</div>`,
   );
   pop.hidden = false;
+  mentionPoint(field, MENTION.items.length ? MENTION.sel : -1);
   mentionPlace();
 }
 // Puts the open @-list by its field (mentionTop; the note popover's field: mentionRoom, which may cut the list, keeping

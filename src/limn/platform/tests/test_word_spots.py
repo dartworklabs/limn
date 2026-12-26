@@ -182,3 +182,12 @@ def test_a_word_in_1500_changed_boxes_one_in_the_other_is_told_its_row():
         parent = page.box(lap, LEFT, 300.0, wide, high, 0.0)
     row, words = page.row(parent, 300.0, (20.0, 30.0), w=wide)
     assert [spot and spot.row.at for spot in spotted(words, page.record)] == [row.at] * 2
+
+
+def test_a_word_begins_behind_the_start_of_its_row_or_the_space_before_it_and_else_behind_nothing():
+    """What a picture prints begins where no node is, and so does a word whose box a font draws wider than it was set."""
+    page = Page()
+    row, words = page.row(page.column, 200.0, WIDTHS[0])
+    off = Printed(words[2].left + 4.0, words[2].top, words[2].right, words[2].bottom)
+    spots = spotted([*words[:2], off, words[3]], page.record)
+    assert [spot and spot.behind for spot in spots] == [(row.at, -1), (row.at, 1), None, (row.at, 5)]

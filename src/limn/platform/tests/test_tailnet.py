@@ -108,7 +108,7 @@ class FakeApi:
                     return
 
         self.server.RequestHandlerClass = Handler
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self.thread.start()
 
     @staticmethod

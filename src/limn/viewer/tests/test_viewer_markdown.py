@@ -95,8 +95,8 @@ def pick(lo, hi):
 이어진다* 그래도 줄은 맞는다.
 
 코드 표시가 `줄을
-넘으면` 줄을 셀 수 없다.
-그래서 이 문단은 통째로 고른다.
+넘으면` 뒤의 글도 제 줄에 있다.
+문단의 셋째 줄이다.
 
 ## 보안
 
@@ -267,20 +267,39 @@ class Drawing(MarkdownBase):
             [fixture_line("def pick"), fixture_line("    return")],
         )
 
-    def test_a_line_that_cannot_be_told_takes_its_whole_paragraph(self):
-        """A code span over a line end swallows it: that paragraph is one range (data-lo..hi, kind lines), never lines one
-        early; the emphasis over a line end before it keeps its lines."""
+    def test_a_line_end_inside_a_code_span_a_tag_a_link_or_an_image_keeps_every_line(self):
+        """A code span, a raw tag, a link's address and an image's description may run over a line end that makes no break
+        in the text. Every word drawn is under the line it is written on all the same - in the span, in the tag, and in what
+        follows them - and no part of the paragraph stands for all of it. The span is one <code> still. An image, which no
+        line can be told in, carries the lines of its description."""
+        body = {
+            "code": "a1 `b1\nb2\nb3` c3\nd4\n",
+            "tag": 'a1 <b\ntitle="b2"> c2 *e2\nf3*\n',
+            "link": "a1 [b1\nb2](https://example.org/\n'T') c3\nd4\n",
+            "image": "a1 ![b1\nb2](https://example.org/p.png) c2\nd3\n",
+        }
         page = self.open_md()
-        lo = fixture_line("코드 표시가")
+        for name, text in body.items():
+            with self.subTest(name):
+                self.write(text)
+                self.redraw(page)
+                words = page.evaluate(
+                    "(()=>{const w=document.createTreeWalker(document.querySelector('#md'),NodeFilter.SHOW_TEXT),out=[];"
+                    "for(let t=w.nextNode();t;t=w.nextNode()){const at=linesAt(t);"
+                    "if(!t.parentElement.closest('.md-img'))for(const m of t.data.match(/[a-f]\\d/g)||[])out.push([m,at.lo,at.hi]);}"
+                    "return out;})()"
+                )
+                self.assertGreater(len(words), 2)
+                for word, lo, hi in words:
+                    self.assertEqual((lo, hi), (int(word[1]), int(word[1])), word)
         self.assertEqual(
-            page.evaluate(
-                "(()=>{const e=document.querySelector('#md [data-kind=lines]'); return e&&[+e.dataset.lo,+e.dataset.hi];})()"
-            ),
-            [lo, lo + 2],
+            page.evaluate("(()=>{const l=linesAt(document.querySelector('#md .md-img'));return [l.lo,l.hi];})()"),
+            [1, 2],
         )
-        em = fixture_line("강조가 *줄을")
-        self.assertIn(
-            "이어진다", page.evaluate("document.querySelector(\"#md [data-line='%d']\").textContent" % (em + 1))
+        self.write(body["code"])
+        self.redraw(page)
+        self.assertEqual(
+            page.evaluate("[...document.querySelectorAll('#md code')].map(e=>e.textContent)"), ["b1 b2 b3"]
         )
 
     def test_line_numbers_match_the_server_for_every_separator(self):
@@ -1184,15 +1203,47 @@ class Picking(MarkdownBase):
             ["section", lo, fixture_line("2. 번호 둘")],
         )
 
-    def test_a_pick_inside_a_run_whose_lines_cannot_be_told_takes_the_run(self):
-        """A click in the paragraph with a code span over a line end takes all three of its lines, at every rung."""
+    def test_a_pick_beside_a_code_span_over_a_line_end_takes_its_own_line(self):
+        """A word on the line where a code span that began a line earlier ends is that line's: its pick takes the line, not
+        the paragraph, and the pin saved on it marks that line alone - the line's part of the span with it."""
         page = self.open_md()
-        lo = fixture_line("코드 표시가")
-        page.locator("#md [data-kind=lines]").click()
-        page.wait_for_function("COMPOSE.current&&COMPOSE.current.lo>0", timeout=5000)
+        lo = fixture_line("코드 표시가") + 1
+        page.locator("#md [data-line='%d']" % lo).last.dblclick()
+        page.wait_for_function("COMPOSE.current&&COMPOSE.current.scope==='raw'", timeout=5000)
+        self.assertEqual(page.evaluate("[COMPOSE.current.lo,COMPOSE.current.hi]"), [lo, lo])
+        self.save_via_api(lo, lo, kind="lines", scope="raw")
+        page.reload()
+        page.wait_for_selector("#md .md-badge")
         self.assertEqual(
-            page.evaluate("COMPOSE.current.levels[0].lo+'-'+COMPOSE.current.levels[0].hi"), "%d-%d" % (lo, lo + 2)
+            page.evaluate(
+                "[...document.querySelectorAll('#md .md-pin')].map(e=>[e.dataset.line,e.textContent.trim()])"
+            ),
+            [[str(lo), "넘으면"], [str(lo), "뒤의 글도 제 줄에 있다."]],
         )
+
+    def test_a_triple_click_takes_its_paragraph_whatever_block_follows(self):
+        """A triple click on a paragraph takes the paragraph's lines, however the browser ends the selection: at the start
+        of the next block, or - before a table or a rule, in Chromium - in the document's column between the two, which is
+        on no line; the pick was then refused, and the first click's one line stayed. The lines between the two blocks that
+        nothing is drawn of (a code block's opening fence, a reference definition) are not in the selection either."""
+        page = self.open_md()
+        for name, block in (
+            ("table", "| a | b |\n| - | - |\n| c | d |"),
+            ("rule", "***"),
+            ("code", "```py\nx = 1\n```"),
+            ("definition", "[r]: https://example.org\n\nnext"),
+            ("html blocks", "<div>\n\n<p>x</p>\n\n</div>"),
+            ("image", "![x](https://example.org/a.png)"),
+        ):
+            with self.subTest(name):
+                self.write("first line of the paragraph\nsecond line of it\n\n%s\n\nlast\n" % block)
+                self.redraw(page)
+                page.evaluate("discardSelection()")
+                page.locator("#md [data-line='1']").click(click_count=3)
+                settle(page)
+                self.assertEqual(
+                    page.evaluate("[COMPOSE.current.scope,COMPOSE.current.lo,COMPOSE.current.hi]"), ["raw", 1, 2]
+                )
 
     def test_review_on_a_line_badge_keeps_the_document_and_draft(self):
         author = actor(ALICE)
@@ -1813,9 +1864,11 @@ class Limits(MarkdownBase):
     def test_a_parse_past_the_time_limit_is_stopped_and_the_lines_are_shown(self):
         """A parse that never answers (the module made to hang) is stopped at MARKDOWN_LIMITS.ms: the line view says so, and the
         next draw starts a fresh worker."""
-        # The stand-in has what the worker's mdParser calls (block.ruler.before and inline.ruler.before, for its own rules) and
-        # a parse that hangs.
-        hang = b"export default function(){return {block:{ruler:{before(){}}},inline:{ruler:{before(){}}},parse(){for(;;){}}}};"
+        # The stand-in has what the worker's mdParser calls (the rulers, for its own rules) and a parse that hangs.
+        hang = (
+            b"const ruler={before(){},at(){},enableOnly(){},getRules(){return [()=>false];}};"
+            b"export default function(){return {block:{ruler},inline:{ruler},parse(){for(;;){}}}};"
+        )
         self.write("# 제목\n\n본문 한 줄\n")
         page = self.open(0)
 

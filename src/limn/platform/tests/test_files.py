@@ -1,8 +1,10 @@
 """Keep atomic state-file replacement clean and private on success and failure, and let the bundled-library name
 guard (vendor_file) answer only a file of its folder with an admitted suffix."""
 
+import contextlib
 import errno
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -102,6 +104,75 @@ NAME_PARTS = st.sampled_from(
 )
 
 
+class Settling(unittest.TestCase):
+    """A written file outlives a loss of power: its content is flushed, and then the folder that holds its name."""
+
+    def setUp(self):
+        """An empty folder, and the list of what was flushed and renamed in it, in order."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name).resolve()
+        self.done: list[str] = []
+
+    @contextlib.contextmanager
+    def recorded(self, refusal: int | None = None):
+        """Record the flushes of files and folders and the renames; a flush of a folder fails with refusal."""
+        real = os.replace
+
+        def flush(descriptor: int) -> None:
+            """Record what the descriptor is."""
+            if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+                self.done.append("folder")
+                if refusal is not None:
+                    raise OSError(refusal, os.strerror(refusal))
+            else:
+                self.done.append("file")
+
+        def move(source, target):
+            """Record the rename and make it."""
+            self.done.append("name")
+            real(source, target)
+
+        with mock.patch.object(os, "fsync", flush), mock.patch.object(os, "replace", move):
+            yield
+
+    def test_a_replacement_is_flushed_before_its_name_and_the_folder_after(self):
+        """atomic_write returns only when content and name last; settled=False leaves the folder to a later write."""
+        with self.recorded():
+            files.atomic_write(self.folder / "a", "x")
+            files.atomic_write(self.folder / "b", "x", settled=False)
+        self.assertEqual(self.done, ["file", "name", "folder", "file", "name"])
+
+    def test_each_file_of_a_set_lasts_before_the_next_one_changes(self):
+        """The order of a set is an order on the disk too: a later file never lasts without the earlier ones."""
+        with self.recorded():
+            files.replace_files({self.folder / "a": b"x", self.folder / "b": "y"})
+        self.assertEqual([step for step in self.done if step != "file"][-4:], ["name", "folder", "name", "folder"])
+
+    def test_a_file_system_without_a_flush_of_folders_still_saves(self):
+        """What such a mount answers is no failure of the write: the names are kept in its own time."""
+        for code in (errno.EINVAL, errno.ENOTSUP, errno.EBADF):
+            with self.subTest(errno.errorcode[code]), self.recorded(code):
+                files.atomic_write(self.folder / "a", str(code))
+                self.assertEqual((self.folder / "a").read_text(), str(code))
+
+    def test_a_failing_disk_is_an_error(self):
+        """Nobody may be told that the file is saved when the disk could not keep its name."""
+        with self.recorded(errno.EIO), self.assertRaises(OSError):
+            files.atomic_write(self.folder / "a", "x")
+
+    def test_a_filled_folder_is_flushed_file_by_file_and_then_its_folders(self):
+        """settle_tree follows no link and leaves out what is no file."""
+        (self.folder / "inner").mkdir()
+        for name in ("a", "inner/b"):
+            (self.folder / name).write_text(name)
+        (self.folder / "link").symlink_to("nowhere")
+        os.mkfifo(self.folder / "pipe")
+        with self.recorded():
+            files.settle_tree(self.folder)
+        self.assertEqual(self.done, ["file", "file", "folder", "folder"])
+
+
 class ReplaceFiles(unittest.TestCase):
     """replace_files changes a set of files together or, when one replacement fails, none of them."""
 
@@ -192,6 +263,64 @@ files.replace_files({folder / "pins.jsonl": b"new", folder / "pins.md": b"new"})
             self.assertEqual(sorted(path.is_dir() for path in left), [False, True])
             self.assertEqual(set(files.unfinished_writes(folder)), left)
             self.assertEqual(files.unfinished_writes(folder / "missing"), ())
+
+
+class BelowARoot(unittest.TestCase):
+    """opened_below and stat_below: a regular file named below a folder, and no link on the way to it."""
+
+    def setUp(self):
+        """A folder root holding a/b/plain.txt, and a folder beside it with a file of the same name."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name).resolve()
+        self.root, self.beside = self.top / "root", self.top / "beside"
+        self.file = self.root / "a" / "b" / "plain.txt"
+        self.file.parent.mkdir(parents=True)
+        self.file.write_text("inside")
+        self.beside.mkdir()
+        (self.beside / "plain.txt").write_text("outside")
+
+    def assert_refused(self, path: Path) -> None:
+        """Neither opens nor answers for path."""
+        with self.assertRaises(OSError), files.opened_below(self.root, path):
+            pass
+        with self.assertRaises(OSError):
+            files.stat_below(self.root, path)
+
+    def test_a_plain_file_is_opened_and_answered_for(self):
+        """The descriptor is the file's, and the stat is the one the system gives; the root may be reached by a link."""
+        linked = self.top / "linked"
+        linked.symlink_to(self.root)
+        for root in (self.root, linked):
+            path = root / "a" / "b" / "plain.txt"
+            with files.opened_below(root, path) as opened:
+                self.assertEqual(os.read(opened, 100), b"inside")
+            self.assertTrue(os.path.samestat(files.stat_below(root, path), self.file.stat()))
+
+    def test_a_link_in_the_place_of_the_file_or_of_a_folder_is_refused(self):
+        """Whatever it leads to, the file and each folder below the root must be there themselves."""
+        self.file.unlink()
+        self.file.symlink_to(self.beside / "plain.txt")
+        self.assert_refused(self.file)
+        self.file.unlink()
+        self.file.parent.rmdir()
+        self.file.parent.symlink_to(self.beside)
+        self.assertEqual(self.file.read_text(), "outside")
+        self.assert_refused(self.file)
+
+    def test_what_is_no_regular_file_below_the_root_is_refused(self):
+        """A folder, a FIFO (which would keep an open waiting), a missing name, and a name that leaves the root."""
+        fifo = self.root / "fifo"
+        os.mkfifo(fifo)
+        for path in (
+            self.root / "a",
+            fifo,
+            self.root / "none",
+            self.beside / "plain.txt",
+            self.root / "../beside/plain.txt",
+        ):
+            with self.subTest(path=path.name):
+                self.assert_refused(path)
 
 
 class VendorLeafNames(unittest.TestCase):

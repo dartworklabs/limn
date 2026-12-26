@@ -32,7 +32,8 @@ from limn.builds.contracts import (
     PinBuildQueries,
     RevisionBuildQueries,
 )
-from limn.builds.engine import Checkout
+from limn.builds.engine import Checkout, asked_engine, outdated
+from limn.builds.engine_ask_parse import EngineName
 from limn.builds.figure import LocalPublication
 from limn.builds.queries import BuildQueries, no_entry_marks, no_marks
 from limn.builds.service import BuildRequests
@@ -136,11 +137,18 @@ class BuildSubsystem:
     # Where a line range of one document prints on the build it has on screen, behind this run's mark cache; None for
     # a document nothing could print a mark for (BuildQueries.boxes). The composition root hands it to the pin
     # consumer, which declares its shape as limn.pins.needs.DocumentBoxes.
-    boxes: Callable[[Doc], MarkBoxes | None] = lambda doc: None
+    # The second argument is the time.monotonic() after which it measures nothing more, None for as long as it takes.
+    boxes: Callable[[Doc, float | None], MarkBoxes | None] = lambda doc, by: None
+    # How often the marks some list went without were all measured since (MarkBacklog.rounds). The composition root
+    # hands it to the pin consumer, whose polled token changes with it.
+    mark_rounds: Callable[[], int] = lambda: 0
     # The manuscript files the build a document has on screen is known to have read, as POSIX paths below its build
     # root (BuildQueries.source_reads). The composition root hands it to the document selector, which tells LaTeX
     # documents on one folder apart by it (limn.runtime.documents.BuildReads).
     source_reads: Callable[[Doc], frozenset[str]] = lambda doc: frozenset()
+    # Which TeX engine a manuscript asks for by the text of its main file and of its latexmkrc (engine.asked_engine).
+    # The composition root hands it to the comparison of two commits, which declares its shape as AskedEngine.
+    asked_engine: Callable[[str, str], EngineName | None] = asked_engine
 
 
 def assemble_builds(
@@ -199,6 +207,7 @@ def assemble_builds(
         marks,
         lambda: owned_pages() if callable(owned_pages) else owned_pages,
         compute_entry_marks=entry_marks,
+        judge=outdated,
     )
     return BuildSubsystem(
         queries.documents(),
@@ -209,6 +218,7 @@ def assemble_builds(
         commands,
         routes,
         commands.initialize,
-        lambda doc: queries.boxes(doc, settings().dpi),
+        lambda doc, by: queries.boxes(doc, settings().dpi, by),
+        queries.backlog.rounds,
         queries.source_reads,
     )
