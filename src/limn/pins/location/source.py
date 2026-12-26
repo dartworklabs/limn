@@ -27,6 +27,7 @@ from limn.pins.location.mark_boxes import (
     page_pad,
     range_pad,
     text_above_item,
+    without_mirror,
     without_text_above,
 )
 from limn.pins.location.other_files import drawing_lines, sets_no_ink, sets_nothing
@@ -632,7 +633,8 @@ def boxes_for_range(
     of its answer (_pages_left). TeX tags what it makes as a page leaves - the sheet, the head and the foot, in LuaTeX a
     kern inside each printed line - with the line it is reading then, and that is often the first line of the text the
     next page starts with: `synctex view` answers that line with the foot of the page before it, or with the whole of
-    that page. Without a SyncTeX file beside the PDF every answer is kept.
+    that page. Without a SyncTeX file beside the PDF every answer is kept. A box of a line that is recorded at its right
+    edge is cut there (without_mirror).
 
     A line with no text once its comment is stripped is skipped, which is correctness and not thrift: `synctex view`
     answers a blank line through its ancestor search, and measured on a two-column 10 pt A4 document a blank line
@@ -673,14 +675,15 @@ def boxes_for_range(
         return at is not None and (line > at.line or (line == at.line and not at.holds_line))
 
     def occurrences(line: int) -> list[Box]:
-        """The full canonical result, plus each distinct box contributed by affordable alias queries."""
+        """The full canonical result, plus each distinct box contributed by affordable alias queries, each where it
+        stands on the page (without_mirror)."""
         rows = read(pdf, tex, line)
-        if not aliases:
-            return rows
-        distinct = dict.fromkeys(rows)
-        for alias in aliases:
-            distinct.update(dict.fromkeys(read(pdf, alias, line)))
-        return list(distinct)
+        if aliases:
+            distinct = dict.fromkeys(rows)
+            for alias in aliases:
+                distinct.update(dict.fromkeys(read(pdf, alias, line)))
+            rows = list(distinct)
+        return [without_mirror(row, record.from_right.get(row[0], ())) for row in rows]
 
     answers = each(occurrences, asked)
     # A line that has no box is answered with the next line's (an \appendix over its first \section): it stands there.

@@ -1,7 +1,7 @@
 """What the SyncTeX file of a build records beside its boxes' places: the names of the inputs, shared by build snapshots
-and forward lookups, the line TeX was reading as each page left it, and the blank between the printed lines of each page.
-No box is placed from here: a coordinate is read only for the distance to its neighbour's (docs/handbook/domain.md
-§줄 핀의 상자)."""
+and forward lookups, the line TeX was reading as each page left it, the blank between the printed lines of each page, and
+the lines that are recorded at their right edge. No box is placed from here: a coordinate is read only for the distance to
+its neighbour's and to what stands in it (docs/handbook/domain.md §줄 핀의 상자)."""
 
 import gzip
 import os
@@ -29,9 +29,14 @@ _SYNCTEX_INPUT = re.compile(rb"^Input:\d+:(.+)$", re.MULTILINE)
 _SYNCTEX_PAGE_LINE = re.compile(
     rb"^(?:Input:(?P<tag>\d+):(?P<name>.+)|(?P<scale>Unit|Magnification):(?P<by>\d+)|\{(?P<page>\d+)|(?P<shut>\})\d*"
     rb"|(?P<open>[\[(])(?P<at>\d+,\d+)"
-    rb"(?:(?:,\d+)?:-?\d+,(?P<v>-?\d+):(?P<wide>-?\d+),(?P<high>-?\d+),(?P<deep>-?\d+)|[:,].*)"
+    rb"(?:(?:,\d+)?:(?P<h>-?\d+),(?P<v>-?\d+):(?P<wide>-?\d+),(?P<high>-?\d+),(?P<deep>-?\d+)|[:,].*)"
     rb"|(?P<end>[\])]))$",
     re.MULTILINE,
+)
+# What stands in a box, one record to a line: a glue, a kern, a rule, a formula's edge or another box, with its place from
+# the left; or the end of a box.
+_SYNCTEX_INSIDE = re.compile(
+    rb"(?:(?P<open>[\[(])|[a-z$])[^:\n]*:(?P<h>-?\d+),[^\n]*\n|(?P<end>[\])])[^\n]*\n|[^\n]*\n"
 )
 # The scaled points of one PDF point (1/72 inch), and what a file's magnification of 1000 stands for: no change of size.
 _SP_PER_POINT = 65536 * 72.27 / 72
@@ -95,10 +100,15 @@ class PageShipped:
 class PagesRecord:
     """What the SyncTeX file of a build says of its pages: the line each left at (`shipped`, in page order as printed), and
     by page number the blank between its printed lines in PDF points, the middle one of the page (`line_gaps`; 0 where
-    the lines overlap, and no entry for a page without two lines one under the other)."""
+    the lines overlap, and no entry for a page without two lines one under the other), and the horizontal boxes that are
+    recorded at their right edge, each as (its lower edge, its right edge, its width) in PDF points from the page's top
+    left (`from_right`; no entry for a page without one). LuaTeX writes the line of a paragraph of Hebrew or Arabic so."""
 
     shipped: tuple[PageShipped, ...] = ()
     line_gaps: Mapping[int, float] = field(default_factory=dict[int, float])
+    from_right: Mapping[int, tuple[tuple[float, float, float], ...]] = field(
+        default_factory=dict[int, tuple[tuple[float, float, float], ...]]
+    )
 
 
 @dataclass(slots=True)
@@ -124,6 +134,35 @@ class _SheetBox:
         """Whether the page is put together with it - the sheet, the body, a column - rather than set in it: it was made
         as the page left, and is a vertical box or holds one."""
         return self.late and (self.vertical or self.holds_vertical)
+
+
+@dataclass(slots=True)
+class _BoxSide:
+    """The side a horizontal box is laid from, told from what stands in it: `at` is where the box is recorded and `place`
+    its lower edge, that place and its width (scaled points)."""
+
+    at: int
+    place: tuple[int, int, int]
+    deep: int = 0
+    before: bool = False
+
+    def read(self, block: bytes, start: int) -> bool | None:
+        """Read the records of block from start on, the first of them the next one inside the box. True when all of the
+        box stands left of where it is recorded, and some of it does; False when some of it stands right of there, as in
+        every box laid from the left - a list's label stands left of its line, but its words do not; None when the block
+        ends first."""
+        for found in _SYNCTEX_INSIDE.finditer(block, start):
+            if found["end"]:
+                if not self.deep:
+                    return self.before
+                self.deep -= 1
+            elif found["h"]:
+                place = int(found["h"])
+                if place > self.at:
+                    return False
+                self.before |= place < self.at
+                self.deep += found["open"] is not None
+        return None
 
 
 def _holds_line(sheet: _SheetBox) -> bool:
@@ -182,7 +221,7 @@ def _middle_gap(gaps: Sequence[int], unit: int, magnification: int) -> float:
 
 def read_pages(path: Path) -> PagesRecord:
     """What the SyncTeX file at path (gzip) records of the pages: for each, the line TeX was reading as the page left it
-    and the blank between its lines (PagesRecord). The page's outermost box carries that line, and so does everything the
+    and the blank between its lines, and the boxes laid from the right (PagesRecord). The page's outermost box carries that line, and so does everything the
     output routine makes or completes then: the head, the foot, the struts of a table on the page, in LuaTeX the kerns
     inside its lines.
 
@@ -194,12 +233,16 @@ def read_pages(path: Path) -> PagesRecord:
     blanks: dict[int, float] = {}
     gaps: list[int] = []
     left: list[tuple[int, bytes, int, bool]] = []
+    rights: dict[int, list[tuple[int, int, int]]] = {}
+    cut: list[tuple[int, _BoxSide]] = []  # boxes whose side the block before did not tell
     page = 0
     stamp = b""
     sheet: _SheetBox | None = None
     open_boxes: list[_SheetBox] = []
     try:
         for block in whole_lines(path):
+            sides = [(number, side, 0) for number, side in cut]
+            cut = []
             for found in _SYNCTEX_PAGE_LINE.finditer(block):
                 if found["open"]:
                     if not page or (sheet is not None and not open_boxes):
@@ -215,6 +258,10 @@ def read_pages(path: Path) -> PagesRecord:
                         if gap is not None:
                             gaps.append(gap)
                     open_boxes.append(box)
+                    if not box.vertical and found["h"] and int(found["wide"]) > 0:
+                        at = int(found["h"])
+                        side = _BoxSide(at, (int(found["v"]) + int(found["deep"]), at, int(found["wide"])))
+                        sides.append((page, side, found.end() + 1))
                 elif found["end"]:
                     if open_boxes:
                         box = open_boxes.pop()
@@ -234,6 +281,12 @@ def read_pages(path: Path) -> PagesRecord:
                     sheet = None
                     open_boxes = []
                     gaps = []
+            for number, side, start in sides:
+                laid = side.read(block, start)
+                if laid is None:
+                    cut.append((number, side))
+                elif laid:
+                    rights.setdefault(number, []).append(side.place)
     except (OSError, EOFError, ValueError, OverflowError, zlib.error):  # OverflowError: a number no page has
         return PagesRecord()
     read = Counter(names.values())
@@ -242,4 +295,9 @@ def read_pages(path: Path) -> PagesRecord:
         name = names.get(tag)
         if name is not None and read[name] == 1:
             pages.append(PageShipped(number, SyncTeXInputName(os.fsdecode(name)), line, holds_line))
-    return PagesRecord(tuple(pages), blanks)
+    to_points = scale[b"Unit"] * scale[b"Magnification"] / _MAGNIFICATION_ONE / _SP_PER_POINT
+    from_right = {
+        number: tuple((low * to_points, at * to_points, wide * to_points) for low, at, wide in places)
+        for number, places in rights.items()
+    }
+    return PagesRecord(tuple(pages), blanks, from_right)

@@ -40,6 +40,19 @@ def hebrew_font() -> str:
     return next(iter(upright), "")
 
 
+def built(home: Path, engine: str, text: str) -> Path:
+    """The PDF that engine builds of text as main.tex in the folder home, with its record beside it."""
+    (home / "main.tex").write_text(text, encoding="utf-8")
+    subprocess.run(
+        [engine, "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", "-halt-on-error", "main.tex"],
+        cwd=home,
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    return home / "main.pdf"
+
+
 class RightToLeftTex(unittest.TestCase):
     """A paragraph written on four lines, and what is said of its words."""
 
@@ -58,16 +71,7 @@ class RightToLeftTex(unittest.TestCase):
             f"{direction}\\hebrew\n{body}\n\n\\end{{document}}\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp).resolve()
-            (home / "main.tex").write_text(text, encoding="utf-8")
-            subprocess.run(
-                [engine, "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode", "-halt-on-error", "main.tex"],
-                cwd=home,
-                check=True,
-                capture_output=True,
-                timeout=120,
-            )
-            lines, pdf = text.split("\n"), home / "main.pdf"
+            lines, pdf = text.split("\n"), built(Path(tmp).resolve(), engine, text)
 
             def read(name: str) -> Sequence[str] | None:
                 """The lines of main.tex, None for a file that is not the manuscript's."""
@@ -101,6 +105,48 @@ class RightToLeftTex(unittest.TestCase):
     def test_a_paragraph_luatex_set_is_told_line_by_line(self) -> None:
         """LuaTeX records a row from the right, and its boxes at their right edges."""
         self.assert_told("lualatex", LUATEX)
+
+    def marks_hold_their_words(self, engine: str, direction: str) -> None:
+        """Build one paragraph in each of two columns, the second of another word. The mark of a paragraph's lines is
+        one piece that ends within 4 points of the paragraph's words on the right, and within a word (15 points) of
+        them on the left, where a row may fall short of its column."""
+        font = hebrew_font()
+        if not font:
+            self.skipTest("no font with Hebrew letters is installed")
+        others = ["חלון " * 9] * 4
+        text = (
+            f'\\documentclass[twocolumn]{{article}}\n\\pagestyle{{empty}}\\font\\hebrew="[{font}]" at 10pt\n'
+            f"\\begin{{document}}\n{direction}\\hebrew\n{'קיר ' * 40}\n\n\\newpage\n"
+            + "\n".join(others)
+            + "\n\n\\end{document}\n"
+        )
+        lines = text.split("\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = built(Path(tmp).resolve(), engine, text)
+            words = source.PageWordsCache().read(pdf, 1, None)
+            for word, (first, last) in {
+                "קיר": (lines.index("קיר " * 40) + 1,) * 2,
+                "חלון": (lines.index(others[0]) + 1, lines.index(others[0]) + 4),
+            }.items():
+                with self.subTest(word=word):
+                    own = [w for w in words if w.text == word]
+                    self.assertGreater(len(own), 30)
+                    mark = source.boxes_for_range(pdf, "main.tex", None, lines, first, last, [(612, 792)], 8)
+                    self.assertEqual(len(mark), 1)
+                    left, right = mark[0][1][0] * 612, (mark[0][1][0] + mark[0][1][2]) * 612
+                    self.assertTrue(-15 < left - min(w.left for w in own) < 4, left)
+                    self.assertLessEqual(abs(right - max(w.right for w in own)), 4)
+
+    @needs_tex("xelatex", "pdftotext", "synctex")
+    def test_a_mark_stands_on_the_words_xetex_set(self) -> None:
+        """XeTeX records a row at its left edge."""
+        self.marks_hold_their_words("xelatex", XETEX)
+
+    @needs_tex("lualatex", "pdftotext", "synctex")
+    def test_a_mark_stands_on_the_words_luatex_set(self) -> None:
+        """LuaTeX records a row at its right edge: the mark ran as far to the right of the words as they are wide, over
+        the margin or the other column."""
+        self.marks_hold_their_words("lualatex", LUATEX)
 
 
 if __name__ == "__main__":
