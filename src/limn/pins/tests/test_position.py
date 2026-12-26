@@ -649,6 +649,15 @@ class DiffFollow(unittest.TestCase):
         now = prev[:6] + ["\\midrule"] + prev[6:]
         self.assertEqual(position.follow_by_diff(prev, now, 2, 8), (2, 9))
 
+    def test_a_range_keeps_a_line_of_its_own_across_a_blank_line_alone(self):
+        """Two lines of a range change places and a blank line comes between them: all of the range is still there and
+        nothing else. A new line behind the blank one belongs to another paragraph, and the range does not reach over it."""
+        prev = [FILLER[0], "First line.", "Second line.", "Third line.", FILLER[1]]
+        now = [prev[0], prev[2], "", prev[1], prev[3], prev[4]]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 4), (2, 5))
+        now[2:3] = ["Another text here.", ""]
+        self.assertEqual(position.follow_by_diff(prev, now, 2, 4), (5, 6))
+
     def test_a_range_starts_at_the_line_that_keeps_its_words_when_lines_arrive_after_it(self):
         """The first line and the neighbour above it are replaced by three: counted in lines the range would start at the
         last of them; its words say that it starts at the first."""

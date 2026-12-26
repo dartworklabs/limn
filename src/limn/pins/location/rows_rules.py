@@ -298,9 +298,21 @@ def _part(side: _Version, rows: Sequence[_Row], lines: Iterable[SourceLine]) -> 
 _Names = Callable[[int, int], Set[int]]
 
 
-def _names(before: _Version, after: _Version) -> _Names:
-    """Which cells tell the rows of a run before and of one after apart, by the numbers of the runs."""
-    return lambda run, other: {*before.names(run), *after.names(other)}
+def _names(before: _Version, after: _Version, sure: Mapping[SourceLine, SourceLine]) -> _Names:
+    """Which cells tell the rows of a run before and of one after apart, by the numbers of the runs: in these two tables,
+    and in what the save made of the one and what the other was before it."""
+    became: dict[int, set[int]] = {}
+    was: dict[int, set[int]] = {}
+    for run, other in {(before.of_line[i], after.of_line[j]) for i, j in sure.items()}:
+        became.setdefault(run, set()).add(other)
+        was.setdefault(other, set()).add(run)
+
+    def told_by(run: int, other: int) -> Set[int]:
+        """The cells for these two runs."""
+        old, new = {run, *was.get(other, ())}, {other, *became.get(run, ())}
+        return {c for one in old for c in before.names(one)} | {c for one in new for c in after.names(one)}
+
+    return told_by
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,6 +338,7 @@ def _blocks(before: _Version, after: _Version, sure: Mapping[SourceLine, SourceL
             leader[run] = run = leader[leader[run]]
         return run
 
+    names = _names(before, after, sure)
     joined = {(before.of_line[i], after.of_line[j]) for i, j in sure.items()}
     for run, other in joined:
         leader[lead(run)] = lead(len(before.runs) + other)
@@ -343,11 +356,12 @@ def _blocks(before: _Version, after: _Version, sure: Mapping[SourceLine, SourceL
         if len(parts) == 2:
             old, new = parts
             is_aligned = any(all(n in old.stayed for n in row.lines) for row in old.rows)
-            yield _Place(old, new, joined, is_aligned, _names(before, after))
+            yield _Place(old, new, joined, is_aligned, names)
 
 
 def _stretches(before: _Version, after: _Version, sure: Mapping[SourceLine, SourceLine]) -> Iterator[_Place]:
     """The written lines between two sure lines that follow one another."""
+    names = _names(before, after, sure)
     above, start = -1, -1
     for i, j in [*sure.items(), (SourceLine(len(before.lines)), SourceLine(len(after.lines)))]:
         if i - above > 1 and j - start > 1:
@@ -357,7 +371,7 @@ def _stretches(before: _Version, after: _Version, sure: Mapping[SourceLine, Sour
                 {(run, other) for run in was for other in now} if len(was) == len(now) == 1 else set[tuple[int, int]]()
             )
             edges = {before.of_line[n] for n in (above, i) if 0 <= n < len(before.lines) and cells_of(before.lines[n])}
-            yield _Place(old, new, joined, bool(edges & was), _names(before, after))
+            yield _Place(old, new, joined, bool(edges & was), names)
         above, start = i, j
 
 
@@ -666,7 +680,7 @@ def _said(was: _Column, now: _Column, kept: _Kept, spread: Set[_Key] = _NO_KEYS)
     unsure = {
         at
         for key in blurred
-        if key in was.places and all(map(is_worded, key))
+        if key in was.places and any(map(is_worded, key))
         for at in was.unsure.get(key, [was.places[key]])
     }
     # What the one row there says may be what every row says.
@@ -674,22 +688,29 @@ def _said(was: _Column, now: _Column, kept: _Kept, spread: Set[_Key] = _NO_KEYS)
         gone = {was.places[key] for key in before if key not in now.places} if len(both) == len(after) else set[int]()
         rows = {at: now.places.get(key) for key, at in was.places.items() if key not in blurred}
         return _Said(rows, unsure, is_name=True, left=gone)
-    is_split = _is_split(was.places.keys(), now.places.keys())
+    of_was, of_now = (Counter(map(_words, column.places)) for column in (was, now))
+    is_alike = len(of_was | of_now) == 1
+    is_worded_apart = max((*of_was.values(), *of_now.values()), default=0) == 1
+    is_split = not is_alike and not is_worded_apart and _has_a_numbered_word(was.places.keys() & now.places.keys())
     is_said = any if is_split or (is_most and sum(not all(map(is_worded, key)) for key in both) > 1) else all
-    words = [key for key in was.places if key not in blurred and is_said(map(is_worded, key))]
-    if not words and not unsure:
+    rows = {
+        was.places[key]: now.places.get(key)
+        for key in was.places
+        if key not in blurred and is_said(map(is_worded, key))
+    }
+    if is_worded_apart and any(map(any, of_was.keys() & of_now.keys())):
+        there = {_words(key): at for key, at in now.places.items()}  # the numbers beside them may be values
+        named = {at: _words(key) for key, at in was.places.items() if key not in blurred}
+        rows = {at: there.get(words) for at, words in named.items() if any(words)} | rows
+    if not rows and not unsure:
         return None
-    return _Said({was.places[key]: now.places.get(key) for key in words}, unsure, is_name=False, left=frozenset())
+    return _Said(rows, unsure, is_name=False, left=frozenset())
 
 
-def _is_split(was: Set[_Key], now: Set[_Key]) -> bool:
-    """Whether the numbers beside words are a part of the names: the words are not the same everywhere and do not tell the
-    rows apart without them, before or after, and a word with its number is still there. A value drawn anew stays beside its
-    word by chance only."""
-    of_was, of_now = (Counter(map(_words, keys)) for keys in (was, now))
-    if len(of_was | of_now) == 1 or max(*of_was.values(), *of_now.values()) == 1:
-        return False
-    return any(any(words) and not all(words) for words in map(_words, was & now))
+def _has_a_numbered_word(keys: Set[_Key]) -> bool:
+    """Whether a word with a number beside it is among these. A value drawn anew stays beside its word by chance only, so
+    where the words do not tell the rows apart the numbers of those still there are a part of the names."""
+    return any(any(words) and not all(words) for words in map(_words, keys))
 
 
 @final

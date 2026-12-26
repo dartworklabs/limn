@@ -297,6 +297,22 @@ class Rows(unittest.TestCase):
         now = ["steel & 4 & red \\\\", "steel & 1 & green \\\\", "steel & 3 & blue \\\\"]
         self.assert_told(before, now, {})
 
+    def test_words_that_part_the_rows_deny_without_the_number_between_them(self):
+        """A name of three cells with a number in the middle: the row whose first word is another one now is not the row
+        that says the same in the third, though the number may be a value. A number drawn anew denies nothing."""
+        before = ["\\toprule", "a & 1 & c & 10 \\\\", "a & 1 & d & 20 \\\\"]
+        self.assert_told(before, [before[0], "a & 1 & c & 30 \\\\", "b & 1 & d & 40 \\\\"], {1: 1})
+        self.assert_told(before, [before[0], "a & 7 & d & 30 \\\\", "a & 8 & c & 40 \\\\"], {1: 2, 2: 1})
+
+    def test_a_number_that_tells_the_rows_of_a_table_apart_now_is_asked_in_every_table(self):
+        """The number behind the material names the rows only since the save brought a second row of steel. A row of
+        another number in the next table, with a value alike, is not the row that is gone."""
+        before = ["Start", "brick & 5 & 20 \\\\", "steel & 4 & 10 \\\\", "", "wood & 1 & 99 \\\\", "End"]
+        now = [before[0], "steel & 5 & 25 \\\\", "steel & 6 & 35 \\\\", before[1], "", "wood & 1 & 98 \\\\"]
+        self.assert_told(before, [*now, "steel & 9 & 10 \\\\", "End"], {4: 5})
+        # The save the other way round: the numbers told the rows of that table apart before it alone.
+        self.assert_told([*now, "steel & 9 & 10 \\\\", "End"], before, {5: 4})
+
     def test_a_row_that_went_to_another_table_is_told_by_all_its_words(self):
         """Two tables with a blank line between them exchange a row each. A row is told when every word in it came
         along, and not when only its name did: the other table may have had a row of that name to come."""
@@ -392,6 +408,12 @@ class Shapes(unittest.TestCase):
         before = ["x & 1.5 \\\\", "$x$ & 2.5 \\\\", "y & 3.5 \\\\", "z & 4.5 \\\\"]
         now = ["$x$ & 5.5 \\\\", "x & 6.5 \\\\", "z & 7.5 \\\\", "y & 8.5 \\\\"]
         self.assert_told(before, now, {2: 3, 3: 2})
+
+    def test_the_same_word_written_in_two_ways_before_one_number_names_no_row(self):
+        """x and $x$ with the same number behind them are one name for two rows: no other column tells which is which."""
+        before = ["x & 4 & red \\\\", "$x$ & 4 & blue \\\\", "y & 4 & green \\\\", "y & 5 & yellow \\\\"]
+        now = ["x & 4 & blue \\\\", "$x$ & 4 & red \\\\", "y & 4 & yellow \\\\", "y & 5 & green \\\\"]
+        self.assert_told(["\\toprule", *before], ["\\toprule", *now], {})
 
     def test_names_in_greek_letters_and_ordinals(self):
         """A command that writes a letter is a name as a word is, and so is one that starts with an ordinal."""

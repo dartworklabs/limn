@@ -945,15 +945,15 @@ def _reach(diff: LineDiff, rewordings: "_Rewordings", edge: int, own: Sequence[i
 def _strangers(diff: LineDiff, rewordings: "_Rewordings", places: Collection[int], is_parted: bool) -> int | None:
     """How many of these lines of now (0-based) are new, or one more copy of a line of the range of rewordings. None when
     one of them was a line outside the range: paired, named, of a text that stood outside only, or reworded; when one is
-    blank, which ends the paragraph or the table, unless is_parted: the range has such a line itself, or an empty
-    paragraph ends nothing; and for more than OWN_REACH new lines: the search runs under the pin lock."""
+    blank, which ends the paragraph or the table, and another is a stranger, unless is_parted: the range has such a line
+    itself, or an empty paragraph ends nothing; and for more than OWN_REACH new lines: the search runs under the pin
+    lock."""
     first, last = rewordings.own
-    new, copies = 0, 0
+    new, copies, is_over = 0, 0, False
     for j in places:
         was = diff.origin.get(j, diff.named_from.get(j))
         text = diff.after.lines[j]
-        if not text and not is_parted:
-            return None
+        is_over = is_over or (not text and not is_parted)
         if was is not None or not text:
             if not first <= (first if was is None else was) <= last:
                 return None
@@ -966,7 +966,7 @@ def _strangers(diff: LineDiff, rewordings: "_Rewordings", places: Collection[int
             new += 1
             if new > OWN_REACH or rewordings.came_from_another(j):
                 return None
-    return new + copies
+    return None if is_over and new + copies else new + copies
 
 
 def _is_beside_new(diff: LineDiff, place: tuple[int, int]) -> bool:
