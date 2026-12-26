@@ -4,9 +4,10 @@ A module's role comes from its path below src/limn, never from a list of modules
 every `__init__.py` as its package's surface, then the basename (`rules.py`, or `<anything>_rules.py`) through
 ROLE_WORDS, then the boundary package it sits in (PATH_ROLES). A module none of these name has no role, and that is a
 violation. Each role in ROLES says which roles' modules it may import, whether it may perform I/O, use isinstance or
-import limn.web, and whether its public signatures and fields are checked for primitive types. Three rules hold in
-every role: no typing.cast, no `# type: ignore` or `# pyright:` comment, and no irrefutable `case` (`case _`, a bare
-capture) unless its body is `assert_never(...)`.
+import limn.web, and whether its public signatures and fields are checked for primitive types. Four rules hold in
+every role: no typing.cast, no `# type: ignore` or `# pyright:` comment, no irrefutable `case` (`case _`, a bare
+capture) unless its body is `assert_never(...)`, and no function of more than MAX_BRANCHES branches. A function over
+that limit counts once for each branch beyond it, so one that the baseline lets stand cannot grow either.
 
 Counts per module and rule are held to tools/fitness-baseline/<slice>.json, one file per top-level package of
 src/limn (root.json for the files directly under it), so work on different slices edits different files. A count above
@@ -249,18 +250,24 @@ RULES = (
     "ignore-comment",
     "wildcard-case",
     "primitive",
+    "branches",
 )
+# The most branches one function may have, those of the functions inside it included. Lines are not limited: a plain
+# list of like steps may be long.
+MAX_BRANCHES = 30
 IGNORE_COMMENT = re.compile(r"#\s*(?:type:\s*ignore|pyright\s*:)")
 
 
 @dataclass(frozen=True)
 class Violation:
-    """One broken rule: the module's path below src/limn, the rule, the line, and what broke it."""
+    """One broken rule: the module's path below src/limn, the rule, the line, what broke it, and how many times over it
+    counts."""
 
     path: str
     rule: str
     line: int
     detail: str
+    times: int = 1
 
     def __str__(self) -> str:
         """The `path:line: rule: detail` form the command prints."""
@@ -562,6 +569,43 @@ def _asserts_never(body: Sequence[ast.stmt]) -> bool:
     return (func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")) == "assert_never"
 
 
+def functions(tree: ast.Module) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """The functions and methods of a module that are not inside another function."""
+    waiting: list[ast.AST] = [tree]
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node
+        else:
+            waiting.extend(ast.iter_child_nodes(node))
+
+
+def branches(function: ast.AST) -> int:
+    """How many branches a function has, with those of the functions inside it: each condition, loop, `case`, exception
+    handler, comprehension and assertion, and each further operand of `and` and `or`."""
+    found = 0
+    for node in ast.walk(function):
+        if isinstance(node, ast.BoolOp):
+            found += len(node.values) - 1
+        elif isinstance(node, ast.comprehension):
+            found += 1 + len(node.ifs)
+        elif isinstance(node, BRANCHING):
+            found += 1
+    return found
+
+
+BRANCHING = (
+    ast.If,
+    ast.IfExp,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.ExceptHandler,
+    ast.match_case,
+    ast.Assert,
+)
+
+
 def scan(sources: Mapping[str, str]) -> list[Violation]:
     """Every violation in a set of production modules, keyed by path below src/limn (`pins/model.py`)."""
     trees = {path: ast.parse(text, filename=path) for path, text in sources.items()}
@@ -616,6 +660,11 @@ def scan(sources: Mapping[str, str]) -> list[Violation]:
                 if not _asserts_never(node.body):
                     line = node.pattern.lineno
                     found.append(Violation(path, "wildcard-case", line, "an irrefutable case without assert_never"))
+        for function in functions(tree):
+            over = (has := branches(function)) - MAX_BRANCHES
+            if over > 0:
+                detail = f"{function.name} has {has} branches, {over} over {MAX_BRANCHES}"
+                found.append(Violation(path, "branches", function.lineno, detail, over))
         for token in tokenize.generate_tokens(io.StringIO(sources[path]).readline):
             if token.type == tokenize.COMMENT and IGNORE_COMMENT.search(token.string):
                 found.append(Violation(path, "ignore-comment", token.start[0], token.string.strip()))
@@ -643,7 +692,9 @@ Counts = dict[str, dict[str, int]]
 
 def count(violations: Sequence[Violation]) -> Counts:
     """Violations per module path and rule, without zero entries."""
-    tally = Counter((v.path, v.rule) for v in violations)
+    tally: Counter[tuple[str, str]] = Counter()
+    for v in violations:
+        tally[v.path, v.rule] += v.times
     result: Counts = {}
     for (path, rule), n in sorted(tally.items()):
         result.setdefault(path, {})[rule] = n

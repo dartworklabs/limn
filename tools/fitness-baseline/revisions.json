@@ -19,10 +19,14 @@
   },
   "revisions/execution.py": {
     "role-unknown": 1,
-    "isinstance": 16
+    "isinstance": 16,
+    "branches": 7
   },
   "revisions/http.py": {
     "role-imports": 1
+  },
+  "revisions/image_parse.py": {
+    "branches": 6
   },
   "revisions/input.py": {
     "io": 1

@@ -254,6 +254,62 @@ def test_reviewed_text_distinct_types_and_private_names_pass(source):
     assert rules_of({"pins/rules.py": source}, "pins/rules.py") == []
 
 
+BRANCHES = {
+    "if": "    if x == {n}:\n        return {n}\n",
+    "case": "    match x:\n        case {n}:\n            return {n}\n",
+    "loop": "    for _ in range(x):\n        x += {n}\n",
+    "while": "    while x < {n}:\n        x += 1\n",
+    "handler": "    try:\n        x += {n}\n    except ValueError:\n        x = 0\n",
+    "conditional value": "    x = {n} if x else 0\n",
+    "one more condition": "    x = bool(x and {n})\n",
+    "comprehension": "    x = sum([n for n in range({n})])\n",
+    "assertion": "    assert x != {n}\n",
+}
+
+
+def branchy(name: str, step: str, times: int) -> str:
+    """A function of `times` branches, each a step of the kind BRANCHES names."""
+    return f"def {name}(x):\n" + "".join(BRANCHES[step].format(n=n) for n in range(times)) + "    return 0\n"
+
+
+@pytest.mark.parametrize("step", BRANCHES)
+def test_a_function_of_more_branches_than_the_limit_is_rejected_in_every_role(step):
+    """The function at the limit passes and the next branch fails, whatever it is written with. A module without a role
+    is held to it too."""
+    for path in ("pins/service.py", "pins/thing.py"):
+        at_limit = rules_of({path: branchy("f", step, fitness.MAX_BRANCHES)}, path)
+        over = rules_of({path: branchy("f", step, fitness.MAX_BRANCHES + 1)}, path)
+        assert "branches" not in at_limit
+        assert "branches" in over
+
+
+def test_a_long_function_without_branches_and_two_short_ones_pass():
+    """The rule counts decisions, not lines: a plain list of like steps may be long. Each function has its own count."""
+    plain = "def f(x):\n" + "".join(f"    x.add({n})\n" for n in range(500))
+    assert rules_of({"pins/service.py": plain}, "pins/service.py") == []
+    two = branchy("f", "if", fitness.MAX_BRANCHES) + branchy("g", "if", fitness.MAX_BRANCHES)
+    assert rules_of({"pins/service.py": two}, "pins/service.py") == []
+
+
+def test_branches_of_a_function_inside_a_function_count_as_the_outer_ones():
+    """Steps put into closures are still one body to read. Methods are functions of their own."""
+    half = fitness.MAX_BRANCHES // 2 + 1
+    inner = branchy("inner", "if", half).replace("\n", "\n    ").rstrip()
+    closure = "def f(x):\n    " + inner + "\n" + branchy("f", "if", half).partition("\n")[2]
+    assert rules_of({"pins/service.py": closure}, "pins/service.py") == ["branches"]
+    methods = "class A:\n    " + inner + "\n    " + inner.replace("inner", "other") + "\n"
+    assert rules_of({"pins/service.py": methods}, "pins/service.py") == []
+
+
+def test_a_function_over_the_limit_counts_by_how_far_so_that_it_cannot_grow():
+    """A branch more in a function that the baseline already lets stand raises the module's count."""
+    counts = [
+        fitness.count(fitness.scan({"pins/service.py": branchy("f", "if", fitness.MAX_BRANCHES + over)}))
+        for over in (3, 4)
+    ]
+    assert counts == [{"pins/service.py": {"branches": 3}}, {"pins/service.py": {"branches": 4}}]
+
+
 def test_primitives_are_not_checked_outside_decision_model_and_protocol():
     """A parser, a service or an adapter speaks the wire's strings."""
     source = "def parse(body: dict[str, object]) -> str: ...\n"
@@ -381,6 +437,16 @@ def test_the_command_passes_on_its_baseline_and_fails_on_a_new_violation(reposit
     )
     assert fitness.main([]) == 1
     assert "src/limn/pins/service.py:2: isinstance" in capsys.readouterr().err
+
+
+def test_the_command_names_a_new_function_over_the_limit(repository, capsys):
+    """One line says which function has how many branches."""
+    source, _ = repository
+    (source / "pins" / "service.py").write_text(
+        "def f(x: object) -> bool:\n    return isinstance(x, int)\n" + branchy("grown", "if", 33), encoding="utf-8"
+    )
+    assert fitness.main([]) == 1
+    assert "src/limn/pins/service.py:3: branches: grown has 33 branches, 3 over 30" in capsys.readouterr().err
 
 
 def test_update_refuses_to_raise_and_writes_nothing(repository):
