@@ -3,6 +3,7 @@
 let entry_rules decide. Every doubt answers None, and the caller answers what it did before entries were found."""
 
 import os
+import threading
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -109,15 +110,18 @@ def entry_marks(
     pages: Sequence[tuple[float, float]],
 ) -> EntryMarks:
     """The asker for where the entries of a .bib print on one build (resolve.entry_marks). The bibliography is read on
-    the first entry asked for and words, every page's in order, on the first one computed, both once."""
+    the first entry asked for and words, every page's in order, on the first one computed, both once. One thread asks;
+    several may compute at the same time (builds.artifacts.MarkBacklog), and each then waits for that one reading."""
     read: list[Bibliography | None] = []
-    printed: list[list[PrintedLine]] = []
+    printed: list[list[list[PrintedLine]]] = []
+    reading = threading.Lock()
 
     def lines_of() -> list[list[PrintedLine]]:
         """Every page's lines of print as the page is displayed."""
-        if not printed:
-            printed.extend(printed_lines(page) for page in words())
-        return printed
+        with reading:
+            if not printed:
+                printed.append([printed_lines(page) for page in words()])
+            return printed[0]
 
     def pieces(entry: Entry, bibliography: Bibliography) -> tuple[Piece, ...]:
         """The entry's boxes as fractions of their pages, none when it is not found or found in too many places."""
