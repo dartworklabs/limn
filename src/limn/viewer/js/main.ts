@@ -756,7 +756,7 @@ document.addEventListener('click', (event) => {
       drawPins();
       break;
     case 'rebuild':
-      rebuild();
+      if (control.getAttribute('aria-disabled') !== 'true') void rebuild();
       break;
     case 'reload':
       loadPins();

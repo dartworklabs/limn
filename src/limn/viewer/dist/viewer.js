@@ -8700,7 +8700,7 @@ function resetBuildForDoc() {
   setCurrentBuild(null);
   setBuildUnchanged(null);
   $('#build-chip').hidden = true;
-  $('#btn-rebuild').disabled = false;
+  $('#btn-rebuild').ariaDisabled = null;
   const meta = knownMeta();
   BUILD.lastSeq = typeof meta.build_seq === 'number' ? meta.build_seq : 0;
   BUILD.asked = false;
@@ -8744,18 +8744,19 @@ async function pollBuildOnce() {
   if (visitDoc !== DOC || visit !== SWITCHSEQ) return;
   const chip = $('#build-chip');
   if (build.state === BUILD_STATE.RUNNING) {
+    if (BUILD.asked && !SHOWN_BUILD.cur && LAYOUT === LAYOUT_MODE.WIDE) quietNote('재빌드 중');
     setCurrentBuild(build);
     setBuildUnchanged(null);
     chip.hidden = false;
     chip.textContent = buildChipText(build);
-    $('#btn-rebuild').disabled = true;
+    $('#btn-rebuild').ariaDisabled = 'true';
     if (!BUILD.timer) BUILD.timer = setInterval(pollBuild, 1000);
     BUILD.booted = true;
     return;
   }
   setCurrentBuild(null);
   chip.hidden = true;
-  $('#btn-rebuild').disabled = false;
+  $('#btn-rebuild').ariaDisabled = null;
   if (BUILD.timer) {
     clearInterval(BUILD.timer);
     BUILD.timer = null;
@@ -48529,7 +48530,7 @@ document.addEventListener('click', (event) => {
       drawPins();
       break;
     case 'rebuild':
-      rebuild();
+      if (control.getAttribute('aria-disabled') !== 'true') void rebuild();
       break;
     case 'reload':
       loadPins();
