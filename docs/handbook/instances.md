@@ -420,7 +420,7 @@ limn update --from ~/src/limn  # 로컬 체크아웃(개발용)
 2. 그 판을 `~/.cache/limn` 아래 임시 환경에 따로 설치하고, 빈 원고로 서버를 한 번 띄워 `/api/version`이 그 판으로 답하는지 본다([`update_trial_service.py`](../../src/limn/administration/update_trial_service.py)). 답하지 않으면 아무것도 설치하지 않는다.
 3. `uv tool install --force git+https://github.com/dartworklabs/limn@<ref>`를 실행한다. `LIMN_REPO`로 원본을, `LIMN_UV`로 쓸 `uv`를 바꾼다. SSH로 받으려면 `LIMN_REPO=git+ssh://git@github.com/dartworklabs/limn`을 준다.
 4. 유닛 템플릿을 다시 쓴다.
-5. 업데이트 직전에 켜져 있던(active) `limn@*` 인스턴스를 모두 재시작하고, 인스턴스마다 HTTP 200을 기다린다. 한 인스턴스가 실패해도 나머지를 끝까지 처리한 뒤 결과를 종합한다.
+5. 업데이트 직전에 켜져 있던(active) `limn@*` 인스턴스를 모두 재시작하고, 인스턴스마다 HTTP 200과 새 판의 답을 기다린다. 한 인스턴스가 실패해도 나머지를 끝까지 처리한 뒤 결과를 종합한다.
 
 설치하는 동안 도는 서버는 그대로이고, 재시작할 때 새 판으로 바뀐다. **상태 폴더는 건드리지 않는다.**
 
@@ -432,6 +432,9 @@ limn update --from ~/src/limn  # 로컬 체크아웃(개발용)
 - 이미 그 태그가 설치돼 있으면(`--ref`가 설치된 판과 같거나, `--ref`가 없을 때 가장 높은 태그가 설치된 판일 때) `already vX — not reinstalling`을 찍고 **설치도 재시작도 하지 않은 채 0으로 끝난다.** 이미 돌고 있는 서버는 메모리에 올린 판 그대로이므로, 앞선 `--no-restart` 업데이트, 재시작 전에 끊긴 업데이트, 실패한 재시작으로 옛 판에 남은 인스턴스도 이 길로는 바뀌지 않는다. 대신 켜진 인스턴스에 실행 중인 판을 물어, 다른 판이면 `<이름> still runs limn <판>`이라고 경고한다. 답하지 않는 서버는 이름을 대지 않는다. `--force`를 주면 다시 설치하고 재시작한다. `--from`에는 이 검사가 없다.
 - 재시작하는 것은 업데이트 직전에 켜져 있던 인스턴스뿐이다. 꺼진 인스턴스는 꺼진 채로 두며, `limn start`로 켤 때 새 판으로 뜬다.
 - **시험 기동은 계정의 것을 쓰지 않는다.** 임시 홈 폴더와 루프백의 빈 포트를 쓰고, 계정의 설정·상태·스킬 폴더와 systemd 알림 주소를 넘기지 않는다. 설치는 되지만 서버가 뜨지 않는 판이 켜진 서버를 차례로 모두 내리는 일을 막는다. 빈 원고로만 보므로 특정 원고에서만 실패하는 판은 걸러 내지 못한다. 그런 인스턴스는 재시작 뒤 3으로 알린다. 임시 환경을 만들지 못하면 시험 없이 설치로 넘어간다. `--force`는 시험에 실패한 판도 설치한다.
+- **설치를 시작한 뒤에는 터미널이 끊겨도 끝까지 간다.** SSH 접속이 끊기거나 터미널을 닫아도 남은 서버를 재시작한다. Ctrl-C는 멈춘다.
+- 업데이트 직전에 systemd가 되풀이해 다시 띄우던 인스턴스(`activating`)는 재시작 대상이 아니지만 이름을 대고 `limn status`로 확인하라고 알린다.
+- 설치한 `limn` 명령이 돌지 않으면 서버를 하나도 재시작하지 않고 `limn` 없이 되돌리는 `uv` 명령을 알린다.
 - `--no-restart`를 주면 설치만 하고 인스턴스를 재시작하지 않는다.
 - `uv tool`로 설치한 `limn`만 바꾼다. pip 등으로 설치한 패키지(`site-packages`에 있고 `uv-receipt.toml`이 없는 환경)에서는 아무것도 설치하지 않고, 설치한 방법으로 올리라고 알리며 1로 끝난다. `uv`가 옆에 사본을 하나 더 만들어도 돌던 `limn`과 유닛은 옛 패키지를 계속 쓰기 때문이다.
 - 설치가 실패하면 현재 판에 머문다. `limn` 명령까지 사라진 실패라면 그 사실과 다시 설치하는 명령을 알린다. 돌던 서버는 계속 돈다.
@@ -503,8 +506,8 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
 | 코드 | 뜻 |
 | --- | --- |
 | 0 | 실패한 것이 없다. `already vX` 단축, `--dry-run`, `--no-restart`, 켜진 인스턴스가 없는 경우, 재시작한 인스턴스가 401을 답한 경우도 0이다 |
-| 1 | 재시작을 시작하기 전의 오류다. 잘못된 인자, `uv tool`로 설치하지 않은 `limn`, 이미 도는 다른 업데이트, 원격 태그를 읽지 못함, 여기 있는 문서나 핀을 감당하지 못하는 옛 판, 시험 기동에 실패한 판, 설치 실패(현재 판에 머문다), 유닛 파일을 쓰지 못함이 해당한다 |
-| 3 | `limn`은 설치됐지만 켜져 있던 인스턴스 가운데 하나 이상이 돌아오지 못했다. 재시작이 실패했거나(`restart failed`), 재시작 뒤 유닛이 실패했거나(`unit failed`), `LIMN_WAIT`(기본 240초) 안에 200을 답하지 않았다(`not responding`). 설정을 읽지 못한 경우(`config unreadable`)도 같다 |
+| 1 | 재시작을 시작하기 전의 오류다. 잘못된 인자, `uv tool`로 설치하지 않은 `limn`, 이미 도는 다른 업데이트, 원격 태그를 읽지 못함, 여기 있는 문서나 핀을 감당하지 못하는 옛 판, 시험 기동에 실패한 판, 설치 실패(현재 판에 머문다), 설치했지만 돌지 않는 `limn` 명령, 유닛 파일을 쓰지 못함이 해당한다 |
+| 3 | `limn`은 설치됐지만 켜져 있던 인스턴스 가운데 하나 이상이 돌아오지 못했다. 재시작이 실패했거나(`restart failed`), 재시작 뒤 유닛이 실패했거나(`unit failed`), `LIMN_WAIT`(기본 240초) 안에 200을 답하지 않았다(`not responding`). 200을 답한 것이 새 판의 Limn이 아닌 경우(`port answered by another`)와 설정을 읽지 못한 경우(`config unreadable`)도 같다 |
 
 3으로 끝날 때도 모든 인스턴스를 끝까지 시도하며, 마지막에 실패한 인스턴스와 이유를 한 줄로 알린다(`limn: update installed, but 2 of 3 running instance(s) did not come back: paper-a (restart failed), paper-b (not responding)`). 이어서 `limn status <이름>`과 `journalctl --user -u limn@<이름>`으로 원인을 보고, 되돌리려면 위의 `limn update --ref v<이전 판>`을 쓴다. 첫 빌드가 `LIMN_WAIT`보다 오래 걸리는 인스턴스는 서버가 정상이어도 `not responding`으로 센다.
 

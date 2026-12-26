@@ -10,8 +10,9 @@
 #   0  nothing failed - including "already vX", --dry-run, --no-restart and no running instance
 #   1  an error before any restart: bad arguments, a limn that uv tool did not install, another update is running, no remote tag,
 #      an older version that cannot go on with the documents or pins here, a version whose server does not start (try_release),
-#      the install failed, the unit file could not be written
-#   3  installed, but a restarted instance failed (restart failed, unit failed, not 200). Every instance is tried first.
+#      the install failed, the installed limn does not run, the unit file could not be written
+#   3  installed, but a restarted instance failed (restart failed, unit failed, not 200, a 200 of another program). Every instance
+#      is tried first.
 # A 401 from the readiness check is a warning, not a failure: see the text of `limn update --help`.
 UPDATE_PARTIAL_RC=3
 
@@ -51,21 +52,27 @@ latest_tag() {
         with_timeout 30 "$PYTHON" -I -c "$WITHOUT_LOCKS" git ls-remote --tags --refs "$url" 'v*' 2> /dev/null \
         | sed -E -e 's|.*refs/tags/||' -e 's/^(v[0-9.]*[0-9])(\.?[^0-9.])/\1~\2/' | sort -V | tail -1 | tr -d '~'
 }
+# running_version <name> — the version the server on the port of the loaded instance says it runs; nothing when none answers, when
+# it refuses the question, or when what answers is no limn.
+running_version() {
+    local how tok url runs
+    read -r how tok <<< "$(probe_auth "$1" "$C_PORT")"
+    url="http://127.0.0.1:$C_PORT/api/version"
+    if [[ "$how" == sent ]]; then
+        runs=$(curl -s -m 5 -H @- "$url" 2> /dev/null <<< "Authorization: Bearer $tok" || true)
+    else
+        runs=$(curl -s -m 5 "$url" 2> /dev/null || true)
+    fi
+    sed -n 's/.*"version": *"\([0-9A-Za-z.+-]*\)".*/\1/p' <<< "$runs"
+}
 # tell_left_behind — a warning for each running instance whose server answers that it runs another version than the installed one:
 # an update that was cut off before its restarts, or --no-restart, leaves it there. One that does not answer is not named.
 tell_left_behind() {
-    local n how tok url runs
+    local n runs
     for n in $(instances); do
         [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" == active ]] || continue
         load "$n" || continue
-        read -r how tok <<< "$(probe_auth "$n" "$C_PORT")"
-        url="http://127.0.0.1:$C_PORT/api/version"
-        if [[ "$how" == sent ]]; then
-            runs=$(curl -s -m 5 -H @- "$url" 2> /dev/null <<< "Authorization: Bearer $tok" || true)
-        else
-            runs=$(curl -s -m 5 "$url" 2> /dev/null || true)
-        fi
-        runs=$(sed -n 's/.*"version": *"\([0-9A-Za-z.+-]*\)".*/\1/p' <<< "$runs")
+        runs=$(running_version "$n")
         [[ -z "$runs" || "$runs" == "$VERSION" ]] ||
             warn "$n still runs limn $runs — limn update --force restarts the running instances on $VERSION"
     done
@@ -128,10 +135,13 @@ sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$ref" "$VERSION" "${here[@]+"${here[
         fi
     fi
     local cmd=("$UV" tool install --force "$spec")
-    local active=() n
+    local active=() looping=() n
     if [[ "$restart" == 1 ]]; then
         for n in $(instances); do
-            [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" == active ]] && active+=("$n")
+            case "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" in
+                active) active+=("$n") ;;
+                activating) looping+=("$n") ;; # its server ends and systemd starts it again, by itself on the new version
+            esac
         done
     fi
     if [[ "$dry" == 1 ]]; then
@@ -149,6 +159,9 @@ sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$ref" "$VERSION" "${here[@]+"${here[
         [[ "$force" == 1 ]] || die "nothing was installed — the servers go on with $VERSION (--force installs it all the same)"
     fi
     say "installing: ${cmd[*]}"
+    # From here on the update goes through to its end without the terminal: a connection that drops (HUP), or an ssh that no longer
+    # reads (PIPE), would leave the package half replaced or the servers on two versions.
+    trap '' HUP PIPE
     "$PYTHON" -I -c 'import sys
 sys.path.insert(0, sys.argv[1])
 from limn.administration.update_leftovers_service import main
@@ -160,6 +173,8 @@ sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$UV" || true
     fi
     local now
     now=$("$LIMN_BIN" version 2> /dev/null || true)
+    [[ -n "$now" ]] ||
+        die "installed, but its limn command does not run, so no server was restarted — go back: $UV tool install --force $REPO@v$VERSION"
     say "limn $VERSION → ${now#limn } (rollback: limn update --ref v$VERSION)"
     # Installed under another Python version, the package is in another folder now. Asked from /, so that no folder named limn where
     # the command runs is imported instead.
@@ -167,12 +182,15 @@ sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$UV" || true
 print(os.path.join(os.path.dirname(limn.__file__), "administration", "systemd", "limn@.service"))' 2> /dev/null)
     # A version from before this layout has its template elsewhere: its unit is the one that is there, and the restarts go on.
     if [[ -f "$UNIT_TEMPLATE" ]]; then ensure_unit; else warn "the installed limn has no unit template here, so the unit file stays as it is"; fi
+    for n in "${looping[@]+"${looping[@]}"}"; do
+        warn "$n did not stay up before the update — see whether it does now: limn status $n"
+    done
     [[ ${#active[@]} -gt 0 ]] || {
         say "no running instances"
         return 0
     }
     # Every instance is tried; the ones that did not come back are remembered and decide the exit status.
-    local failed=() rc f list=""
+    local failed=() rc f runs list=""
     for n in "${active[@]}"; do
         if ! load "$n"; then
             warn "  $n: could not read the config — not restarted"
@@ -180,12 +198,22 @@ print(os.path.join(os.path.dirname(limn.__file__), "administration", "systemd", 
             continue
         fi
         if ! sysu restart "$(unit_of "$n")"; then
-            warn "restart failed: $(unit_of "$n")"
+            runs=$(running_version "$n")
+            warn "restart failed: $(unit_of "$n")${runs:+ — it still runs limn $runs}"
             failed+=("$n (restart failed)")
             continue
         fi
         rc=0
         wait_ready "$n" "$C_PORT" || rc=$?
+        # A 200 is an answer of whoever has the port. While the unit was down, that may have become another program.
+        if [[ $rc -eq 0 ]]; then
+            runs=$(running_version "$n")
+            if [[ "$runs" != "${now#limn }" ]]; then
+                warn "  $n: port $C_PORT is answered by ${runs:+limn }${runs:-another program}, not by limn ${now#limn } — limn status $n"
+                failed+=("$n (port answered by another)")
+                continue
+            fi
+        fi
         case $rc in
             0) say "  $n restarted → 200" ;;
             # 401: the server answered, so the restart worked; the check was refused (no usable token file, or a revoked

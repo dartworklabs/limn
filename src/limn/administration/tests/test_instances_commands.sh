@@ -593,6 +593,18 @@ out=$(env PATH="$T/curlstub:$PATH" STUB_ACTIVE="$ALL" STUB_RESTART_FAIL="$ALL" "
 rc=$?
 chk "the 'already vX' shortcut exits 0 and neither installs nor restarts, even with running instances" "[[ $rc -eq 0 ]] && grep -q 'already v' <<< \"\$out\" && ! grep -q '^uv ' '$STUB_LOG' && ! grep -q ' restart ' '$STUB_LOG'"
 
+: > "$STUB_LOG"
+out=$(run_upd STUB_ACTIVE="$ALL" STUB_HTTP_19131=200 STUB_HTTP_19132=200 STUB_HTTP_19133=200 STUB_RUNS_19131=0.1.9 STUB_RUNS_19132= 2>&1)
+rc=$?
+chk "a 200 of another server or program on the port is no instance that came back" \
+    "[[ $rc -eq 3 ]] && grep -qF '2 of 3 running instance(s) did not come back: upd-a (port answered by another), upd-b (port answered by another)' <<< \"\$out\" && grep -q 'upd-a: port 19131 is answered by limn 0.1.9' <<< \"\$out\" && grep -q 'upd-c restarted → 200' <<< \"\$out\""
+
+: > "$STUB_LOG"
+out=$(run_upd STUB_ACTIVE="$ALL" STUB_STATE_NAME=activating 2>&1)
+rc=$?
+chk "an instance that systemd starts again and again is named, not passed over as not running" \
+    "[[ $rc -eq 0 ]] && grep -q 'warning: upd-b did not stay up before the update .* limn status upd-b' <<< \"\$out\""
+
 # A release that installs and does not serve. This uv makes an environment apart, whose limn knows `version` and nothing else.
 mkdir -p "$T/trial"
 cat > "$T/trial/uv" << 'STUB'
@@ -615,6 +627,23 @@ chk "...as is one that nobody runs an instance on" "! grep -q '^uv tool install'
 out=$(env PATH="$T/curlstub:$PATH" LIMN_UV="$T/trial/uv" "$PV" update --ref v9.9.9 --force --no-restart 2>&1)
 rc=$?
 chk "...and --force installs it all the same" "[[ $rc -eq 0 ]] && grep -q 'does not work here' <<< \"\$out\" && grep -q '^uv tool install' '$STUB_LOG'"
+
+printf '#!/bin/sh\nexit 1\n' > "$T/trial/limn"
+chmod +x "$T/trial/limn"
+: > "$STUB_LOG"
+out=$(run_upd STUB_ACTIVE="$ALL" LIMN_BIN="$T/trial/limn" 2>&1)
+rc=$?
+chk "an installed limn that does not run restarts no server, and the way back does without it" \
+    "[[ $rc -eq 1 ]] && grep -q 'go back: .*uv tool install --force .*@v${ver#limn }' <<< \"\$out\" && ! grep -q ' restart ' '$STUB_LOG'"
+
+# The connection drops while uv replaces the package.
+# shellcheck disable=SC2016 # the stand-in's own $1, $2, $PPID and $@
+printf '#!/bin/sh\n[ "$1 $2" != "tool install" ] || kill -HUP "$PPID"\nexec "%s" "$@"\n' "$T/bin/uv" > "$T/trial/uv"
+: > "$STUB_LOG"
+out=$(run_upd STUB_ACTIVE="$ALL" LIMN_UV="$T/trial/uv" STUB_HTTP_19131=200 STUB_HTTP_19132=200 STUB_HTTP_19133=200 2>&1)
+rc=$?
+chk "an update whose terminal goes away in the installation still restarts every server" \
+    "[[ $rc -eq 0 && \$(restarted $UA) -eq 1 && \$(restarted $UB) -eq 1 && \$(restarted $UC) -eq 1 ]]"
 
 : > "$STUB_LOG"
 out=$("$PV" update --help 2>&1)

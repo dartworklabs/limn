@@ -81,6 +81,7 @@ What it does and does not do:
     pin on a HWP or Word file is open, it installs nothing and says what to remove or close first.
   - The new version is first installed apart and starts a server there on an empty manuscript. When that server does not
     answer as that version, nothing is installed and the running servers go on.
+  - Once the installation has begun, a closed terminal or a lost connection does not end it. Ctrl-C does.
   - Only instances that were active before the install are restarted. A stopped instance stays stopped and starts on
     the new version when you start it.
   - Each restarted instance is checked until it answers HTTP 200 (LIMN_WAIT seconds, 240 by default - the first
@@ -92,10 +93,11 @@ Exit status:
   0  nothing failed. This includes "already vX", --dry-run, --no-restart and no running instance.
   1  an error before any instance was restarted: bad arguments, a limn that uv tool did not install, another update is
      running, no remote tag, an older release that cannot serve what is here, a new one whose server does not start, the
-     install failed (limn stays on the current version) or the unit file could not be written.
+     install failed (limn stays on the current version), the installed limn command does not run, or the unit file could
+     not be written.
   3  limn is installed, but at least one instance that was running did not come back: its restart failed, its unit
-     failed, or it did not answer 200 in time. Look at `limn status <name>` and journalctl; to go back, limn update
-     --ref v<previous version>.
+     failed, it did not answer 200 in time, or another program answers on its port. Look at `limn status <name>` and
+     journalctl; to go back, limn update --ref v<previous version>.
 """,
     "list": """\
 usage: limn list
