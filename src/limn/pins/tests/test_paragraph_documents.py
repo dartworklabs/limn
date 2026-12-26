@@ -155,6 +155,20 @@ class ParagraphPins(Base):
         self.assertNotIn("문단 번호", text)
         self.assertNotIn("limn para", text)
 
+    def test_the_pin_of_a_paragraph_an_agent_writes_anew_stays_on_it(self):
+        """`limn para set` with other words throughout is what a pin asks for: the pin stays, through this edit and the
+        next, and is still told lost once the paragraph is deleted."""
+        for name in MAKERS:
+            with self.subTest(name=name):
+                self.serve(name, *TEXTS)
+                pin = self.make(3, 3)
+                for text in ("전혀 새로 쓴 문장이다", "Written in another language"):
+                    self.write(*TEXTS[:2], text, TEXTS[3])
+                    self.assertEqual(self.placed(pin), (3, 3, False))
+                    self.assertEqual(self.pin(pin)["anchor"]["head"], text)
+                self.write(*TEXTS[:2], TEXTS[3])
+                self.assertEqual(self.placed(pin)[2], True)
+
     # ---- the version a pin was matched on, after the server started again
 
     ROWS = ("표", "12.5", "온도", "12.5", "압력", "12.5", "끝")

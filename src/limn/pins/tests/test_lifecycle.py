@@ -43,6 +43,7 @@ PURE_IMPORTS = {
     "itertools",
     "limn.pins.editing.values",
     "limn.platform.values",
+    "limn.platform.paragraph_parts",  # which files have paragraphs for lines; pure, and itself checked below
     "limn.platform.tex_code",  # how a manuscript writes an option
     "limn.platform.text",
     "limn.security.values",

@@ -45,6 +45,7 @@ from limn.pins.location.words_rules import SURE_CELLS, LineText, SureStretch
 from limn.pins.model import LineSpan, OpenPin, Pin, Record
 from limn.pins.suggestion import suggestion_of
 from limn.pins.thread import rev_after
+from limn.platform.paragraph_parts import holds_paragraphs
 from limn.platform.tex_code import OPTION
 from limn.platform.text import SourceLine
 from limn.platform.values import is_finite_num
@@ -458,8 +459,27 @@ class LineDiff:
     @cached_property
     def enclosed(self) -> Sequence[bool]:
         """Whether each previous line stands between two lines the diff kept, or the file's first or last line in both
-        versions, with every line from one to the other paired with the next one of now. Nothing there changed, so
-        the line is the one it was however often its text occurs. Counted in one pass each way for all the pins."""
+        versions, with every line from one to the other paired with the next one of now (_linked). Nothing there changed,
+        so the line is the one it was however often its text occurs."""
+        return [a and b for a, b in zip(*self._linked, strict=True)]
+
+    def put_for(self, i: int) -> int | None:
+        """The one line of now that stands where previous line i did, which has no pair and was written: everything from
+        the last line the diff kept above it to the next one below (_linked) is as it was but for that line. None when
+        more or less than one line changed there."""
+        first, last, first_now, last_now = self.stretch(i)
+        if (first, first_now) != (last, last_now) or not self.now[first_now].strip():
+            return None
+        before, behind = self._linked
+        above = before[i - 1] if i else first_now == 0
+        below = behind[i + 1] if i + 1 < len(self.prev) else first_now == len(self.now) - 1
+        return first_now if above and below else None
+
+    @cached_property
+    def _linked(self) -> tuple[Sequence[bool], Sequence[bool]]:
+        """For each previous line whether an unbroken run of lines paired next to one another leads from it up to a line
+        the diff kept or to the first line of both versions, and whether one leads down to such a line or the last.
+        Counted in one pass each way for all the pins."""
         pairs, size = self.pairs, len(self.pairs)
         before = [pair is not None and (self.kept(i) or i == pair == 0) for i, pair in enumerate(pairs)]
         behind = [
@@ -470,7 +490,7 @@ class LineDiff:
             before[i] = before[i] or (before[i - 1] and _next_to(pairs, i - 1, i))
         for i in range(size - 2, -1, -1):
             behind[i] = behind[i] or (behind[i + 1] and _next_to(pairs, i, i + 1))
-        return [a and b for a, b in zip(before, behind, strict=True)]
+        return before, behind
 
 
 def line_diff(prev: Sequence[str], now: Sequence[str]) -> LineDiff:
@@ -592,6 +612,8 @@ def follow_by_diff(
     lo: int,
     hi: int,
     diff: LineDiff | None = None,
+    *,
+    paragraphs: bool = False,
 ) -> tuple[int, int] | None:
     """Where lines lo..hi (1-based, inclusive) of prev - the file as the pin was last matched on it - are in now, or None:
     the pin is lost. Rows whose values alone changed are told by their names (_by_names, ADR-0127). Any other range the
@@ -600,12 +622,18 @@ def follow_by_diff(
 
     A range of several lines is widened to those of its lines that the answer leaves out (_with_own).
 
+    paragraphs says that a line is a paragraph of a HWP or Word document. There a line is a thing, not a piece of a
+    figure or an equation: one that alone was written anew between lines that stayed is still the pinned one, whatever
+    it says now (_written_anew).
+
     diff is line_diff(prev, now) when the caller already has it: a sync reads it once for all the pins of a file."""
     if not 1 <= lo <= hi <= len(prev):
         return None
     diff = line_diff(prev, now) if diff is None else diff
     place = _followed(prev, now, lo, hi, diff)
-    return place if lo == hi else _with_own(diff, lo - 1, hi - 1, place)
+    if lo < hi:
+        return _with_own(diff, lo - 1, hi - 1, place)
+    return _written_anew(diff, lo - 1) if place is None and paragraphs else place
 
 
 def _followed(prev: Sequence[str], now: Sequence[str], lo: int, hi: int, diff: LineDiff) -> tuple[int, int] | None:
@@ -758,6 +786,19 @@ def _by_names(diff: LineDiff, first: int, last: int) -> tuple[int, int] | None:
         if any(rewordings.came_from_another(j) for j in brought):
             return None
     return top + 1, bottom + 1
+
+
+def _written_anew(diff: LineDiff, i: int) -> tuple[int, int] | None:
+    """The 1-based place of previous line i (0-based), without a pair, when its text alone was replaced between two lines
+    that stayed (LineDiff.put_for). None when the text there is a line of another place, moved or reworded, or when the
+    pinned text itself went elsewhere."""
+    j = diff.put_for(i) if diff.pairs[i] is None else None
+    if j is None:
+        return None
+    (old, now), before, after = (diff.before.lines[i], diff.after.lines[j]), diff.before.spots, diff.after.spots
+    went = len(after.get(old, ())) >= len(before.get(old, ()))
+    came = len(before.get(now, ())) >= len(after[now])
+    return None if went or came or _Rewordings(diff, (i, i)).came_from_another(j) else (j + 1, j + 1)
 
 
 def _with_own(diff: LineDiff, first: int, last: int, place: tuple[int, int] | None) -> tuple[int, int] | None:
@@ -1765,7 +1806,7 @@ def resync(
     elif applied is not None:
         found = Found(applied[0], applied[1], True)
     elif copy is not None:
-        carried = follow_by_diff(copy.lines, lines, span.lo, span.hi, copy.diff)
+        carried = follow_by_diff(copy.lines, lines, span.lo, span.hi, copy.diff, paragraphs=holds_paragraphs(path))
         found = None if carried is None else Found(carried[0], carried[1], True)
     else:
         quote = _text(pin.record.get("quote"))
