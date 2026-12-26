@@ -34,6 +34,8 @@ from limn.administration.tailnet_helper_service import (
     TailnetPort,
 )
 
+from helpers_time import least_seconds
+
 SOURCE = Path(helper.__file__)
 PAIR = Pair(18011, 18111)
 ANN, BOB = Account(1001), Account(1002)
@@ -534,12 +536,18 @@ def test_a_tailscaled_that_does_not_answer_ends_the_command(
     has had enough."""
     machine.host = replace(machine.host, patience=0.3)
     machine.tailscaled.silent = True
-    assert machine.run(ANN, "on") == 1
-    assert not machine.tailscaled.gave_up.is_set()
+
+    def ask() -> bool:
+        """One command that tailscaled leaves without an answer."""
+        assert machine.run(ANN, "on") == 1
+        assert not machine.tailscaled.gave_up.is_set()
+        return capsys.readouterr().err.count("tailscaled did not answer") == 1
+
+    assert least_seconds(ask, 0.3 * 2) < 0.3 * 2
     machine.tailscaled.release.set()
     machine.host.tailscaled.unlink()
     assert machine.run(ANN, "on") == 1
-    assert capsys.readouterr().err.count("tailscaled did not answer") == 2
+    assert capsys.readouterr().err.count("tailscaled did not answer") == 1
 
 
 @pytest.mark.parametrize(

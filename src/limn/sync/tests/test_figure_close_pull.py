@@ -530,7 +530,8 @@ class FigureCloseThroughTheServer(AccessBase):
 
     def test_a_refresh_held_up_past_its_budget_still_closes_within_it(self):
         """With the LaTeX document building and the figure importing for longer than the refresh budget (1 s here),
-        the close answers while both still go on, unpulled, and is announced; the watch catches up later."""
+        the close answers when that is over, while both still go on, unpulled, and is announced; the watch catches up
+        later."""
         context = ps.APP.sync_service.context
         mock.patch.object(
             ps.APP.sync_service, "context", lambda: dataclasses.replace(context(), refresh_budget=1.0)
@@ -549,11 +550,20 @@ class FigureCloseThroughTheServer(AccessBase):
         self.addCleanup(worker.join, 30)
         self.addCleanup(done.set)
         self.assertTrue(held.wait(30))
-        answer = self.close({"ref": "PR #3 (%s)" % self.merged[:7]})
-        self.assertTrue(self.fig.lock.locked(), "the close waited for the builds to end")
-        self.assertEqual(answer["state"], "review")
-        self.assertEqual(answer.get("publication"), "unknown")
-        self.assertEqual(self.seen, [(["review_requested"], self.before, self.first)])
+
+        def close():
+            """Close the pin beside the two builds, open again after a run before."""
+            if self.seen:
+                ps.APP.pin_lifecycle.reopen_pin(self.pid, self.reopen_authority())
+                self.seen.clear()
+            answer = self.close({"ref": "PR #3 (%s)" % self.merged[:7]})
+            self.assertTrue(self.fig.lock.locked(), "the close waited for the builds to end")
+            self.assertEqual(answer["state"], "review")
+            self.assertEqual(answer.get("publication"), "unknown")
+            self.assertEqual(self.seen, [(["review_requested"], self.before, self.first)])
+            return True
+
+        self.assertLess(least_seconds(close, 1.0 * 2), 1.0 * 2)
 
     def test_without_git_pull_a_close_never_pulls(self):
         """--git-pull off: the agent's close with a reference leaves the checkout at its commit (Limn moves a checkout

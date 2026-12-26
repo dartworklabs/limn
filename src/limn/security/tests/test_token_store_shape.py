@@ -130,6 +130,23 @@ class MalformedTokenHTTP(Base):
                 self.assertIn(good["id"], [row["id"] for row in access.load_tokens(state, strict=True)])
 
 
+def test_tokens_are_made_and_revoked_beside_a_field_that_no_utf_8_can_hold(tmp_path):
+    """Half of a surrogate pair in a field this version does not read stopped every change of the token file. The entry
+    keeps what it says, and a file without one keeps its letters as they are."""
+    token_create(tmp_path, "older")
+    path = tmp_path / "tokens.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["tokens"][0]["note"] = "가\ud800"
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    token_create(tmp_path, "newer")
+    token_revoke(tmp_path, "newer")
+    assert json.loads(path.read_text(encoding="utf-8")) == stored
+    stored["tokens"][0]["note"] = "가"
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    token_create(tmp_path, "newer")
+    assert '"가"' in path.read_text(encoding="utf-8")
+
+
 @seed(20261011)
 @settings(max_examples=100, deadline=None, database=None)
 @given(

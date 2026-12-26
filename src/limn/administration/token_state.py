@@ -12,6 +12,7 @@ from pathlib import Path
 
 from limn.administration.targets import AuditSink
 from limn.platform.files import atomic_write, is_away, store_lock
+from limn.platform.text import is_text
 from limn.security.access import load_tokens, token_hash
 from limn.security.token_parse import TokenRow
 
@@ -20,12 +21,12 @@ TOKEN_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 
 
 def _write_tokens(state: Path, rows: list[TokenRow]) -> None:
-    """Replace <state>/tokens.json with rows (atomically, mode 0600)."""
-    atomic_write(
-        Path(state) / "tokens.json",
-        json.dumps({"version": 1, "tokens": rows}, ensure_ascii=False, indent=1) + "\n",
-        mode=0o600,
-    )
+    """Replace <state>/tokens.json with rows (atomically, mode 0600). A field this version does not read may hold what
+    UTF-8 cannot (limn.platform.text.is_text): the text is then all ASCII, which says the same."""
+    document = {"version": 1, "tokens": rows}
+    text = json.dumps(document, ensure_ascii=False, indent=1) + "\n"
+    whole = text if is_text(text) else json.dumps(document, indent=1) + "\n"
+    atomic_write(Path(state) / "tokens.json", whole, mode=0o600)
 
 
 def now_str() -> str:
