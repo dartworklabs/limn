@@ -28,7 +28,7 @@
   },
   "builds/figure_map.py": {
     "role-unknown": 1,
-    "isinstance": 19
+    "isinstance": 11
   },
   "builds/hold_store.py": {
     "isinstance": 2
