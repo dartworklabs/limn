@@ -21,18 +21,33 @@ import { refreshPair } from './flow-pair.ts';
 import { retryLag } from './flow-pair-lag.ts';
 let LAST_PINS_REVISION: string | null = null,
   LAST_SRC_MTIME: string | number | null = null,
-  LIGHT_TIMER: ReturnType<typeof setInterval> | undefined = undefined,
+  LIGHT_TIMER: ReturnType<typeof setTimeout> | undefined = undefined,
   LIGHT_INFLIGHT: Promise<void> | null = null;
 // A real draft edit gets the same protection as opening a document, without sending the draft.
 // Coalesce typing into at most one full metadata read per minute on the existing polling clock.
 // Focus, restored values and an old edit in a suspended tab must not keep a server busy.
 const EDIT_POLL_MS = 60_000;
+// Somebody is writing: a save and the build it sets going come in the seconds after the one before. For LIVE_FOR_MS after
+// the manuscript or its build moved the light poll goes out every LIVE_MS, so the pages of a document that builds itself
+// and the text of a Markdown one come sooner; a tab where nothing moves keeps to LIGHT_MS.
+const LIGHT_MS = 5000,
+  LIVE_MS = 1500,
+  LIVE_FOR_MS = 120_000;
+let liveUntil = -Infinity;
 let lastDraftInput = -Infinity,
   lastEditPoll = -Infinity;
 
 /** Observe editing, including IME input, in note, reply, suggestion and verdict fields. */
 function noteDraftInput(event: Event) {
   if (event.target instanceof HTMLTextAreaElement) lastDraftInput = performance.now();
+}
+
+/** Have the light poll go out again and again, each time so long after the one before was answered. */
+function pollLightLater() {
+  LIGHT_TIMER = setTimeout(
+    () => void pollLight().finally(pollLightLater),
+    performance.now() < liveUntil ? LIVE_MS : LIGHT_MS,
+  );
 }
 
 // Single-flight, the same pattern as pollBuild: when visibilitychange, focus and the 5-second timer call this together
@@ -157,6 +172,11 @@ async function pollLightOnce(editing = false) {
   const sig = meta.src_sig || meta.src_mtime;
   // A failed or superseded pin refresh has not observed this revision; retry it on the next light poll.
   const needsPins = LAST_PINS_REVISION === null || meta.pins_rev !== LAST_PINS_REVISION || sig !== LAST_SRC_MTIME;
+  if (
+    (LAST_SRC_MTIME !== null && sig !== LAST_SRC_MTIME) ||
+    (BUILD.lastSeq !== null && typeof meta.build_seq === 'number' && meta.build_seq !== BUILD.lastSeq)
+  )
+    liveUntil = performance.now() + LIVE_FOR_MS;
   if (sig !== LAST_SRC_MTIME || meta.building || (meta.sync && meta.sync.state === SYNC_STATE.UPDATING))
     expectUpdate(sig !== LAST_SRC_MTIME); // its pins' moves wait for its update message
   const applied = !needsPins || (await documentPins().load());
@@ -179,11 +199,11 @@ async function pollLightOnce(editing = false) {
     LAST_PINS_REVISION = meta.pins_rev;
     LAST_SRC_MTIME = sig;
   }
-  // A build started via curl by another session/agent is also caught through light meta's build.state - the 1-second
-  // poll only runs during that (or when this tab itself pressed rebuild()).
+  // A build started via curl by another session/agent is also caught through light meta's build.state - the looks
+  // at the build only go on during that (or when this tab itself pressed rebuild()).
   if (meta.build && meta.build.state === BUILD_STATE.RUNNING && !BUILD.timer) pollBuild();
   // If build_seq (number of finished builds) differs from what this tab has seen, it means a build started and finished
-  // entirely within a 5-second polling gap, never seen as "running" - the details are fetched to sync up the
+  // entirely between two light polls, never seen as "running" - the details are fetched to sync up the
   // screen/banner/chip.
   else if (typeof meta.build_seq === 'number' && meta.build_seq !== BUILD.lastSeq) pollBuild();
   if (back) digestSoon(DIGEST_TAIL_MS);
@@ -246,8 +266,8 @@ function noteOtherDocs(list: DocEntry[] | undefined) {
   return pairMoved;
 }
 function startLightPolling() {
-  clearInterval(LIGHT_TIMER);
-  LIGHT_TIMER = setInterval(pollLight, 5000);
+  clearTimeout(LIGHT_TIMER);
+  pollLightLater();
   document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) pollLight();
