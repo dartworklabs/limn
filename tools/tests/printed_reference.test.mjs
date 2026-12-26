@@ -182,13 +182,18 @@ test('a long run of one repeated piece takes time in proportion to its length', 
     'Kim and ',
     '[1, ',
   ];
+  // The process's own CPU time: on a busy machine the clock also counts what other programs take.
+  const spent = () => {
+    const { user, system } = process.cpuUsage();
+    return (user + system) / 1000;
+  };
   const time = (text) => {
     let least = Infinity;
     for (let i = 0; i < 3; i++) {
-      const start = performance.now();
+      const start = spent();
       mentionsIn(text.toLowerCase(), text);
       targetsOn([row(text, 72, 100, 528)], 600);
-      least = Math.min(least, performance.now() - start);
+      least = Math.min(least, spent() - start);
     }
     return least;
   };
