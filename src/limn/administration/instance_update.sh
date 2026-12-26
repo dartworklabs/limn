@@ -16,7 +16,7 @@
 # A 401 from the readiness check is a warning, not a failure: see the text of `limn update --help`.
 UPDATE_PARTIAL_RC=3
 
-# "$PYTHON" -I -c "$WITHOUT_LOCKS" <command...> — runs the command without the lock files that this process has open (from
+# "$PYTHON" -I -X utf8 -c "$WITHOUT_LOCKS" <command...> — runs the command without the lock files that this process has open (from
 # update_journal_store.manual_update_lock). A lock lasts as long as any process has its file open, and a git that asked for a
 # password may leave a daemon that keeps it for minutes (git credential-cache): the next update would be refused all that time.
 WITHOUT_LOCKS='import os, sys
@@ -34,7 +34,7 @@ auto_ready() {
     need_name "$1"
     load "$1" && valid_port "$C_PORT" || return 1
     [[ -z "$C_MANUSCRIPT" || -d "$C_MANUSCRIPT" ]] || return 4 # it runs, and would not start again
-    "$PYTHON" -I -c 'import sys
+    "$PYTHON" -I -X utf8 -c 'import sys
 sys.path.insert(0, sys.argv[1])
 from limn import __version__
 from limn.administration.update_fleet_service import probe_main
@@ -50,7 +50,7 @@ latest_tag() {
     local url=${REPO#git+}
     command -v git > /dev/null 2>&1 || return 0
     GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" \
-        with_timeout 30 "$PYTHON" -I -c "$WITHOUT_LOCKS" git ls-remote --tags --refs "$url" 'v*' 2> /dev/null \
+        with_timeout 30 "$PYTHON" -I -X utf8 -c "$WITHOUT_LOCKS" git ls-remote --tags --refs "$url" 'v*' 2> /dev/null \
         | sed -E -e 's|.*refs/tags/||' -e 's/^(v[0-9.]*[0-9])(\.?[^0-9.])/\1~\2/' | sort -V | tail -1 | tr -d '~'
 }
 # running_version <name> — the version the server on the port of the loaded instance says it runs; nothing when none answers, when
@@ -83,7 +83,7 @@ tell_left_behind() {
 try_release() {
     local rc=0
     say "trying the new version first, apart from the installed one"
-    "$PYTHON" -I -c "$WITHOUT_LOCKS" "$PYTHON" -I -c 'import sys
+    "$PYTHON" -I -X utf8 -c "$WITHOUT_LOCKS" "$PYTHON" -I -X utf8 -c 'import sys
 sys.path.insert(0, sys.argv[1])
 from limn.administration.update_trial_service import main
 sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$UV" "$1" || rc=$?
@@ -129,7 +129,7 @@ cmd_update() {
         for each in $(instances); do
             load "$each" && here+=("$each" "$C_STATE_DIR" "$C_DOCS" "$C_MAIN")
         done
-        if ! "$PYTHON" -I -c 'import sys
+        if ! "$PYTHON" -I -X utf8 -c 'import sys
 sys.path.insert(0, sys.argv[1])
 from limn.administration.older_version_service import main
 sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$ref" "$VERSION" "${here[@]+"${here[@]}"}"; then
@@ -164,11 +164,11 @@ sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$ref" "$VERSION" "${here[@]+"${here[
     # From here on the update goes through to its end without the terminal: a connection that drops (HUP), or an ssh that no longer
     # reads (PIPE), would leave the package half replaced or the servers on two versions.
     trap '' HUP PIPE
-    "$PYTHON" -I -c 'import sys
+    "$PYTHON" -I -X utf8 -c 'import sys
 sys.path.insert(0, sys.argv[1])
 from limn.administration.update_leftovers_service import main
 sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$UV" || true
-    if ! "$PYTHON" -I -c "$WITHOUT_LOCKS" "${cmd[@]}"; then
+    if ! "$PYTHON" -I -X utf8 -c "$WITHOUT_LOCKS" "${cmd[@]}"; then
         "$LIMN_BIN" version > /dev/null 2>&1 ||
             die "install failed, and the limn command does not run now — running servers go on; install again: uv tool uninstall dartwork-limn; ${cmd[*]}"
         die "install failed — staying on the current version($VERSION)"

@@ -428,7 +428,7 @@ safe_value() {
     matches_ascii "$1" '[^ -~]' || return 0
     "$PYTHON" -S -X utf8 -c 'import sys
 text = sys.argv[1]
-sys.exit(len(text.splitlines()) > 1 or text != text.encode("utf-8", "replace").decode())' "$1"
+sys.exit(len((text + "x").splitlines()) > 1 or text != text.encode("utf-8", "replace").decode())' "$1"
 }
 
 # option_args <option> <value> — fills OPTION_ARGS with the two as the server's parser takes them: in one word
@@ -703,7 +703,7 @@ instance_url() {
 # the installed limn's Python in isolated mode (-I: nothing from the current folder, which may be a manuscript, is
 # imported).
 claims_py() {
-    "$PYTHON" -I -c 'import sys
+    "$PYTHON" -I -X utf8 -c 'import sys
 sys.path.insert(0, sys.argv[1])
 from limn.administration.document_claims_application import main
 sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$@"
@@ -712,7 +712,7 @@ sys.exit(main(sys.argv[2:]))' "$_PKG_ROOT" "$@"
 # redact_url <url> — the origin URL without the credentials it may embed, by the server's own rule
 # (limn.runtime.startup.redact_remote_url, docs/adr/0062): the snippet is pasted into a repository's AGENTS.md.
 redact_url() {
-    "$PYTHON" -I -c 'import sys
+    "$PYTHON" -I -X utf8 -c 'import sys
 sys.path.insert(0, sys.argv[1])
 from limn.runtime.startup import redact_remote_url
 print(redact_remote_url(sys.argv[2]))' "$_PKG_ROOT" "$1"
@@ -1333,7 +1333,7 @@ default_label() { # manuscript git repo name — the tail of the origin URL, or 
 # main_detection_py <one|candidates> <dir> — use the server's TeX detector from the installed package. Round
 # detection receives NUL-delimited paths so it can apply its date tie-break without splitting filenames.
 main_detection_py() {
-    "$PYTHON" -I -c 'import os
+    "$PYTHON" -I -X utf8 -c 'import os
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])

@@ -114,6 +114,14 @@ for f in $'a\u2028b.md' $'a\x0cb.md' $'r\xe9sum\xe9.md'; do
         "[[ $drc -eq 1 ]] && grep -aqF 'line break, or bytes that are not UTF-8' <<< \"\$dout\""
     rm -f "$ms/$f"
 done
+# At the end of a name too, where splitting into lines gives one line all the same.
+for end in $'\u2028' $'\x0b' $'\u0085'; do
+    mkdir -p "$T/ends$end" && printf 'x\n' > "$T/ends$end/a.md"
+    dout=$("$PV" add docs-x --manuscript "$T/ends$end" --doc x=X:a.md --no-start 2>&1)
+    drc=$?
+    chk "add refuses a manuscript folder whose name ends with a line end: $(printf %q "$end")" "[[ $drc -eq 1 && ! -e '$T/src/docs-x.env' ]]"
+    "$PV" remove docs-x > /dev/null 2>&1
+done
 chk "a rejected --doc add leaves no config behind" "[[ ! -e '$T/src/docs-x.env' ]]"
 
 # A key, and so a --doc, may begin with a dash, and a file name with white space.
@@ -209,6 +217,21 @@ if localedef -c -i tr_TR -f UTF-8 "$T/locales/tr_TR.UTF-8" > /dev/null 2>&1 || [
     rm -f "$ms/MAIN.INI"
 fi
 "$PV" remove docs-tx > /dev/null 2>&1
+# A login in EUC-KR. `limn` sets PYTHONUTF8 for the programs of this script, and Python reads no variable of the
+# environment when it is started with -I. é is no letter of EUC-KR.
+if localedef -c -i ko_KR -f EUC-KR "$T/locales/ko_KR.EUC-KR" > /dev/null 2>&1 || [[ -d "$T/locales/ko_KR.EUC-KR" ]]; then
+    kr="$T/원고é"
+    mkdir -p "$kr"
+    printf '\\documentclass{article}\n\\begin{document}x\\end{document}\n' > "$kr/본문é.tex"
+    for how in "" "--main 본문é.tex"; do
+        # shellcheck disable=SC2086 # two words
+        out=$(LOCPATH="$T/locales" LC_ALL=ko_KR.EUC-KR PYTHONUTF8=1 "$PV" add kr-t --manuscript "$kr" $how --no-start 2>&1)
+        rc=$?
+        chk "names outside an EUC-KR locale are read as they are (${how:-the main file found})" \
+            "[[ $rc -eq 0 ]] && grep -qF 'MAIN=본문é.tex' '$T/src/kr-t.env' && ! grep -q 'Unicode' <<< \"\$out\""
+        "$PV" remove kr-t > /dev/null 2>&1
+    done
+fi
 
 echo "── 8b. a name is measured in characters, whatever the locale ──"
 # Each Hangul syllable is three bytes: 20 of them are 60 bytes, and 40 characters are the limit.
@@ -753,7 +776,7 @@ fi
 
 cat > "$T/bin/python-scan-fails" << 'STUB'
 #!/usr/bin/env bash
-if [[ "$1" == -I && "$2" == -c && "$3" == *'from limn.administration.serve_documents import detect_main'* && "$5" == "$SCAN_FAIL_MODE" ]]; then
+if [[ "$1" == -I && "$4" == -c && "$5" == *'from limn.administration.serve_documents import detect_main'* && "$7" == "$SCAN_FAIL_MODE" ]]; then
     printf 'scanner interpreter failed\n' >&2
     exit 23
 fi

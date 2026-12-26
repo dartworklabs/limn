@@ -165,7 +165,7 @@ listed_file() {
         printf '%s' "$1"
         return 0
     fi
-    "$PYTHON" -I -c 'import os
+    "$PYTHON" -I -X utf8 -c 'import os
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
