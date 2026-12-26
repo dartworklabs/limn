@@ -38,7 +38,7 @@ class SureWords(unittest.TestCase):
 
     @given(st.lists(st.sampled_from("abc"), max_size=6), st.lists(st.sampled_from("abc"), max_size=6))
     def test_a_word_is_sure_when_every_longest_subsequence_puts_it_in_one_place(self, old, new):
-        """The two tables of lengths say of each word what writing out every longest common subsequence says."""
+        """The pairs alone at their rank are, word by word, what writing out every longest common subsequence says."""
         ways = every_longest(old, new)
         places = [{way.get(i) for way in ways} for i in range(len(old))]
         expected = [next(iter(at)) if len(at) == 1 else None for at in places]

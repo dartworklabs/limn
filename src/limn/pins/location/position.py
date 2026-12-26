@@ -259,10 +259,12 @@ SETTLE_CELLS = 250_000
 # The most steps telling whose rewording a line is (_Rewordings) takes for one pin, each a run of pieces looked up on one
 # line: a tenth or two of a second. Past it the pin is lost.
 REWORDING_STEPS = 2_000_000
-# The most word comparisons reading a diff's stretches as words takes for all its pins (_Stretches): half a second.
+# The most reading a diff's stretches as words may cost for all its pins (_Stretches), in pairs of equal words looked at:
+# about a second.
 STRETCHES_CELLS = 5_000_000
-# What reading one line as words costs, in word comparisons.
+# What reading a line as words costs, and each of its characters.
 LINE_COST = 100
+CHARACTER_COST = 2
 # The most lines, old and new, of a replaced stretch whose new lines are read for the range's text (_text_kept).
 GROWN_LINES = 1000
 # How a line starts that a source keeps as a comment: LaTeX, Typst, and a Python script or a Markdown heading.
@@ -543,7 +545,7 @@ def follow_by_diff(
 @final
 class _Stretches:
     """The stretches of a diff between two certain lines (LineDiff.certain) as words (SureStretch), each read when a pin
-    first asks. Together they take at most STRETCHES_CELLS word comparisons: the search runs under the pin lock."""
+    first asks. Together they cost at most STRETCHES_CELLS: the search runs under the pin lock."""
 
     def __init__(self, diff: LineDiff) -> None:
         """Nothing read yet."""
@@ -624,8 +626,10 @@ class _Stretches:
     def _stretch(self, old: Sequence[str], new: Sequence[str]) -> SureStretch | None:
         """The lines of one stretch as words, or None when one side has none or comparing them takes more than may be
         spent; what it takes is counted, and a line is not read before the count of lines says that it can fit."""
-        reading = LINE_COST * (len(old) + len(new))
-        if not old or not new or len(old) * len(new) > SURE_CELLS or reading > self._left:
+        if not old or not new or len(old) * len(new) > SURE_CELLS:
+            return None
+        reading = sum(LINE_COST + CHARACTER_COST * len(line) for lines in (old, new) for line in lines)
+        if reading > self._left:
             return None
         self._left -= reading
         stretch = SureStretch([LineText(line) for line in old], [LineText(line) for line in new])

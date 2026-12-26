@@ -9,6 +9,7 @@ Run: uv run pytest -q src/limn/pins/tests/test_position.py
 
 import ast
 import itertools
+import random
 import textwrap
 import time
 import unittest
@@ -426,6 +427,20 @@ class DiffFollow(unittest.TestCase):
         started = time.process_time()
         position.follow_by_diff(["x", line, "y"], ["x", line + "b", "y"], 2, 2)
         self.assertLess(time.process_time() - started, cpu_budget(1.5))
+
+    def test_a_paragraph_of_one_long_line_is_followed_among_others_edited_with_it(self):
+        """A manuscript that writes a paragraph on one line, as those edited in a browser do: three neighbours of six
+        hundred words each are edited in one save and another arrives among them, so only their words tell which is the
+        pinned one."""
+        rng = random.Random(4)
+        words = ["".join(rng.choices("abcdefghijklmnop", k=rng.randint(2, 9))) for _ in range(900)]
+        prev = [" ".join(rng.choices(words, k=600)) + "." for _ in range(7)]
+        now = [
+            " ".join(word if rng.random() > 0.1 else "other" for word in line.split()) if 2 <= n <= 4 else line
+            for n, line in enumerate(prev)
+        ]
+        now.insert(3, " ".join(rng.choices(words, k=600)))
+        self.assertEqual([position.follow_by_diff(prev, now, k, k) for k in (3, 4, 5)], [(3, 3), (5, 5), (6, 6)])
 
     def test_blank_lines_with_nothing_kept_around_them_are_lost(self):
         """A range that says nothing, in a file of which no line is left, is on no line - whatever is there now."""

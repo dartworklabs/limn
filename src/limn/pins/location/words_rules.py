@@ -14,7 +14,6 @@ from collections import Counter
 from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass
 from functools import cached_property
-from operator import add
 from typing import NewType, final
 
 from limn.platform.tex_code import OPTION
@@ -23,10 +22,12 @@ from limn.platform.text import SourceLine
 LineText = NewType("LineText", str)  # one line of a file, without its line end
 WordText = NewType("WordText", str)  # one word, sign or command as a line writes it
 WordPlace = NewType("WordPlace", int)  # where a word stands in a sequence of them, from 0
-Comparisons = NewType("Comparisons", int)  # how many pairs of words a search looks at
+Comparisons = NewType("Comparisons", int)  # what a search costs, in pairs of equal words looked at
 
-# The most word comparisons one stretch may take, old words times new ones: about a tenth of a second.
+# The most one stretch may cost: about a tenth of a second.
 SURE_CELLS = Comparisons(400_000)
+# So many pairs of words of which nothing but their number is known cost as much, in time and memory, as one equal pair.
+UNEQUAL = 50
 # How much of what a range says must be sure, of what it and its answer say together (SureStretch._reworded).
 KEPT = 0.5
 # A text cut short or written out at length keeps this share of the shorter one, which is no less than CUT_LEAST of the longer.
@@ -80,36 +81,51 @@ _NO_SPAN = (0, 0)  # after the last part a line is built with
 
 def sure_words(old: Sequence[WordText], new: Sequence[WordText]) -> list[WordPlace | None]:
     """For each word of old the place in new where every longest common subsequence of the two puts it, or None: some of
-    them leave it out, or put it elsewhere. Takes about 3 * len(old) * len(new) steps."""
-    n, m = len(old), len(new)
-    ahead = _lengths(old, new)
-    behind = [row[::-1] for row in reversed(_lengths(old[::-1], new[::-1]))]
-    most = ahead[n][m]
-    places: dict[WordText, list[WordPlace]] = {}
+    them leave it out, or put it elsewhere.
+
+    A longest one has L pairs of equal words, and the pair (i, j) can be in one only when what is common before both and
+    after both makes up the other L - 1. Then it can stand at one rank alone, the number of common words before it, and
+    each longest one has exactly one pair at each rank. So a word is sure when its pair is the only one at its rank, and
+    looking at each pair of equal words once tells it (equal_pairs)."""
+    size = len(new)
+    ahead, behind = _common(old, new), _common(old[::-1], new[::-1])
+    most = ahead[-1].bit_count()
+    places: dict[WordText, list[int]] = {}
     for j, word in enumerate(new):
-        places.setdefault(word, []).append(WordPlace(j))
-    sure: list[WordPlace | None] = []
+        places.setdefault(word, []).append(j)
+    alone: dict[int, tuple[int, int] | None] = {}  # the pair at each rank, None for several
     for i, word in enumerate(old):
-        before, after = ahead[i], behind[i + 1]
-        there = [j for j in places.get(word, ()) if before[j] + after[j + 1] + 1 == most]
-        sure.append(there[0] if len(there) == 1 and max(map(add, before, after)) < most else None)
+        before, after = ahead[i], behind[len(old) - i - 1]
+        for j in places.get(word, ()):
+            rank = (before & ((1 << j) - 1)).bit_count()
+            if rank + 1 + (after & ((1 << (size - j - 1)) - 1)).bit_count() == most:
+                alone[rank] = None if rank in alone else (i, j)
+    sure: list[WordPlace | None] = [None] * len(old)
+    for pair in alone.values():
+        if pair is not None:
+            sure[pair[0]] = WordPlace(pair[1])
     return sure
 
 
-def _lengths(old: Sequence[WordText], new: Sequence[WordText]) -> list[list[int]]:
-    """The length of the longest common subsequence of old[:i] and new[:j], for every i and j."""
-    row = [0] * (len(new) + 1)
-    rows = [row]
+def equal_pairs(old: Sequence[WordText], new: Sequence[WordText]) -> int:
+    """How many pairs of equal words sure_words looks at: a word that stands a times in one and b in the other has a * b."""
+    there = Counter(new)
+    return sum(times * there[word] for word, times in Counter(old).items())
+
+
+def _common(old: Sequence[WordText], new: Sequence[WordText]) -> list[int]:
+    """For each i the lengths of the longest common subsequences of old[:i] and new[:j], for every j at once: a number
+    whose lowest j bits hold as many ones as that length (the bit-vector algorithm of Hyyrö, 2004)."""
+    full = (1 << len(new)) - 1
+    spots: dict[WordText, int] = {}
+    for j, word in enumerate(new):
+        spots[word] = spots.get(word, 0) | 1 << j
+    rest = full
+    rows = [0]
     for word in old:
-        left, fresh = 0, [0]
-        for j, other in enumerate(new):
-            if word == other:
-                left = row[j] + 1
-            elif row[j + 1] > left:
-                left = row[j + 1]
-            fresh.append(left)
-        rows.append(fresh)
-        row = fresh
+        met = rest & spots.get(word, 0)
+        rest = ((rest + met) | (rest - met)) & full
+        rows.append(full ^ rest)
     return rows
 
 
@@ -163,8 +179,9 @@ class SureStretch:
 
     @property
     def cells(self) -> Comparisons:
-        """How many word comparisons carried() takes the first time."""
-        return Comparisons(len(self._old) * len(self._new))
+        """What carried() costs the first time."""
+        old, new = [word.text for word in self._old], [word.text for word in self._new]
+        return Comparisons(equal_pairs(old, new) + len(old) * len(new) // UNEQUAL)
 
     @cached_property
     def _to(self) -> list[WordPlace | None]:
