@@ -52,6 +52,7 @@ class Browser {
   stalled = null; // while a promise, the bodies on their way come once it is kept
   asked = [];
   broken = [];
+  store = null; // the page's IndexedDB records: {kept, pins}, or null where there is none, or 'unreadable'
   #waiting = [];
   #listeners = {};
   #open = 0;
@@ -62,6 +63,7 @@ class Browser {
       self: {
         location: new URL(ORIGIN + '/sw.js'),
         addEventListener: (type, listener) => (this.#listeners[type] = listener),
+        clients: { claim: async () => {} },
       },
       caches: {
         open: async () => {
@@ -73,8 +75,10 @@ class Browser {
           await this.#step();
           this.held = new Map();
         },
+        keys: async () => ['limn-offline-v1'],
       },
       fetch: (request, init) => this.#answer(request, init),
+      indexedDB: { open: () => this.#openStore() },
       ...{ URL, Request: SameOriginRequest, Response, Blob, AbortController, setTimeout, clearTimeout },
     });
   }
@@ -104,6 +108,33 @@ class Browser {
         return Array.from(held.keys(), (path) => new Request(ORIGIN + path));
       },
     };
+  }
+
+  /** The page's own store opened, as IndexedDB answers: by events, later. */
+  #openStore() {
+    const store = this.store,
+      opening = { transaction: { abort() {} } };
+    setImmediate(() => {
+      if (store === 'unreadable') return opening.onerror();
+      if (!store) {
+        opening.onupgradeneeded();
+        return opening.onerror();
+      }
+      const reads = {
+        pins: { getAll: () => ({ result: store.pins }) },
+        state: { get: () => ({ result: store.kept }) },
+      };
+      opening.result = {
+        close() {},
+        transaction: () => {
+          const read = { objectStore: (name) => reads[name] };
+          setImmediate(() => read.oncomplete());
+          return read;
+        },
+      };
+      return opening.onsuccess();
+    });
+    return opening;
   }
 
   /** The kept page names a script that is kept: a connection lost at this very moment leaves a page that opens. */
@@ -188,6 +219,12 @@ class Browser {
     const script = page && scriptIn(page);
     if (script) await this.#load(script);
     return script;
+  }
+
+  /** The worker of a new version takes over. */
+  async activate() {
+    this.#send('activate', {});
+    await this.settle();
   }
 
   /** What a page asks the worker by message -> its reply, copied as a port copies it. */
@@ -398,4 +435,63 @@ test('a refusal because the server cannot read its own member files takes no cop
     assert.equal(browser.refused, 2);
     assert.deepEqual(Array.from(browser.held.keys()), stays ? kept : [], reason);
   }
+});
+
+/** What a tab open through one rebuild of a document asks for: the PDF and the two pages in sight. */
+const filesOf = (doc, build) => [
+  `/pdf?build=${build}&v=${build}&doc=${doc}`,
+  `/pages/${build}/page-1.png?doc=${doc}`,
+  `/pages/${build}/page-2.png?doc=${doc}`,
+];
+/** A tab that stays open through `count` rebuilds of the document. */
+async function rebuilds(browser, doc, count) {
+  for (let build = 1; build <= count; build += 1) {
+    for (const path of filesOf(doc, `b${build}`)) browser.file(path);
+    await browser.settle();
+  }
+}
+
+test('the copies of a document do not grow with its rebuilds, and another document keeps its own', async () => {
+  const browser = new Browser(schedule(1));
+  await rebuilds(browser, 'note', 1);
+  const sizes = [];
+  for (const count of [3, 6, 12, 24]) {
+    await rebuilds(browser, 'paper', count);
+    sizes.push(browser.held.size);
+  }
+  assert.deepEqual(sizes, [12, 12, 12, 12]);
+  const last = ['b22', 'b23', 'b24'].flatMap((build) => filesOf('paper', build));
+  assert.deepEqual(Array.from(browser.held.keys()).sort(), [...filesOf('note', 'b1'), ...last].sort());
+});
+
+test('the build kept for offline use, and the one a waiting pin was drawn on, keep their copies', async () => {
+  const browser = new Browser(schedule(1));
+  browser.store = {
+    kept: { key: 'kept', docs: { paper: { build: 'b1' } }, old: [{ doc: 'paper', build: 'b2' }] },
+    pins: [
+      { id: 1, doc: 'paper', build: 'b3' },
+      { id: 2, build: 'b4' },
+      { id: 3, doc: 'note', build: 'b5' },
+    ],
+  };
+  await rebuilds(browser, 'paper', 12);
+  const stay = ['b1', 'b2', 'b3', 'b4', 'b10', 'b11', 'b12'].flatMap((build) => filesOf('paper', build));
+  assert.deepEqual(Array.from(browser.held.keys()).sort(), stay.sort());
+});
+
+test('no copy goes while the record of the waiting pins cannot be read', async () => {
+  const browser = new Browser(schedule(1));
+  browser.store = 'unreadable';
+  await rebuilds(browser, 'paper', 6);
+  assert.equal(browser.held.size, 18);
+});
+
+test('a worker that takes over drops the older builds an earlier version left', async () => {
+  const browser = new Browser(schedule(1));
+  for (const doc of ['paper', 'book'])
+    for (let build = 1; build <= 8; build += 1)
+      for (const path of filesOf(doc, `b${build}`)) browser.held.set(path, 'copy');
+  browser.held.set('/fonts/a.woff2', 'font');
+  await browser.activate();
+  assert.equal(browser.held.size, 2 * 3 * 3 + 1);
 });

@@ -74,10 +74,13 @@ function pollLightLater() {
   LIGHT_TIMER = setTimeout(pollInTurn, Math.max(now < liveUntil ? LIVE_MS : LIGHT_MS, restUntil - now));
 }
 /** The timer's turn: a poll, and the next turn once it is answered. A poll that somebody else asked for since may have
- * the line resting, and a timer may wake a moment early: then the turn waits for what is left of the rest. */
+ * the line resting, and a timer may wake a moment early: then the turn waits for what is left of the rest. A hidden tab
+ * polls nothing, so its turns end here (LIGHT_TIMER undefined) until it is seen again (startLightPolling), rather than
+ * wake the machine every five seconds of a night. */
 function pollInTurn() {
   const left = restUntil - performance.now();
-  if (left > 0) LIGHT_TIMER = setTimeout(pollInTurn, Math.ceil(left));
+  if (document.hidden) LIGHT_TIMER = undefined;
+  else if (left > 0) LIGHT_TIMER = setTimeout(pollInTurn, Math.ceil(left));
   else void pollLight().finally(pollLightLater);
 }
 // While the tab is hidden the list is never redrawn, but if notifications are on (notifyOn) a light /api/meta?light=1
@@ -168,7 +171,7 @@ async function pollLightOnce(editing = false) {
     return;
   } // a return to the same document is a new visit too
   setPollFails(0);
-  $('#conn-lost').hidden = true;
+  if (!$('#conn-lost').hidden) $('#conn-lost').hidden = true; // written again, it would have the status line drawn
   if (was >= 2) refreshPair(); // the connection is back: the pair's switch can be pressed again
   if (back || was > 0 || versionDue()) checkVersion(drawStatus);
   // the connection is back: the pins kept while it was gone are written (offline/flow.ts)
@@ -286,7 +289,10 @@ function startLightPolling() {
   pollLightLater();
   document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) pollLight();
+    if (!document.hidden) {
+      pollLight();
+      if (LIGHT_TIMER === undefined) pollLightLater();
+    }
     syncHiddenNotifyTimer();
   });
   window.addEventListener('focus', () => pollLight());

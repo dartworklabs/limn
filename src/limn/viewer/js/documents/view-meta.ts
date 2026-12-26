@@ -3,7 +3,7 @@
 import { META, knownMeta, buildsFromSource, hasChangesView, isFigureKind } from '../app/state.ts';
 import { html, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
-import { $ } from '../platform/dom.ts';
+import { $, setHidden } from '../platform/dom.ts';
 import { tableEntry } from '../platform/tables.ts';
 import { LOCAL_LOGIN, ROLE, SYNC_STATE } from '../app/rules-tables.ts';
 import { isAgent, who, isHuman, isOwner } from '../app/state-people.ts';
@@ -28,14 +28,15 @@ function updateStaleBadge(meta: Meta) {
     stale = ref != null && typeof meta.src_mtime === 'number' && meta.src_mtime > ref + 2;
   }
   if (!stale) {
-    badge.hidden = true;
+    setHidden(badge, true);
     rebuildButton.classList.remove('btn-default');
     return;
   }
   const age = typeof meta.src_age_s === 'number' ? meta.src_age_s : Date.now() / 1000 - meta.src_mtime;
   const minutes = Math.max(0, Math.round(age / 60));
-  badge.hidden = false;
-  badge.textContent = translateTemplate('원고 수정됨 · {n}분 전', { n: minutes });
+  setHidden(badge, false);
+  const text = translateTemplate('원고 수정됨 · {n}분 전', { n: minutes });
+  if (badge.textContent !== text) badge.textContent = text;
   rebuildButton.classList.add('btn-default');
 }
 // Why main sync did not happen, in words, by the reason that the server names (limn.sync.rules: every SkipReason and
@@ -69,13 +70,13 @@ function updateSyncBadge(sync: SyncStatus | null | undefined) {
   const badge = $('#meta-sync');
   if (!badge) return;
   if (!sync || sync.state === SYNC_STATE.DISABLED || sync.state === SYNC_STATE.CURRENT) {
-    badge.hidden = true;
+    setHidden(badge, true);
     return;
   }
-  badge.hidden = false;
+  setHidden(badge, false);
   badge.classList.toggle('badge-warning', sync.state === SYNC_STATE.BLOCKED || sync.state === SYNC_STATE.ERROR);
   const reason = translate(tableEntry(SYNC_REASON, sync.reason) || sync.reason || '');
-  badge.textContent = translate(
+  const text = translate(
     sync.state === SYNC_STATE.UPDATING
       ? '최신 main PDF 반영 중'
       : sync.state === SYNC_STATE.UPDATED
@@ -86,7 +87,12 @@ function updateSyncBadge(sync: SyncStatus | null | undefined) {
             ? 'main 확인 중'
             : 'main 동기화 확인 필요',
   );
-  badge.dataset.tip = reason ? badge.textContent + ' · ' + reason + oldPdfNote() : badge.textContent;
+  // Written only as it changes, for every light poll comes here. The reason is on the status line too, which is drawn
+  // again when the badge is written (view-status.ts).
+  const tip = reason ? text + ' · ' + reason + oldPdfNote() : text;
+  if (badge.textContent === text && badge.dataset.tip === tip) return;
+  badge.textContent = text;
+  badge.dataset.tip = tip;
 }
 // An agent identity (role agent): it neither deletes nor restores a verdict pin (D16, 403 verdict_human), so it is
 // offered neither.
