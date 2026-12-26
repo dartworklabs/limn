@@ -425,7 +425,7 @@ class BuildQueries:
         if not doc.builds_from_source:
             return None
         pages = artifacts.cur_pages(doc)
-        sizes = tuple((page["pt_w"], page["pt_h"]) for page in self.pages().sizes(doc, pages, dpi))
+        sizes = tuple(self.pages().sizes(doc, pages, dpi))
         if not sizes:
             return None
         pdf = artifacts.cur_pdf(doc, pages)

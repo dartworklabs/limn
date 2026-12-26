@@ -395,4 +395,4 @@ class SizingForARequest(Fixture):
         cache.sizes(self.ms, held, 150)
         publish(self.ms, B2, [(150, 150)])
         artifacts.slim_pages(held)
-        self.assertEqual(cache.sizes(self.ms, held, 150), [{"name": "page-1.png", "pt_w": 144.0, "pt_h": 72.0}])
+        self.assertEqual(cache.sizes(self.ms, held, 150), [(144.0, 72.0)])

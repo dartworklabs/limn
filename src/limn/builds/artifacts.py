@@ -667,8 +667,13 @@ class FolderPages:
         """The sized pages as {name, pt_w, pt_h}, in points at the dpi the images were rendered at: their own, which an
         earlier run with another --dpi may have chosen, and the dpi given (the run's) when they name none. A new list
         of new dicts at every call: a caller may write into what it is given (BuildQueries.page_facts does)."""
+        sizes = self.points(dpi)
+        return [{"name": page[0], "pt_w": w, "pt_h": h} for page, (w, h) in zip(self.sized, sizes, strict=True)]
+
+    def points(self, dpi: int) -> list[tuple[float, float]]:
+        """The (width, height) of each sized page in points, at the dpi rows takes."""
         at = self.dpi or dpi
-        return [{"name": name, "pt_w": w * 72.0 / at, "pt_h": h * 72.0 / at} for name, w, h in self.sized]
+        return [(w * 72.0 / at, h * 72.0 / at) for _name, w, h in self.sized]
 
 
 def read_folder_pages(pdir: Path) -> FolderPages:
@@ -785,12 +790,13 @@ class PageFolderCache:
             return self.pages(doc, pdir).count
         return count_folder_pages(pdir)
 
-    def sizes(self, doc: BuildDoc, pdir: Path, dpi: int) -> list[dict[str, Any]]:
-        """page_sizes(pdir, dpi) for pdir, a page directory of doc: from this memory (pages) while pdir is the one on
-        screen and holds its images, else read from the disk. One request can ask it many times."""
+    def sizes(self, doc: BuildDoc, pdir: Path, dpi: int) -> list[tuple[float, float]]:
+        """The (width, height) in points of each page of pdir, a page directory of doc: from this memory (pages) while
+        pdir is the one on screen and holds its images, else read from the disk (page_sizes). One request can ask it
+        many times."""
         if cur_pages(doc) != pdir or is_slimmed(pdir):
-            return page_sizes(pdir, dpi)
-        return self.pages(doc, pdir).rows(dpi)
+            return [(page["pt_w"], page["pt_h"]) for page in page_sizes(pdir, dpi)]
+        return self.pages(doc, pdir).points(dpi)
 
     def held(self) -> int:
         """How many page rows the cache holds now, summed over its folders: at most max_rows."""

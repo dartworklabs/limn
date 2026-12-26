@@ -2502,14 +2502,6 @@
                     "endColumn": 58,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportReturnType",
-                "range": {
-                    "startColumn": 15,
-                    "endColumn": 87,
-                    "lineCount": 1
-                }
             }
         ],
         "./src/limn/builds/run.py": [
