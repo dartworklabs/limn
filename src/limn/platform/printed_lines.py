@@ -249,21 +249,24 @@ def _read_paragraphs(
                 yield index, WordLines(((other.input, other.since),), "read", -1 - other.words[0], seat)
 
 
+# A label in one: 제3장, 第3章, A1.
+_LABEL_RE = re.compile(r"[제第]?\d+[^\W\d_a-z]|[a-z]{1,2}\d+")
 # What counts a heading in Korean (장, 절, 부 ...) and the heading behind it, by where in an entry the two stand.
 _GLUED_RE = {0: re.compile(r"(제\d+[가-힣])([가-힣].*)"), 2: re.compile(r"([가-힣])([가-힣].*)")}
 
 
-def _label(runs: Sequence[str]) -> int:
-    """How many of the runs an entry of a list begins with are what the class calls its heading: Chapter 3, Appendix C,
-    제3장, 제 3 장. None where it begins with the number, or with a word that no number follows."""
+def _label(runs: Sequence[str], numbers: Collection[str]) -> int:
+    """How many of the runs an entry of a list begins with may be what the class calls its heading: Chapter 3, Appendix C,
+    제3장, 제 3 장. None where it begins with the number, or with a word that no number follows. numbers: what the entry
+    prints as a class prints a number, in digits or capitals."""
     if len(runs) < 2:
         return 0
     first, second = runs[:2]
-    if not first.isdigit() and any(letter.isdigit() for letter in first):
+    if _LABEL_RE.fullmatch(first):
         return 1
-    if first.isdigit() or not (second.isascii() and is_number(second)):
+    if first.isdigit() or second not in numbers or not is_number(second):
         return 0
-    return 3 if len(runs) > 2 and len(runs[2]) == 1 and not runs[2].isascii() else 2
+    return 3 if first == "제" and len(runs) > 2 and len(runs[2]) == 1 else 2
 
 
 def _parted(runs: Sequence[str], known: Collection[str]) -> list[str]:
@@ -300,11 +303,15 @@ def _entries(words: Sequence[OnPage], bounds: Bounds, others: Iterable[_OfAnothe
             chosen = [(run, atoms) for run, atoms in zip(texts, islice(laid, len(texts)), strict=True) if atoms]
             letters = sum(len(run) for run, _ in chosen if not run.isdigit())
             held = {run for run, _ in chosen}
-            label = _label(texts)
-            said = [run for at, run in enumerate(texts) if not run.isdigit() and (at >= label or run in held)]
-            known = 2 * letters > sum(map(len, said))
-            places = sorted({order.listed.places[atom] for _, atoms in chosen for atom in atoms}) if known else ()
-            places = places or _whole_text(texts, order)
+            places = sorted({order.listed.places[atom] for _, atoms in chosen for atom in atoms})
+            if 2 * letters <= sum(len(run) for run in texts if not run.isdigit()):
+                numbers = {folded(run) for index in entry for run in runs_in(words[index].text) if run == run.upper()}
+                label = _label(texts, numbers)
+                said = sum(
+                    len(run) for at, run in enumerate(texts) if not run.isdigit() and (at >= label or run in held)
+                )
+                # Vitamin C Model may be a label and a heading, or a heading that the source holds as it is.
+                places = _whole_text(texts, order) or (places if 2 * letters > said else [])
             at = order.named(places) or by
             for index in entry if at else ():
                 yield index, WordLines(at, "listed", -1 - entry[0], (0, float(index)), by)

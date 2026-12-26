@@ -423,6 +423,24 @@ def test_a_short_entry_of_the_contents_is_told_its_heading_whatever_the_class_ca
     ]
 
 
+@pytest.mark.parametrize(
+    "heading",
+    ["Using a Model", "Very Mild Weather", "Vitamin C Model", "한국의 A 팀", "データ A 表", "模型 A 论"],
+    ids=lambda heading: heading.replace(" ", "_"),
+)
+def test_an_entry_whose_own_words_look_like_a_label_is_told_its_heading(heading):
+    """The first words of a heading that a command no table knows wrote may be a word and a letter. They
+    are no label of the class, and what is behind them no heading that is that one word."""
+    source = [
+        "\\begin{document}",
+        "\\tableofcontents",
+        "\\section{%s}" % heading.split()[-1],
+        "\\mysec{%s}" % heading,
+        "\\end{document}",
+    ]
+    assert _rows_told([(2, 1, heading + " 3")], source) == [[("listed", (4,))] * len((heading + " 3").split())]
+
+
 @pytest.mark.parametrize("label", ["제 3 장", "제3장"])
 def test_an_entry_of_the_contents_is_told_its_heading_where_the_class_prints_it_right_behind_the_label(label):
     """A thesis class leaves no space between the two, so the page has 장본론 for a word. A heading that itself begins with such

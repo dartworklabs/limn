@@ -193,6 +193,29 @@ def test_a_syllable_left_alone_by_the_end_of_a_page_is_on_the_line_of_its_word()
     assert lines_told(["이 다른 내부"], *lines, "이 다른 내부") == "4, 4, 4"
 
 
+@pytest.mark.parametrize(
+    ("row", "above", "below"),
+    [
+        ("이 결과는 크다", "온도 높이", "\\cmd{} 결과는 크다"),
+        ("高 方法好", "温度高", "\\cmd{} 方法好"),
+        ("い 方法は良い", "温度が高い", "\\cmd{} 方法は良い"),
+    ],
+)
+def test_a_letter_a_command_may_print_is_not_taken_for_the_end_of_the_word_above(row, above, below):
+    """A command that stands before the text prints the letter as well as a page that ends within a word leaves it, so the
+    letter is told both lines."""
+    lone, *rest = told([row], above, below)
+    assert lone[1] == "between 1 2"
+    assert {how for _, how in rest} == {"written 2"}
+
+
+def test_a_latin_letter_that_a_line_holds_is_not_made_one_word_with_the_one_before_it():
+    """The page parts a word from the letter that ends it where the font changes, but "model s" is not models when a line
+    has the letter behind a command that prints the word."""
+    came = told(["the model s"], "the \\pkg{} s", "models work")
+    assert [how for _, how in came if how != "written 1"] in ([], ["between 1 2"]), came
+
+
 def test_a_part_of_a_word_is_looked_for_only_at_the_ends_of_a_row_or_where_no_whole_is():
     """In the middle of a row "heat" is no part of "heater", at its end it may be."""
     assert lines_told(["a heat b"], "a heater", "heat b") == "1, 2, 2"
