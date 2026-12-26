@@ -1,4 +1,4 @@
-"""A pin stays on its Korean text when the spaces between the words were corrected (limn.pins.location.hangul_spacing).
+"""A pin stays on its Korean text when the spaces between the words were corrected (limn.platform.hangul_spacing).
 
 Run: uv run pytest -q src/limn/pins/location/tests/test_hangul_spacing.py
 """
@@ -6,9 +6,9 @@ Run: uv run pytest -q src/limn/pins/location/tests/test_hangul_spacing.py
 import pytest
 from hypothesis import given, strategies as st
 
-from limn.pins.location import hangul_spacing
 from limn.pins.location.followed_lines import follow_by_diff
-from limn.pins.location.hangul_spacing import spaced_as
+from limn.platform import hangul_spacing
+from limn.platform.hangul_spacing import spaced_as
 
 BEFORE = [
     "\\section{측정}",

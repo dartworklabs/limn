@@ -43,7 +43,6 @@ from limn.pins.location.pick_values import WEAK_SCORE, MarkPiece
 from limn.pins.location.range import RangeBoxes, raw_rung
 from limn.pins.location.range_choice import Traced, known_range, stands_beside, trace_range
 from limn.pins.location.rotation_values import TurnedPage
-from limn.pins.location.row_ends import joined_rows
 from limn.pins.location.source import TokenCache
 from limn.pins.location.synctex_lines import carry_range, reaching, synctex_range
 from limn.pins.location.tex_blocks import snippet
@@ -60,6 +59,7 @@ from limn.platform.files import (
     file_in_tree,
     tex_lines,
 )
+from limn.platform.row_ends import joined_rows
 from limn.platform.text import PageNumber, SourceLine, is_utf8, truncate_quote
 from limn.platform.traced_pages import TracedPages
 from limn.runtime.documents import Doc, to_source

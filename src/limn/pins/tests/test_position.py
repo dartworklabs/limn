@@ -24,7 +24,6 @@ from limn.pins.location import (
     anchor_search,
     estimation,
     followed_lines,
-    hangul_spacing,
     likeness,
     line_diff,
     overlaps,
@@ -38,17 +37,7 @@ from limn.pins.model import LineSpan, OpenPin, parse_pin
 
 from helpers_cpu import within_cpu
 
-PURE_MODULES = (
-    estimation,
-    overlaps,
-    likeness,
-    hangul_spacing,
-    line_diff,
-    rewordings,
-    followed_lines,
-    anchor_search,
-    anchor_resync,
-)
+PURE_MODULES = (estimation, overlaps, likeness, line_diff, rewordings, followed_lines, anchor_search, anchor_resync)
 PURE_IMPORTS = {
     "__future__",
     "bisect",
@@ -76,6 +65,7 @@ PURE_IMPORTS = {
     "limn.pins.suggestion",
     "limn.pins.location.rows_rules",
     "limn.platform.script_words",  # the words of a line in any script; test_lifecycle holds it to the same rule
+    "limn.platform.hangul_spacing",  # the Korean spaces of an edited line
     "limn.pins.location.words_rules",
     "limn.platform.paragraph_parts",  # which files have paragraphs for lines; test_lifecycle holds it to the same rule
     "limn.platform.tex_code",  # how a manuscript writes an option

@@ -9,7 +9,7 @@ import pytest
 from hypothesis import given, strategies as st
 
 from limn.pins.location import input as location_input, resolve, source
-from limn.pins.location.row_ends import joined_rows
+from limn.platform.row_ends import joined_rows
 
 from helpers import Base, ps
 

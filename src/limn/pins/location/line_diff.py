@@ -8,12 +8,12 @@ from functools import cached_property
 from itertools import accumulate
 from typing import final, overload
 
-from limn.pins.location.hangul_spacing import spaced_as
 from limn.pins.location.likeness import Likeness, starts_comment
 from limn.pins.location.rows_rules import SameRows, same_rows
 from limn.pins.location.synctex_lines import STRETCH_CELLS, pair_stretches, paired_lines
 from limn.pins.location.tex_lines import norm
 from limn.pins.location.words_rules import SURE_CELLS, LineText, SureStretch
+from limn.platform.hangul_spacing import spaced_as
 from limn.platform.text import SourceLine
 
 # The most line comparisons settling two copies makes for one pin; past it the pin is lost.
