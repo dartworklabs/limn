@@ -34,7 +34,7 @@ class Data:
 
 
 Value: TypeAlias = "bytes | Ref | Data | list[Value] | dict[bytes, Value]"
-Objects: TypeAlias = "dict[int, Value]"
+Objects: TypeAlias = dict[int, Value]
 
 
 def letters(right: int) -> bytes:
