@@ -30,7 +30,7 @@ from limn.pins.location import (
     rewordings,
 )
 from limn.pins.location.anchor_search import Found
-from limn.pins.location.line_anchors import anchor_of
+from limn.pins.location.line_anchors import anchor_of, anchor_stands
 from limn.pins.location.source import TokenCache
 from limn.pins.location.tex_lines import norm
 from limn.pins.model import LineSpan, OpenPin, parse_pin
@@ -1591,6 +1591,25 @@ class AnchorSearch(unittest.TestCase):
         now = DOC[:-1] + ["We close with the limits of the campaign."]
         self.assertEqual(self.find(DOC, 12, 16, now), Found(12, 16, True))
         self.assertIsNone(self.find(DOC, 12, 16, DOC[:11] + DOC[17:]))
+
+    def test_a_byte_order_mark_is_no_part_of_the_first_line(self):
+        """A lost pin comes back to its first line when the file has a byte order mark now, when its anchor was stored
+        with one by an earlier release and the file has none, and when both have it."""
+        marked = ["\ufeff" + DOC[0], *DOC[1:]]
+        head = {"head": "\ufeff" + DOC[0], "tail": "\ufeff" + DOC[0], "head_off": 0, "tail_off": 0}
+        self.assertEqual(self.find(DOC, 1, 1, marked, stale=True), Found(1, 1, True))
+        for now in (DOC, marked):
+            with self.subTest(marked=now is marked):
+                nlines = [norm(line) for line in now]
+                self.assertEqual(anchor_search.find_anchor(head, 1, 1, nlines, now, (), True), Found(1, 1, True))
+                self.assertTrue(anchor_stands(head, 1, 1, now))
+
+    def test_an_anchor_is_taken_without_the_byte_order_mark(self):
+        """anchor_of a marked first line is the anchor of that line: its text, not a comment, and none for a line that
+        holds the mark alone."""
+        self.assertEqual(anchor_of(["\ufeffAlpha.", "Beta."], 1, 2), anchor_of(["Alpha.", "Beta."], 1, 2))
+        self.assertEqual(anchor_of(["\ufeff% note", "Beta."], 1, 2), anchor_of(["% note", "Beta."], 1, 2))
+        self.assertEqual(anchor_of(["\ufeff"], 1, 1), {})
 
     def test_a_strong_unique_head_is_taken_without_quote(self):
         """A paragraph whose head line occurs once is followed by its head alone."""

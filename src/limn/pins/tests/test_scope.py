@@ -287,6 +287,16 @@ class Attribution(unittest.TestCase):
         # recorded on the new side instead (line 13), the same anchor lands on the new side
         self.assertEqual(self.blocks_for(dict(pin, lo=13, hi=15)), ("inferred", [(8, 1, 13, 1)]))
 
+    def test_a_byte_order_mark_hides_no_anchor_on_the_first_line(self):
+        """A closed pin's text is the first line of a file with a byte order mark: the commit that rewrote it is the
+        pin's, whether its anchor was stored without the mark or, by an earlier release, with it."""
+        self.files = [fc("\ufeffTiny.\nb\nc\n", "\ufeffOther.\nb\nc\n", b"@@ -1 +1 @@\n-Tiny.\n+Other.\n")]
+        for mark in ("", "\ufeff"):
+            with self.subTest(stored=mark):
+                pin = anchored(3, 3, text="a\nb\nTiny.")
+                pin["anchor"].update(head=mark + "Tiny.", tail=mark + "Tiny.")
+                self.assertEqual(self.blocks_for(pin), ("inferred", [(0, 1, 0, 1)]))
+
     def test_pin_lines_are_mapped_to_git_numbering(self):
         """Review finding: a lone CR ends a pin's line and not git's; it must not shift attribution. A form feed ends
         neither."""

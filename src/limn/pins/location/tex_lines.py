@@ -4,19 +4,23 @@ that place a drag in a manuscript. Everything here takes strings and returns val
 import re
 from collections.abc import Sequence
 
+from limn.platform.text import without_mark
+
 ENV_TOK_RE = re.compile(r"\\(begin|end)\{([^{}]+)\}")
 # A LaTeX command's name (\item, \textbf, \nrfbox): it prints no word, so a line's words are read without it.
 COMMAND_RE = re.compile(r"\\[A-Za-z@]+")
 
 
 def norm(line: str) -> str:
-    """The line with runs of whitespace collapsed to one space and the ends trimmed - the form anchors compare."""
-    return " ".join(line.split())
+    """The line with runs of whitespace collapsed to one space, the ends trimmed and the byte order mark of a file's
+    first line left out - the form anchors compare."""
+    return " ".join(without_mark(line).split())
 
 
 def is_comment(line: str, marker: str = "%") -> bool:
-    """True for a whole-line comment: the first non-blank character is marker (a LaTeX % by default)."""
-    return line.lstrip().startswith(marker)
+    """True for a whole-line comment: the first non-blank character, after a file's byte order mark, is marker (a LaTeX
+    % by default)."""
+    return without_mark(line).lstrip().startswith(marker)
 
 
 def strip_comment(line: str) -> str:
