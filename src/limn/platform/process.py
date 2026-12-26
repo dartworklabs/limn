@@ -67,31 +67,52 @@ _starting = threading.RLock()  # held from before a group starts until _running 
 
 
 @contextlib.contextmanager
-def signals_later(insist: bool = False) -> Generator[None]:
+def signals_later(patience: float | None = None) -> Generator[None]:
     """In the main thread, which is where Python answers signals, keep Ctrl+C, SIGTERM and SIGHUP until the body has
-    ended, and answer them then. With insist, for a body that may take long, one that comes again is answered at once.
+    ended, and answer them then. With patience, for a body that may take long, a signal is answered at once when it
+    comes again, and that many seconds after the first one came (SIGALRM tells).
     Elsewhere, and for a signal that has no Python handler, nothing changes."""
     came: list[int] = []
     handlers: dict[signal.Signals, Callable[[int, FrameType | None], object] | int | None] = {}
 
+    def give_back() -> None:
+        """Give the signals back to their handlers, with no alarm left that nobody would hear."""
+        if signal.SIGALRM in handlers:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        for name, handler in handlers.items():
+            signal.signal(name, handler)
+
+    def answer(number: int) -> None:
+        """Answer the signal now, and with it whatever came before."""
+        came.clear()
+        give_back()
+        signal.raise_signal(number)
+
     def keep(number: int, _frame: FrameType | None) -> None:
-        """Note the signal; the second time, give all of them back to their handlers and answer it."""
+        """Note the signal, and with patience start to count at the first one or answer the second."""
         came.append(number)
-        if insist and came.count(number) > 1:
-            came.clear()
-            for name, handler in handlers.items():
-                signal.signal(name, handler)
-            signal.raise_signal(number)
+        if patience is None:
+            return
+        if came.count(number) > 1:
+            answer(number)
+        elif len(came) == 1:
+            signal.setitimer(signal.ITIMER_REAL, patience)
+
+    def too_long(_number: int, _frame: FrameType | None) -> None:
+        """Answer the signal that has waited for as long as the patience lasts."""
+        if came:
+            answer(came[0])
 
     try:
         if threading.current_thread() is threading.main_thread():
             for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 if callable(signal.getsignal(name)):
                     handlers[name] = signal.signal(name, keep)
+            if patience is not None:
+                handlers[signal.SIGALRM] = signal.signal(signal.SIGALRM, too_long)
         yield
     finally:
-        for name, handler in handlers.items():
-            signal.signal(name, handler)
+        give_back()
         for number in came:
             signal.raise_signal(number)
 
