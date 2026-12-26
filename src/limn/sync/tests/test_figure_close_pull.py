@@ -87,6 +87,7 @@ class RefreshWatched(unittest.TestCase):
                 refresh_now=refresh,
                 git=git or not_git,
                 git_until=lambda stop, args, cwd, timeout, silence: None,
+                writing=contextlib.nullcontext(),
                 refresh_budget=budget,
                 build_timeout=build_timeout,
                 command_due=command_due or (lambda doc: False),

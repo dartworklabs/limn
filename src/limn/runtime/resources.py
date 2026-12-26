@@ -59,6 +59,8 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     pin_copies: Copies
     counted_copies: Copies
     pin_lock: threading.RLock = field(default_factory=threading.RLock)
+    # Held while a pull writes the manuscript's checkout (limn.sync.run.pull).
+    checkout_lock: threading.Lock = field(default_factory=threading.Lock)
     # The highest pin number of the run, under pin_lock (limn.pins.store.PinStore.next_id).
     pin_numbers: HighWater = field(default_factory=HighWater)
     people_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -114,6 +116,13 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
         people it concerns, and let none start: pin_lock, which every writer holds until the notice is written, stays
         taken. For a process about to exit, whose request threads end wherever they are."""
         self.pin_lock.acquire(timeout=timeout)
+
+    def finish_merge(self, timeout: float = 10.0) -> None:
+        """Wait, at most timeout seconds, until a pull that writes the manuscript's checkout is through or has put back
+        what it wrote, and let none start. systemd tells the git of a pull to end together with the server, and nobody
+        else would put its files back: a document may be missing, so that no server starts any more, and the rest reads as
+        somebody's own change, so that nothing is pulled. A git that nobody told to end goes on alone after that time."""
+        self.checkout_lock.acquire(timeout=timeout)
 
     def stop_writers(self, timeout: float) -> None:
         """Stop registered background work and join each thread once, then let the run's state folder go

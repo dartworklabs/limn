@@ -364,6 +364,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             refresh_now=builds.commands.refresh_now,
             git=_git,
             git_until=git_until,
+            writing=resources().checkout_lock,
             build_timeout=settings().timeout,
         )
     )
@@ -693,9 +694,11 @@ def _end_tools(signum: int, _frame: object) -> None:
 
 
 def _finish_requests(started: StartedServer) -> None:
-    """Let the pin write in progress end with its notice and start no other, then let what was written be answered."""
+    """Let the pin write in progress end with its notice and start no other, then let what was written be answered, and
+    let a pull that is writing the manuscript's files leave them whole."""
     started.runtime.finish_pin_write()
     started.app.activity.wait_answered()
+    started.runtime.finish_merge()
 
 
 def _end_serving(started: StartedServer) -> Callable[[int, object], None]:

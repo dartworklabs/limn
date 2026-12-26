@@ -1883,7 +1883,7 @@ class MultiDoc(Base):
         pulls on every build."""
         calls = []
 
-        def fake_pull(m, main_only, git):
+        def fake_pull(m, main_only, git, writing):
             """Count the pull; it finds nothing new."""
             calls.append(m)
             return UpToDate(None)

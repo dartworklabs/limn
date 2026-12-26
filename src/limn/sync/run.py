@@ -21,6 +21,7 @@ import time
 import traceback
 from collections.abc import Callable, Generator, Iterable, Sequence
 from concurrent.futures import Future, wait
+from contextlib import AbstractContextManager
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol, TypeAlias, TypeVar, final
@@ -148,6 +149,10 @@ def local_stamp() -> str:
 GIT_WORDS_MAX = 500
 
 
+# For a pull that nothing waits for when the process ends.
+_UNWATCHED: AbstractContextManager[object] = contextlib.nullcontext()
+
+
 def git_words(err: str) -> GitWords:
     """git's stderr as one line for the server's log, at most GIT_WORDS_MAX characters: a remote writes into it too, so
     what is not printable becomes a space, and the account a URL may carry is left out."""
@@ -155,7 +160,9 @@ def git_words(err: str) -> GitWords:
     return GitWords(re.sub(r"://[^/\s]*@", "://", " / ".join(line for line in lines if line))[:GIT_WORDS_MAX])
 
 
-def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
+def pull(
+    manuscript: Path, main_only: bool, git: Git, writing: AbstractContextManager[object] = _UNWATCHED
+) -> PullOutcome:
     """Fast-forward the repository that holds `manuscript` to its upstream, or say why not.
 
     Order: locate the repo root (skipped:not_git) -> read HEAD -> remove what fetches given up long ago had received
@@ -170,8 +177,9 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     --ff-only, with --squash it leaves the change staged. git tidies the repository only within the merge (NO_TIDYING).
     A submodule takes no part: it is not fetched, and one left on another commit - as every pull that
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
-    failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. git runs with list arguments (no shell);
-    nothing from a request reaches them."""
+    failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. writing is held from before the merge
+    until the checkout is one commit's again, for a stop of the server to wait for (RuntimeResources.finish_merge). git
+    runs with list arguments (no shell); nothing from a request reaches them."""
     rc, out, err = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
     root = repo_top(rc, out)
     if root is None:
@@ -202,16 +210,17 @@ def pull(manuscript: Path, main_only: bool, git: Git) -> PullOutcome:
     branch = out.strip()
     if ref_locked(git, root, branch):
         return PullFailed("locked", head)
-    before = before_merge(git, root, head)
     own = ["-c", "branch.%s.mergeOptions=" % branch.removeprefix("refs/heads/"), "-c", "merge.autoStash=false"]
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
     merge = [*own, *TIDYING_IN_FRONT, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
-    rc, _, err = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)
-    if rc != 0:
-        refusal = refused_merge(git, root, rc, head, git_words(err))
-        if before is not None:
-            undo_merge(git, root, before)
-        return refusal
+    with writing:
+        before = before_merge(git, root, head)
+        rc, _, err = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)
+        if rc != 0:
+            refusal = refused_merge(git, root, rc, head, git_words(err))
+            if before is not None:
+                undo_merge(git, root, before)
+            return refusal
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     return merged(head, rc, out)
 
