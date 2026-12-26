@@ -122,16 +122,16 @@ function mergeOutlineLabels(entries: OutlineEntry[], labels: OutlineLabel[]) {
   const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
   const top = new Set(entries.filter((entry) => entry.depth === 0).map((entry) => outlineTitleKey(entry.title)));
   const keys = labels.map((label) => outlineTitleKey(label.title));
-  const depthGuard = labels.some((label, i) => label.level === 'section' && top.has(keys[i]));
+  const depthGuard = labels.some((label, index) => label.level === 'section' && top.has(keys[index]));
   const anchored = new Map<string, number[]>();
-  labels.forEach((label, i) => {
-    if (label.anchor) anchored.set(label.anchor, (anchored.get(label.anchor) || []).concat(i));
+  labels.forEach((label, index) => {
+    if (label.anchor) anchored.set(label.anchor, (anchored.get(label.anchor) || []).concat(index));
   });
   let cursor = 0;
   return entries.map((entry) => {
     const title = outlineTitleKey(entry.title),
       there = (entry.anchor && anchored.get(entry.anchor)) || [];
-    let found = there.find((i) => keys[i] === title) ?? there[0] ?? -1;
+    let found = there.find((index) => keys[index] === title) ?? there[0] ?? -1;
     if (found >= 0) {
       there.splice(there.indexOf(found), 1);
       cursor = Math.max(cursor, found + 1);

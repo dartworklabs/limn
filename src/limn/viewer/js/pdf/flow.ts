@@ -84,7 +84,8 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
       rowItems
         .slice(index)
         .reduce(
-          (nearest, { it, x, w }) => (it.str.trim() && x + w <= place ? Math.max(nearest, x + w) : nearest),
+          (nearest, { it: item, x, w: width }) =>
+            item.str.trim() && x + width <= place ? Math.max(nearest, x + width) : nearest,
           rowItems[index].x + rowItems[index].w,
         );
     let raw = '',
