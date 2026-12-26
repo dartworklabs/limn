@@ -952,11 +952,14 @@ def _build_reads(D: BuildDoc, fls_text: str, began: int | None = None) -> _RunRe
 
 
 def _changed_after(file: str, when: int) -> bool:
-    """Was file written, or put where it is, after the change time `when`? False when it is gone."""
-    try:
-        return os.stat(file).st_ctime_ns > when
-    except OSError:
-        return False
+    """Was file, or a link of its name, written or put where it is after the change time `when`? False when it is gone."""
+    for look in (os.lstat, os.stat):
+        try:
+            if look(file).st_ctime_ns > when:
+                return True
+        except OSError:
+            return False
+    return False
 
 
 RUN_MARK = ".run-mark"
@@ -977,10 +980,6 @@ def _run_mark(D: BuildDoc) -> int:
         return first
     finally:
         mark.unlink(missing_ok=True)
-
-
-FilesThere: TypeAlias = Mapping[str, tuple[int, int]]
-"""Files by path below a root, each with its size and its mtime in whole seconds, which every copy tool keeps."""
 
 
 def sought_files(
@@ -1007,9 +1006,9 @@ def text_names(f: Path) -> tex_names.Names | None:
     return None if text is None else tex_names.names_in(text)
 
 
-def files_there(root: Path, wanted: Mapping[str, frozenset[str]]) -> FilesThere:
-    """Those of the wanted files (sought_files) that lie below root. One listing for each folder asks for them, however
-    many names there are."""
+def files_there(root: Path, wanted: Mapping[str, frozenset[str]], until: int | None = None) -> warm.FilesThere:
+    """Those of the wanted files (sought_files) that lie below root; with until, only those there and unchanged since
+    that change time (_run_mark). One listing for each folder asks for them, however many names there are."""
     found: dict[str, tuple[int, int]] = {}
     for folder, names in wanted.items():
         if any(part in BUILD_EXCLUDE_DIRS or part == ".git" for part in folder.split("/")):
@@ -1021,7 +1020,7 @@ def files_there(root: Path, wanted: Mapping[str, frozenset[str]]) -> FilesThere:
         for name in here:
             rel = "%s/%s" % (folder, name) if folder else name
             seen = file_there(root / rel)
-            if seen is not None:
+            if seen is not None and not (until is not None and _changed_after(str(root / rel), until)):
                 found[rel] = seen
     return found
 
@@ -1035,7 +1034,7 @@ def file_there(f: Path) -> tuple[int, int] | None:
     return None if stat.S_ISDIR(st.st_mode) else (st.st_size, int(st.st_mtime))
 
 
-def new_files(before: FilesThere, now: FilesThere) -> frozenset[str]:
+def new_files(before: warm.FilesThere, now: warm.FilesThere) -> frozenset[str]:
     """The files of now that a build which left them unread had not seen: those that were not there, and the changed
     ones that TeX does not read itself, since a program the manuscript starts may have (tex_names.TEX_READS)."""
     return frozenset(
@@ -1076,10 +1075,10 @@ def _kept_file(D: BuildDoc, f: Path) -> KeptFile | None:
     return now
 
 
-def _files_came(D: BuildDoc, pages: Path, reads: warm.Reads) -> bool:
-    """Is there a file in the manuscript now that the build of `pages` would have read, had it been there? The copy of
-    the last build holds what was there then. When that build is not the one of `pages` - it failed, or `pages` are
-    older - the files that changed since the pages were made count."""
+def _files_came(D: BuildDoc, pages: Path, reads: warm.Reads, unread: warm.FilesThere | None) -> bool:
+    """Is there a file in the manuscript now that the build of `pages` would have read, had it been there? That build
+    recorded which of them it saw (unread). Without the record - the pages are an older Limn's - the files that changed
+    since the pages were made count."""
 
     def names_of(f: Path) -> tex_names.Names | None:
         """The names of files f asks for."""
@@ -1087,17 +1086,13 @@ def _files_came(D: BuildDoc, pages: Path, reads: warm.Reads) -> bool:
         return None if kept is None else kept.names
 
     there = files_there(D.src, sought_files(D, D.src, reads, names_of))
-    if not there:
-        return False
-    last = build.load_builds(D).get("last")
-    if source_parse.is_object(last) and last.get("build") == pages.name:
-        before = {rel: seen for rel in there if (seen := file_there(D.build / rel)) is not None}
-        return bool(new_files(before, there))
+    if unread is not None:
+        return bool(new_files(unread, there))
     try:
         made = (pages / warm.RECIPE_NAME).stat().st_ctime_ns
-        return any((D.src / rel).stat().st_ctime_ns > made for rel in there)
     except OSError:
         return True
+    return any(_changed_after(str(D.src / rel), made) for rel in there)
 
 
 def outdated(D: BuildDoc, pages: Path) -> bool | None:
@@ -1106,8 +1101,8 @@ def outdated(D: BuildDoc, pages: Path) -> bool | None:
 
     The build left one digest of its reads (warm.reads_digest) and one of how latexmk ran; both are made again over the
     manuscript itself. So a deleted, renamed or replaced file counts whatever time it bears, and a file no build read
-    does not. Then the files are asked for that TeX would have found first. While a build of D rewrites the copy they
-    cannot be compared with it, and only what was read is judged.
+    does not. Then the files are asked for that TeX would have found first. The build copy is not asked: it may be a
+    later build's, one that failed, was ended or is under way.
 
     A Typst, HWP or Word build makes no such record; this process remembers what the pages were made from."""
     if D.has_line_map:
@@ -1129,7 +1124,7 @@ def outdated(D: BuildDoc, pages: Path) -> bool | None:
         return True
     if manuscript_cold_digest(D, warm.stored_styles(stored)) != warm.stored_cold(stored):
         return True
-    return not D.lock.locked() and _files_came(D, pages, reads)
+    return _files_came(D, pages, reads, warm.stored_unread(stored))
 
 
 def _mapped_outdated(D: BuildDoc, made: Mapping[str, bytes]) -> bool:
@@ -1532,8 +1527,6 @@ def _compile(
         cur = build.cur_pages(D)
         stored = stored_recipe(cur)
         stored_reads = warm.stored_reads(stored) if (cur / (D.main.stem + ".fls")).is_file() else None
-        wanted = sought_files(D, D.src, stored_reads if stored_reads is not None else warm.NO_READS)
-        had = files_there(D.build, wanted)
         attempted(copied_signature(D, cfg.state))  # before the copy: an edit during it is another input
         try:
             copy_manuscript(D.src, D.build, cfg.state, keep)
@@ -1558,7 +1551,10 @@ def _compile(
     # a recipe (recorder off, an older Limn) is rebuilt.
     digest_now = reads_digest(D.build, stored_reads) if stored_reads is not None else None
     # latexmk knows no file that a run looked for in vain, so a warm copy with a new one would be up to date to it.
-    came = bool(new_files(had, files_there(D.build, wanted)))
+    unread = warm.stored_unread(stored)
+    came = stored_reads is not None and (
+        unread is None or bool(new_files(unread, files_there(D.build, sought_files(D, D.build, stored_reads))))
+    )
     magic = magic_mode(D)
     cold_now = _cold_digest(D, warm.stored_styles(stored), magic)
     args = latexmk_args(D, magic)
@@ -1720,6 +1716,7 @@ def _compile(
         reads_digest(D.build, made, late) if made is not None else None,
         styles,
         _cold_digest(D, styles, magic),
+        files_there(D.build, sought_files(D, D.build, made), until=began) if made is not None else None,
     )
     notes = {warm.RECIPE_NAME: json.dumps(recipe, ensure_ascii=False)}
     if scan is not None:

@@ -12,7 +12,7 @@ import os
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeAlias
 
 from limn.builds.source_parse import is_object
 
@@ -86,6 +86,8 @@ class Reads(NamedTuple):
 
 
 NO_READS = Reads(frozenset(), frozenset())
+FilesThere: TypeAlias = Mapping[str, tuple[int, int]]
+"""Files by path below a root, each with its size and its mtime in whole seconds, which every copy tool keeps."""
 RECIPE_NAME = "recipe.json"  # the sidecar a LaTeX build publishes in its page folder, next to its .fls
 RECIPE_FORMAT = 3
 # One source line of a .fdb_latexmk rule: "name" mtime size md5 "rule that made it" ("" for a primary source).
@@ -224,13 +226,18 @@ def recipe(
     digest: str | None,
     styles: Sequence[str],
     cold: str,
+    unread: FilesThere | None = None,
 ) -> dict[str, Any]:
     """How a LaTeX build made its pages, besides its fingerprint, as its page folder's RECIPE_NAME holds it: the page
     image dpi, the main file below the build root, latexmk's switches, the files it read (inside and outside the copy)
     and their reads_digest - both None for a build that published no .fls, which no rebuild may then skip - and the
     side tools' style files (log_styles, resolved) and the cold_digest when it finished, which the next build's go-cold
-    decision uses with or without a .fls."""
+    decision uses with or without a .fls. unread are the files that its text names, that the
+    recorder file does not show it read, and that were there - the script of a \\write18, say: any other one that turns
+    up is new. It is left out when it is not known."""
+    known = {} if unread is None else {"unread": {rel: list(seen) for rel, seen in sorted(unread.items())}}
     return {
+        **known,
         "format": RECIPE_FORMAT,
         "dpi": dpi,
         "main": main_rel.as_posix(),
@@ -275,6 +282,22 @@ def stored_reads(stored: object) -> Reads | None:
     if inside is None or outside is None:
         return None
     return Reads(frozenset(inside), frozenset(outside))
+
+
+def stored_unread(stored: object) -> FilesThere | None:
+    """The files a recipe says were there and not read (recipe's unread), or None when it does not say, as an older
+    Limn's."""
+    files = stored.get("unread") if is_object(stored) else None
+    if not is_object(files):
+        return None
+    found: dict[str, tuple[int, int]] = {}
+    for rel, seen in files.items():
+        match seen:
+            case [int(size), int(when)]:
+                found[rel] = (size, when)
+            case _:
+                return None
+    return found
 
 
 def stored_styles(stored: object) -> list[str]:

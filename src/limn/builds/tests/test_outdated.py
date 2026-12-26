@@ -8,6 +8,7 @@ Word documents keep no such record: the process that built them remembers what t
 Run: uv run pytest -q src/limn/builds/tests/test_outdated.py
 """
 
+import json
 import os
 import shutil
 import sys
@@ -188,6 +189,95 @@ class StandIn(Built):
         self.assertIs(self.outdated(), True)
         (self.ms / ".latexmkrc").unlink()
         self.assertIs(self.outdated(), False)
+
+    def test_a_file_that_came_counts_though_the_server_died_building_it_in(self):
+        """The build copy of a build that was killed holds the new file already, and no history says so. The pages on
+        screen were made without it: they are out of date, and the next rebuild makes new ones."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        self.rebuild()
+        self.write("local.cfg", "x\n")
+        engine.copy_manuscript(self.ms, self.doc.build, self.state)
+        self.assertIs(self.outdated(), True)
+        self.assertIsInstance(self.rebuild(), BuildOk)
+        self.assertIs(self.outdated(), False)
+
+    def test_a_file_that_came_is_built_in_by_the_build_that_started_over(self):
+        """latexmk stands still in a new file, which is corrected meanwhile, and makes way: the build that starts over
+        reads the corrected one instead of finding that nothing changed."""
+        self.write("main.tex", "\\InputIfFileExists{extra.tex}{}{}\n")
+        self.rebuild()
+        self.write("extra.tex", "endless\n", ago=HOUR)
+        during = "grep -q endless extra.tex && echo right > '%s' && exec sleep 30" % (self.ms / "extra.tex")
+        with (
+            mock.patch.dict(os.environ, {"LIMN_TEST_DURING": during, "LIMN_TEST_READS": "extra.tex"}),
+            mock.patch.object(engine, "STILL_S", 0.3),
+        ):
+            self.assertIsInstance(self.rebuild(), BuildOk)
+        self.assertIs(self.outdated(), False)
+
+    def test_a_file_that_came_is_said_while_a_build_runs(self):
+        """A round of the watch during a build, with no earlier answer to keep, tells what is so: the answer outlives
+        the build when that one fails."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        self.rebuild()
+        self.write("local.cfg", "x\n")
+        self.doc.freshness.forget()
+        with self.doc.lock:
+            build.watch_outdated(self.doc, engine.outdated)
+        mtime = build.shown_src_mtime(self.doc, self.state)
+        self.assertTrue(build.shown_outdated(self.doc, build.cur_pages(self.doc), mtime, engine.outdated))
+
+    def test_a_link_to_an_old_file_is_a_new_file(self):
+        """After a failed build too: when the file behind the link was written says nothing of when the link came."""
+        far = self.top / "far.cfg"
+        far.write_text("x\n")
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        self.write("a.tex", "AAA\n")
+        self.rebuild()
+        self.write("a.tex", "BBB\n")
+        self.write("fail", "")
+        self.assertIsInstance(self.rebuild(), BuildFailed)
+        self.write("a.tex", "AAA\n")
+        self.assertIs(self.outdated(), False)
+        (self.ms / "local.cfg").symlink_to(far)
+        self.assertIs(self.outdated(), True)
+
+    def test_a_file_the_run_made_does_not_hide_the_manuscripts_own(self):
+        """A run asks for a file, finds none and writes one of that name. When the manuscript gets its own, the next
+        build prints that."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\n")
+        with mock.patch.dict(os.environ, {"LIMN_TEST_DURING": "echo made > local.cfg", "LIMN_TEST_READS": ""}):
+            self.rebuild()
+        self.assertIs(self.outdated(), False)
+        self.write("local.cfg", "own\n")
+        self.assertIs(self.outdated(), True)
+
+    def test_pages_of_an_older_limn_count_what_changed_since_they_were_made(self):
+        """A recipe that does not say which files were there: only what came after the pages counts, and the first
+        rebuild makes new pages, whose recipe says it."""
+        self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\\write18{python plot.py}\n")
+        self.write("plot.py", "1\n")
+        self.rebuild()
+        recipe = build.cur_pages(self.doc) / "recipe.json"
+        stored = json.loads(recipe.read_text())
+        self.assertEqual(list(stored.pop("unread")), ["plot.py"])
+        recipe.write_text(json.dumps(stored))
+        self.assertIs(self.outdated(), False)
+        self.write("local.cfg", "x\n")
+        self.assertIs(self.outdated(), True)
+        (self.ms / "local.cfg").unlink()
+        self.assertIsInstance(self.rebuild(), BuildOk)
+        self.assertIsInstance(self.rebuild(), BuildUnchanged)
+
+    def test_a_program_the_text_names_counts_when_it_is_edited(self):
+        """No recorder file shows what \\write18 starts, so an edit of the script it names counts."""
+        self.write("main.tex", "\\immediate\\write18{python plot.py}\n")
+        self.write("plot.py", "1\n")
+        self.rebuild()
+        self.assertIs(self.outdated(), False)
+        self.write("plot.py", "2\n", ago=0)
+        self.assertIs(self.outdated(), True)
+        self.assertIsInstance(self.rebuild(), BuildOk)
 
     def test_a_build_that_kept_no_record_is_judged_by_times(self):
         """Without a recorder file or a recipe there is nothing to compare."""
