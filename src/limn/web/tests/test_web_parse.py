@@ -284,7 +284,9 @@ class Fields(unittest.TestCase):
             InputRejected("review 는 true/false 입니다.", "bad_review"),
         )
         self.assertEqual(parse.parse_mention_hints(["a"] * parse.MENTION_MAX), ["a"] * parse.MENTION_MAX)
-        self.assertIsInstance(parse.parse_mention_hints(["a"] * (parse.MENTION_MAX + 1)), InputRejected)
+        for bad in (["a"] * (parse.MENTION_MAX + 1), ["a", 1], "ab", {"a": 1}):
+            with self.subTest(bad=bad):
+                self.assertEqual(parse.parse_mention_hints(bad).reason, "bad_mentions")
 
     def test_close_body_blank_is_none(self):
         """reply/ref blank or absent are None; a CloseBody unpacks like the old (reply, ref) pair."""

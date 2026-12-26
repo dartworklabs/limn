@@ -149,7 +149,12 @@ class Known(unittest.TestCase):
                 "closed_by": {"login": "local", "name": "로컬"},
                 "done_by": {"login": "agent:bot", "name": "bot"},
                 "note": {"login": "n@example.com"},
-                "thread": [{"by": {"login": "a@example.com", "name": "Other", "pic": "q"}}, {"by": {"login": ""}}],
+                "thread": [
+                    {"by": {"login": "a@example.com", "name": "Other", "pic": "q"}},
+                    {"by": {"login": "b@example.com", "name": "B", "pic": "later"}},
+                    {"by": {"login": ""}},
+                    {"by": {"login": 7}},
+                ],
             }
         ]
         self.assertEqual(

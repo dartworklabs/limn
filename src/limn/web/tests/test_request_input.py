@@ -27,7 +27,16 @@ def test_duplicate_query_keys_are_rejected_after_decoding(key):
 
 @pytest.mark.parametrize(
     "raw",
-    [b'{"a":NaN}', b'{"a":Infinity}', b'{"a":-Infinity}', b"[]", b'{"a":1e999}', b'{"a":"\\ud800"}', b'{"\\udfff":0}'],
+    [
+        b'{"a":NaN}',
+        b'{"a":Infinity}',
+        b'{"a":-Infinity}',
+        b"[]",
+        b'{"a":1e999}',
+        b'{"a":"\\ud800"}',
+        b'{"\\udfff":0}',
+        b'{"a":["\\ud800"]}',
+    ],
 )
 def test_non_json_objects_are_rejected(raw):
     """Python decoder extensions and nonobjects never enter feature parsers."""
