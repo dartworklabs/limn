@@ -16474,7 +16474,9 @@ async function loadOutline(doc, gen) {
 }
 
 const PDFJS_VERSION = '__PDFJS_VERSION__';
-const VECTOR_CACHE_MAX = 3;
+const VECTOR_CACHE_MAX = 3,
+  VECTOR_CACHE_BYTES = 128 << 20;
+const PDF_BYTES = new WeakMap();
 function vectorCacheKey(docName, build) {
   return (docName || '') + '|' + (build || '');
 }
@@ -16489,7 +16491,8 @@ function cacheVectorDocument(key, doc) {
       if (cachedDoc !== VECTOR_PDF.doc) closeVectorDocument(cachedDoc);
     }
   });
-  while (cache.size > VECTOR_CACHE_MAX) {
+  const held = () => Array.from(cache.values()).reduce((sum, cachedDoc) => sum + (PDF_BYTES.get(cachedDoc) || 0), 0);
+  while (cache.size > VECTOR_CACHE_MAX || (cache.size > 1 && held() > VECTOR_CACHE_BYTES)) {
     const [cachedKey, cachedDoc] = Array.from(cache)[0];
     cache.delete(cachedKey);
     if (cachedDoc !== VECTOR_PDF.doc && cachedDoc !== doc) closeVectorDocument(cachedDoc);
@@ -16527,7 +16530,8 @@ async function loadPdfBuild(
     { signal },
   );
   if (!response.ok) throw new Error('PDF HTTP ' + response.status);
-  const data = new Uint8Array(await response.arrayBuffer());
+  const data = new Uint8Array(await response.arrayBuffer()),
+    bytes = data.length;
   if (!current() || signal?.aborted) return null;
   const task = library.getDocument({ data, isEvalSupported: false, useWasm: false, enableXfa: false });
   const release = () => {
@@ -16535,7 +16539,9 @@ async function loadPdfBuild(
   };
   signal?.addEventListener('abort', release, { once: true });
   try {
-    return await task.promise;
+    const opened = await task.promise;
+    PDF_BYTES.set(opened, bytes);
+    return opened;
   } catch (error) {
     signal?.removeEventListener('abort', release);
     if (!signal?.aborted) release();

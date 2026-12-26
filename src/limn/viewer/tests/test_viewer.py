@@ -1065,7 +1065,7 @@ class FrontendVectorLogic(unittest.TestCase):
         in the meantime calls the old doc.getPage (which throws here). Translation can read only the new document and build."""
         js = "\n".join(
             [
-                "const VECTOR_CACHE_MAX=3;",
+                "const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=1e9,PDF_BYTES=new WeakMap();",
                 extract_js_fn("vectorCacheKey"),
                 extract_js_fn("cacheVectorDocument"),
                 extract_js_fn("isVectorCached"),
@@ -2859,9 +2859,9 @@ class FrontendDocs(unittest.TestCase):
         )
 
     def test_view_memory_and_pdfjs_cache_are_bounded(self):
-        self.assertIn(sq("const VECTOR_CACHE_MAX=3;"), SCRIPT_SQ)
+        self.assertIn(sq("const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=128<<20;"), SCRIPT_SQ)
         put = extract_js_fn("cacheVectorDocument")
-        self.assertIn(sq("while(cache.size>VECTOR_CACHE_MAX)"), sq(put))
+        self.assertIn(sq("while(cache.size>VECTOR_CACHE_MAX||"), sq(put))
         self.assertIn("closeVectorDocument(cachedDoc)", put)
         sw = JS_UPDATE_STUBS + extract_js_fn("switchDoc")
         self.assertIn("saveView();", sw)
@@ -2872,13 +2872,14 @@ class FrontendDocs(unittest.TestCase):
         self.assertIn("pageSurface().openVector()", show)
 
     def test_the_cache_of_opened_pdf_documents_closes_what_it_drops(self):
-        """Caching a document drops an older build of the same document and, beyond VECTOR_CACHE_MAX, the least recently
-        cached one, and closes each dropped document unless it is the one on screen or the one being cached."""
+        """Caching a document drops an older build of the same document and, beyond VECTOR_CACHE_MAX documents or
+        VECTOR_CACHE_BYTES of PDF, the least recently cached ones, and closes each dropped document unless it is the one on screen or the one being cached."""
         got = json.loads(
             run_node(
                 "\n".join(
                     [
-                        "const VECTOR_CACHE_MAX=3,CLOSED=[],VECTOR_PDF={doc:null,cache:new Map()};",
+                        "const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=100,PDF_BYTES=new WeakMap(),CLOSED=[];",
+                        "const VECTOR_PDF={doc:null,cache:new Map()};",
                         "function closeVectorDocument(doc){CLOSED.push(doc.name);}",
                         extract_js_fn("cacheVectorDocument"),
                         r"""
@@ -2890,6 +2891,10 @@ class FrontendDocs(unittest.TestCase):
             put('c|1',c1);                                      // three entries: none goes
             put('d|1',d1);                                      // four: the oldest (b|1) is closed
             VECTOR_PDF.doc=a2;put('e|1',e1);                    // the oldest (a|2) is on screen: dropped, kept open
+            VECTOR_PDF.doc=null;PDF_BYTES.set(d1,60);PDF_BYTES.set(e1,30);
+            const [f1,g1]=['f1','g1'].map(make);PDF_BYTES.set(f1,20);PDF_BYTES.set(g1,900);
+            put('f|1',f1);                                      // three again, 110 bytes: the oldest left (d|1) goes
+            put('g|1',g1);                                      // one past the bound alone: it stays, the others go
             console.log(JSON.stringify(steps));
             """,
                     ]
@@ -2905,6 +2910,8 @@ class FrontendDocs(unittest.TestCase):
                 [["b|1", "a|2", "c|1"], ["a1"]],
                 [["a|2", "c|1", "d|1"], ["a1", "b1"]],
                 [["c|1", "d|1", "e|1"], ["a1", "b1"]],
+                [["e|1", "f|1"], ["a1", "b1", "c1", "d1"]],
+                [["g|1"], ["a1", "b1", "c1", "d1", "e1", "f1"]],
             ],
         )
 
