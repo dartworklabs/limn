@@ -2,18 +2,18 @@
 // A page's picture is 200 KB to more than 1 MB, and the browser's own lazy loading asks at once for every page within a
 // few screens. On a thin line those share it with the page being looked at, the pins and the PDF, and all of them come
 // late together. So the pages on screen are asked for from the top, each once the one above it is there, and the pages
-// near it one at a time after them - not one that PDF.js has drawn by then: its picture is only looked at behind the canvas (flow-lost-ink.ts), once it is on
-// screen. A picture still on its way for a page that is scrolled far away is let go.
+// near it one at a time after them - not one that PDF.js has drawn by then: its picture is only looked at behind the
+// canvas (flow-lost-ink.ts), once it is on screen. A picture still on its way for a page that is scrolled far away is let go.
 import { $, findAll, findMaybe } from '../platform/dom.ts';
 import { VECTOR_KEEP_MARGIN } from './state-vector.ts';
 
 // The pages on screen, those near it (also the ones on it), and what watches each; none where the browser cannot tell.
 const onScreen = new Set<HTMLElement>(),
   near = new Set<HTMLElement>();
-let watching: IntersectionObserver[] = [],
-  looking = 0;
+let watching: IntersectionObserver[] = [];
 // What waits for the first picture on screen (firstPicture).
-let waiting: (() => void)[] = [];
+let waiting: (() => void)[] = [],
+  shownAt = 0; // when the pages, or the build in them, were put up
 /** A page box's own picture. */
 function pictureIn(pageBox: HTMLElement) {
   return findMaybe(pageBox, ':scope>img', HTMLImageElement);
@@ -39,6 +39,10 @@ function letGo(pageBox: HTMLElement) {
 function isOnItsWay(pageBox: HTMLElement) {
   return pictureIn(pageBox)?.complete === false;
 }
+/** Whether a page's picture has come, or has failed. */
+function isSettled(pageBox: HTMLElement) {
+  return !isOnItsWay(pageBox) && !pictureIn(pageBox)?.dataset.picture;
+}
 const numberOf = (pageBox: HTMLElement) => Number(pageBox.dataset.page);
 /** The pages of a set whose picture is still to be asked for, from the first one down. */
 function stillToAsk(pages: Set<HTMLElement>) {
@@ -54,7 +58,7 @@ function nextNear() {
  * page when nothing is on its way. */
 function askInTurn() {
   const shown = [...onScreen];
-  if (shown.some((pageBox) => !isOnItsWay(pageBox) && !pictureIn(pageBox)?.dataset.picture)) {
+  if (shown.some(isSettled)) {
     waiting.forEach((go) => go());
     waiting = [];
   }
@@ -67,6 +71,7 @@ function watchPictures() {
   watching.forEach((observer) => observer.disconnect());
   onScreen.clear();
   near.clear();
+  shownAt = performance.now();
   const pages = findAll($('#doc'), '.pg', HTMLElement);
   if (!window.IntersectionObserver) {
     pages.forEach((pageBox) => {
@@ -74,47 +79,56 @@ function watchPictures() {
     });
     return;
   }
+  /** Take what an observer saw into its set of pages. */
+  const see = (pagesIn: Set<HTMLElement>, entries: IntersectionObserverEntry[]) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!(target instanceof HTMLElement)) continue;
+      if (isIntersecting) pagesIn.add(target);
+      else pagesIn.delete(target);
+    }
+  };
   const watch = (pagesIn: Set<HTMLElement>, rootMargin: string) =>
     new IntersectionObserver(
       (entries) => {
-        for (const { target, isIntersecting } of entries) {
-          if (!(target instanceof HTMLElement)) continue;
-          if (isIntersecting) pagesIn.add(target);
-          else pagesIn.delete(target);
-        }
-        // once both observers have said what they saw: with one of them behind, a page far off would look due
-        clearTimeout(looking);
-        looking = setTimeout(() => {
-          pages.forEach((pageBox) => {
-            if (!near.has(pageBox) && !onScreen.has(pageBox)) letGo(pageBox);
-          });
-          askInTurn();
-        }, 0);
+        see(pagesIn, entries);
+        // and what the other one saw in the same frame: with one of them behind, a page far off would look due
+        [onScreen, near].forEach((other, index) => {
+          if (other !== pagesIn) see(other, watching[index].takeRecords());
+        });
+        pages.forEach((pageBox) => {
+          if (!near.has(pageBox) && !onScreen.has(pageBox)) letGo(pageBox);
+        });
+        askInTurn();
       },
       { root: $('#left'), rootMargin },
     );
   watching = [watch(onScreen, '0px'), watch(near, VECTOR_KEEP_MARGIN)];
   for (const observer of watching) pages.forEach((pageBox) => observer.observe(pageBox));
 }
-/** Give a page box the address of its picture in another build. On screen the old one stands until the new one is here;
- * elsewhere it goes at once, and the new one is asked for in its turn. */
+/** Give a page box the address of its picture in another build, asked for in its turn. On screen the old one stands until
+ * then, if it has come; elsewhere it goes at once. */
 function renewPicture(pageBox: HTMLElement, address: string) {
   const picture = pictureIn(pageBox);
   if (!picture) return;
+  shownAt = performance.now();
+  const isKept = onScreen.has(pageBox) && picture.complete;
   picture.dataset.picture = address;
-  if (onScreen.has(pageBox) || !watching.length) askFor(pageBox);
-  else picture.removeAttribute('src');
+  if (!isKept) picture.removeAttribute('src');
+  if (!watching.length) askFor(pageBox);
+  else if (onScreen.has(pageBox)) queueMicrotask(askInTurn); // once every page has its new address
 }
-// The longest anything waits for it: a connection that died never says that it will not come.
+// The longest anything waits for it, from when the pages were put up: a connection that died never says that it will not
+// come, and PDF.js and then the PDF wait for the same picture.
 const PICTURE_FIRST_MS = 15_000;
-/** Settles once a page on screen has its picture, or will not get one - at once where no page is looked at (a hidden tab, the changes
- * view). */
+/** Settles once a page on screen has its picture, or will not get one - at once where no page is looked at (a hidden
+ * tab, the changes view). */
 function firstPicture(): Promise<void> {
   const isLookedAt = !document.hidden && $('#left').getClientRects().length > 0;
-  if (!isLookedAt || !watching.length || !findMaybe($('#doc'), '.pg', HTMLElement)) return Promise.resolve();
+  if (!isLookedAt || !watching.length || !findMaybe($('#doc'), '.pg', HTMLElement) || [...onScreen].some(isSettled))
+    return Promise.resolve();
   return new Promise((resolve) => {
     waiting.push(resolve);
-    setTimeout(resolve, PICTURE_FIRST_MS);
+    setTimeout(resolve, shownAt + PICTURE_FIRST_MS - performance.now());
   });
 }
 /** Have the next picture asked for as one of a column arrives or fails. */

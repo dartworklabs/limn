@@ -229,8 +229,13 @@ async function openVectorDocument() {
       return;
     }
     try {
+      const library = VECTOR_PDF.lib,
+        docKey = DOC,
+        builtAt = META.built_at || '',
+        current = () => gen === VECTOR_PDF.gen;
+      // after a picture of the pages just put up, which would share a thin line with the whole PDF
       const opened = await trackVectorOpening(
-        loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen),
+        firstPicture().then(() => (current() ? loadPdfBuild(library, docKey, build, builtAt, current) : null)),
       );
       if (!opened) return;
       doc = opened;

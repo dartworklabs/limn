@@ -323,6 +323,23 @@ class PageByPage(SearchBase):
         page.wait_for_timeout(300)
         self.assertNotIn(4, self.asked)
 
+    def test_a_rebuilt_document_shows_its_page_before_it_asks_for_the_pdf(self):
+        """A new build is put up while the reader looks at page 1: its picture is asked for alone, and the PDF once that is
+        there. Sharing the line with the whole PDF and page 2, it left the old build standing far longer."""
+        page = self.open(0, **self.PHONE)
+        page.wait_for_function("document.querySelector('#p1').classList.contains('drawn')")
+        put_build(self.doc, "pages-20270101000000", search_pdf(long_pages()), 14)
+        page.route("**/pages/*/page-*.png*", self.hold)
+        page.route("**/pdf?*", self.hold)
+        page.evaluate("refreshDoc()")
+        self.wait_asked(page, 1)
+        page.wait_for_timeout(300)
+        self.assertEqual(self.asked, [1])  # though the top of page 2 is on screen too
+        self.let(1)
+        self.wait_asked(page, "pdf")
+        self.let("pdf")
+        page.wait_for_function("document.querySelector('#p1').classList.contains('drawn')")
+
     def test_a_jump_asks_for_its_page_at_once_and_lets_the_others_go(self):
         """The reader goes to page 12 while page 1's picture is on its way: page 12's is asked for without waiting, and
         page 1's is given up, not carried on behind it. Back on page 1, it is asked for again."""

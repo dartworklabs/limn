@@ -16326,7 +16326,7 @@ async function lacksPicture(canvas, picture) {
   }
 }
 function isPictureThere(picture) {
-  return picture.complete && picture.naturalWidth > 0;
+  return picture.complete && picture.naturalWidth > 0 && !picture.dataset.picture;
 }
 
 function closeVectorDocument(doc) {
@@ -16898,9 +16898,9 @@ function keepPicturesComing(column) {
 
 const onScreen = new Set(),
   near = new Set();
-let watching = [],
-  looking = 0;
-let waiting$2 = [];
+let watching = [];
+let waiting$2 = [],
+  shownAt = 0;
 function pictureIn(pageBox) {
   return findMaybe(pageBox, ':scope>img', HTMLImageElement);
 }
@@ -16922,6 +16922,9 @@ function letGo(pageBox) {
 function isOnItsWay(pageBox) {
   return pictureIn(pageBox)?.complete === false;
 }
+function isSettled(pageBox) {
+  return !isOnItsWay(pageBox) && !pictureIn(pageBox)?.dataset.picture;
+}
 const numberOf = (pageBox) => Number(pageBox.dataset.page);
 function stillToAsk(pages) {
   return [...pages].filter((pageBox) => pictureIn(pageBox)?.dataset.picture).sort((a, b) => numberOf(a) - numberOf(b));
@@ -16933,7 +16936,7 @@ function nextNear() {
 }
 function askInTurn() {
   const shown = [...onScreen];
-  if (shown.some((pageBox) => !isOnItsWay(pageBox) && !pictureIn(pageBox)?.dataset.picture)) {
+  if (shown.some(isSettled)) {
     waiting$2.forEach((go) => go());
     waiting$2 = [];
   }
@@ -16945,6 +16948,7 @@ function watchPictures() {
   watching.forEach((observer) => observer.disconnect());
   onScreen.clear();
   near.clear();
+  shownAt = performance.now();
   const pages = findAll($('#doc'), '.pg', HTMLElement);
   if (!window.IntersectionObserver) {
     pages.forEach((pageBox) => {
@@ -16952,21 +16956,24 @@ function watchPictures() {
     });
     return;
   }
+  const see = (pagesIn, entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!(target instanceof HTMLElement)) continue;
+      if (isIntersecting) pagesIn.add(target);
+      else pagesIn.delete(target);
+    }
+  };
   const watch = (pagesIn, rootMargin) =>
     new IntersectionObserver(
       (entries) => {
-        for (const { target, isIntersecting } of entries) {
-          if (!(target instanceof HTMLElement)) continue;
-          if (isIntersecting) pagesIn.add(target);
-          else pagesIn.delete(target);
-        }
-        clearTimeout(looking);
-        looking = setTimeout(() => {
-          pages.forEach((pageBox) => {
-            if (!near.has(pageBox) && !onScreen.has(pageBox)) letGo(pageBox);
-          });
-          askInTurn();
-        }, 0);
+        see(pagesIn, entries);
+        [onScreen, near].forEach((other, index) => {
+          if (other !== pagesIn) see(other, watching[index].takeRecords());
+        });
+        pages.forEach((pageBox) => {
+          if (!near.has(pageBox) && !onScreen.has(pageBox)) letGo(pageBox);
+        });
+        askInTurn();
       },
       { root: $('#left'), rootMargin },
     );
@@ -16976,17 +16983,21 @@ function watchPictures() {
 function renewPicture(pageBox, address) {
   const picture = pictureIn(pageBox);
   if (!picture) return;
+  shownAt = performance.now();
+  const isKept = onScreen.has(pageBox) && picture.complete;
   picture.dataset.picture = address;
-  if (onScreen.has(pageBox) || !watching.length) askFor(pageBox);
-  else picture.removeAttribute('src');
+  if (!isKept) picture.removeAttribute('src');
+  if (!watching.length) askFor(pageBox);
+  else if (onScreen.has(pageBox)) queueMicrotask(askInTurn);
 }
 const PICTURE_FIRST_MS = 15_000;
 function firstPicture() {
   const isLookedAt = !document.hidden && $('#left').getClientRects().length > 0;
-  if (!isLookedAt || !watching.length || !findMaybe($('#doc'), '.pg', HTMLElement)) return Promise.resolve();
+  if (!isLookedAt || !watching.length || !findMaybe($('#doc'), '.pg', HTMLElement) || [...onScreen].some(isSettled))
+    return Promise.resolve();
   return new Promise((resolve) => {
     waiting$2.push(resolve);
-    setTimeout(resolve, PICTURE_FIRST_MS);
+    setTimeout(resolve, shownAt + PICTURE_FIRST_MS - performance.now());
   });
 }
 function askAsTheyCome(column) {
@@ -17767,8 +17778,12 @@ async function openVectorDocument() {
       return;
     }
     try {
+      const library = VECTOR_PDF.lib,
+        docKey = DOC,
+        builtAt = META.built_at || '',
+        current = () => gen === VECTOR_PDF.gen;
       const opened = await trackVectorOpening(
-        loadPdfBuild(VECTOR_PDF.lib, DOC, build, META.built_at || '', () => gen === VECTOR_PDF.gen),
+        firstPicture().then(() => (current() ? loadPdfBuild(library, docKey, build, builtAt, current) : null)),
       );
       if (!opened) return;
       doc = opened;
