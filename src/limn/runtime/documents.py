@@ -505,21 +505,24 @@ class Doc:
         build_command is the build command the instance owner set for a figure document (--doc-build), as the path
         relative to the manuscript tree it was given as - never resolved here: the build checks it again each time it
         runs it (limn.builds.figure.command_build). None: no command."""
-        self.key, self.name = key, name
+        self.key: str = key
+        self.name: str = name
         self.kind: DocKind = kind
-        self.apart = apart
+        self.apart: ApartPaths = apart
         self.build_command: Path | None = build_command
-        self._src, self._main, self.legacy = src, main, legacy
-        self.paths = paths
-        self.root = legacy if root is None else root
-        self.lock = lock or threading.Lock()
+        self._src: Path | None = src
+        self._main: Path | None = main
+        self.legacy: bool = legacy
+        self.paths: RunPaths = paths
+        self.root: bool = legacy if root is None else root
+        self.lock: threading.Lock = lock or threading.Lock()
         self.bstate = bstate if bstate is not None else fresh_build_state()
-        self.bstate_lock = bstate_lock or threading.Lock()
-        self.builds_lock = builds_lock or threading.Lock()
+        self.bstate_lock: threading.Lock = bstate_lock or threading.Lock()
+        self.builds_lock: threading.Lock = builds_lock or threading.Lock()
         self.holds_lock: threading.Lock = threading.Lock()
         self.mcache = list(mcache) if mcache is not None else [None, 0.0, 0.0]
-        self.mcache_lock = threading.Lock()
-        self.mcache_epoch = 0
+        self.mcache_lock: threading.Lock = threading.Lock()
+        self.mcache_epoch: int = 0
         # What limn.builds.source_mtime_store keeps beside the memo (it owns the rules; this is only where they live): when a
         # summary last asked for the manuscript mtime and when the manuscript watch last finished measuring it, both on
         # the clock that never goes back and both read and written under mcache_lock; and the lock one measurement of
@@ -529,7 +532,7 @@ class Doc:
         self.mcache_asked: float = float("-inf")
         self.mcache_watched: float = float("-inf")
         self.mcache_measuring: threading.Lock = threading.Lock()
-        self.input_sets = InputSetCache()
+        self.input_sets: InputSetCache = InputSetCache()
         self.freshness: FreshnessMemo = FreshnessMemo()
         self.drawn: DrawnMemo = DrawnMemo()
         self.good: GoodMemo = GoodMemo()
@@ -537,9 +540,12 @@ class Doc:
         # Keep the old folder for history, but show an empty one until pages.cur advances.
         self.withheld_pages: tuple[str, Path] | None = None
         registered = (paths.src, paths.main) if legacy else (src, main)
-        self._registered = (_resolved_once(registered[0]), _resolved_once(registered[1]))
+        self._registered: tuple[Path | None, Path | None] = (
+            _resolved_once(registered[0]),
+            _resolved_once(registered[1]),
+        )
         manuscript = _resolved_once(paths.src)
-        self._registered_manuscript = paths.src if manuscript is None else manuscript
+        self._registered_manuscript: Path = paths.src if manuscript is None else manuscript
 
     def write_fences(self) -> tuple[threading.Lock, ...]:
         """The locks this document's state writers hold while they write, in the order they take them: one build at a
@@ -749,7 +755,7 @@ def doc_by_key(docs: Sequence[Doc], key: object) -> Doc | None:
     return next((d for d in docs if d.key == key), None)
 
 
-def pin_doc_key(r: Mapping[str, Any], docs: Sequence[Doc]) -> str:
+def pin_doc_key(r: Mapping[str, object], docs: Sequence[Doc]) -> str:
     """The document key pin record r belongs to. A legacy record without a doc field (or with an empty or non-string
     one) is read as the first document's - never migrated by a write."""
     k = r.get("doc")
