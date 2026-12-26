@@ -727,6 +727,19 @@ class SearchLogic(unittest.TestCase):
         lists = [(text, x0, x1 - 3 * at, y, size) for at, (text, x0, x1, y, size) in enumerate(short)]
         self.assertEqual(self.counts(lists, queries), {"유지하여": 0, "바꾸며": 0})
 
+    def test_a_paragraph_that_ends_at_the_edge_is_not_read_on_over_the_space_between_two(self):
+        """The page shows its line pitch, 1.3 font sizes, and the next paragraph stands further below than that."""
+        apart = [
+            ("축열조의 온도를 좁은 범위에서 일정하게 두고", 100, 400, 700, 10),
+            ("남은 열은 밤에 쓰도록 모아 두는 방법을 유", 100, 400, 687, 10),
+            ("지하는 데 드는 비용을 겨울과 여름으로 나누", 100, 400, 668, 10),
+            ("어 살핀 다음에 두 값을 서로 견주어 본다", 100, 380, 655, 10),
+        ]
+        queries = ["유지하는", "나누어", "두고 남은"]
+        self.assertEqual(self.counts(apart, queries), {"유지하는": 0, "나누어": 1, "두고 남은": 1})
+        even = [(*line[:3], y, 10) for line, y in zip(apart, (700, 681, 662, 643), strict=True)]
+        self.assertEqual(self.counts(even, queries), {"유지하는": 1, "나누어": 1, "두고 남은": 1})
+
     def test_a_line_break_between_latin_letters_is_a_word_space_and_beside_hangul_may_be_none(self):
         """Between full lines of a paragraph: TeX never breaks a Latin word without a hyphen, so a break between two Latin
         letters or digits is a word space - 'first reading' crosses it, 'firstreading' and 'into' (in / to) do not. With

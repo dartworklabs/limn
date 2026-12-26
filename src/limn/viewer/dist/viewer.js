@@ -10330,19 +10330,22 @@ function searchRagged(lines, index) {
   if (peers.length < SEARCH_RAGGED.LINES || box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge) return false;
   if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
   const full = peers.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
-  if (edge - box.x1 <= SEARCH_RAGGED.FLUSH && full > 1 && SEARCH_CJK.test(line.t.trimEnd().slice(-1))) return true;
-  let pairs = 0,
+  let closer = false,
+    pairs = 0,
     right = -Infinity;
   for (let k = 1; k < lines.length; k++) {
     const above = lines[k - 1].box,
       below = lines[k].box;
     if (!above || !below || k === index || !alike(lines[k - 1]) || !alike(lines[k])) continue;
-    if (Math.abs((above.y - below.y) / box.size - pitch) > SEARCH_PITCH.SAME) continue;
-    if (above.x1 - above.x0 < SEARCH_PITCH.WIDTH * box.size || Math.abs(above.x0 - below.x0) > SEARCH_EDGE_POINTS)
-      continue;
+    const wider = pitch - (above.y - below.y) / box.size;
+    if (above.x1 - above.x0 < SEARCH_PITCH.WIDTH * box.size) continue;
+    if (wider > SEARCH_PITCH.SAME && wider <= pitch - 0.99 && Math.abs(above.x0 - below.x0) <= turn) closer = true;
+    if (Math.abs(wider) > SEARCH_PITCH.SAME || Math.abs(above.x0 - below.x0) > SEARCH_EDGE_POINTS) continue;
     pairs++;
     right = Math.max(right, above.x1, below.x1);
   }
+  const flush = edge - box.x1 <= SEARCH_RAGGED.FLUSH && full > 1;
+  if (flush && !closer && SEARCH_CJK.test(line.t.trimEnd().slice(-1))) return true;
   if (nextBox.x1 - right > SEARCH_EDGE_POINTS) return false;
   return pairs >= SEARCH_RAGGED.PAIRS;
 }

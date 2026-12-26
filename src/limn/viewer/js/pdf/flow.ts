@@ -547,8 +547,9 @@ const SEARCH_RAGGED = Object.freeze({ WIDTH: 15, LINES: 3, PAIRS: 3, TURN: 2.5, 
  * or more. A short line shows nothing (a title, an address, a table's cell), nor does one that ends a sentence or stands
  * before a list's mark or number: there a new paragraph as easily begins. At a pitch wider than SEARCH_PITCH.JOIN three
  * pairs of the page's lines have to stand at it, or the line ends with a Hangul or CJK letter at that very edge, where
- * another line of the page ends too (FLUSH points): a page of paragraphs of two or three lines has no such pairs. index is
- * that of the next line in lines. Pure. */
+ * another line of the page ends too (FLUSH points), and no two of the page's lines stand closer, which would make the
+ * pitch the space between paragraphs: a page of paragraphs of two or three lines has no such pairs. index is that of the
+ * next line in lines. Pure. */
 function searchRagged(lines: SearchLine[], index: number): boolean {
   const line = lines[index - 1],
     next = lines[index],
@@ -574,19 +575,22 @@ function searchRagged(lines: SearchLine[], index: number): boolean {
   if (peers.length < SEARCH_RAGGED.LINES || box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge) return false;
   if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
   const full = peers.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
-  if (edge - box.x1 <= SEARCH_RAGGED.FLUSH && full > 1 && SEARCH_CJK.test(line.t.trimEnd().slice(-1))) return true;
-  let pairs = 0,
+  let closer = false,
+    pairs = 0,
     right = -Infinity;
   for (let k = 1; k < lines.length; k++) {
     const above = lines[k - 1].box,
       below = lines[k].box;
     if (!above || !below || k === index || !alike(lines[k - 1]) || !alike(lines[k])) continue;
-    if (Math.abs((above.y - below.y) / box.size - pitch) > SEARCH_PITCH.SAME) continue;
-    if (above.x1 - above.x0 < SEARCH_PITCH.WIDTH * box.size || Math.abs(above.x0 - below.x0) > SEARCH_EDGE_POINTS)
-      continue;
+    const wider = pitch - (above.y - below.y) / box.size;
+    if (above.x1 - above.x0 < SEARCH_PITCH.WIDTH * box.size) continue;
+    if (wider > SEARCH_PITCH.SAME && wider <= pitch - 0.99 && Math.abs(above.x0 - below.x0) <= turn) closer = true;
+    if (Math.abs(wider) > SEARCH_PITCH.SAME || Math.abs(above.x0 - below.x0) > SEARCH_EDGE_POINTS) continue;
     pairs++;
     right = Math.max(right, above.x1, below.x1);
   }
+  const flush = edge - box.x1 <= SEARCH_RAGGED.FLUSH && full > 1;
+  if (flush && !closer && SEARCH_CJK.test(line.t.trimEnd().slice(-1))) return true;
   if (nextBox.x1 - right > SEARCH_EDGE_POINTS) return false;
   return pairs >= SEARCH_RAGGED.PAIRS;
 }
