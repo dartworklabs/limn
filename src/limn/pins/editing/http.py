@@ -1,6 +1,6 @@
 """HTTP entry points and responses for pin creation and editing."""
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, NoReturn, TypeAlias
 
@@ -90,7 +90,7 @@ def add(app: EditingRequests, document: Doc, actor: PostAuthority, body: dict[st
     return add_answer(app.pin_editing.add_pin(document, accepted(parsed), actor))
 
 
-def held_pin(app: EditingRequests, document: Doc, actor: PostAuthority, body: dict[str, Any]) -> int | None:
+def held_pin(app: EditingRequests, document: Doc, actor: PostAuthority, body: Mapping[str, object]) -> int | None:
     """The id of the pin that holds the body's idempotency key, None when no pin does or the body has no key. 400
     bad_idem for a malformed one."""
     key = accepted(parse_idem(body.get("idem")))
