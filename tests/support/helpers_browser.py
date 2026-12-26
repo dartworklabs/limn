@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from limn.builds.artifacts import cur_pages
+from limn.builds.document_store import cur_pages
 from limn.pins.location import tex_blocks
 from limn.platform.files import file_in_tree, tex_lines
 

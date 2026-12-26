@@ -20,8 +20,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as build
 from limn.builds.answer import BUILD_FAILURES
+from limn.builds.values import AbortKind, BuildFailureKind, OutputFailureKind, RenderFailureKind
 from limn.pins.editing.values import NOTE_MAX
 from limn.pins.location import resolve as pick_resolve
 from limn.pins.location.http import PICK_REFUSALS, pick_answer
@@ -218,15 +218,13 @@ class EveryErrorHasAReason(unittest.TestCase):
                 self.assertEqual(msg.count("%s"), len(kind.__dataclass_fields__))
 
     def test_the_document_build_failure_table_has_a_text_for_every_kind(self):
-        """BUILD_FAILURES gives every kind of a failed document build (limn.builds.artifacts.BuildFailureKind) its Korean text, and
+        """BUILD_FAILURES gives every kind of a failed document build (limn.builds.values.BuildFailureKind) its Korean text, and
         the kinds each failure type may carry are exactly those kinds (with "copy", CopyFailed's own)."""
-        kinds = set(typing.get_args(build.BuildFailureKind))
+        kinds = set(typing.get_args(BuildFailureKind))
         self.assertEqual(set(BUILD_FAILURES), kinds)
-        carried = {"copy"} | set(typing.get_args(build.OutputFailureKind)) | set(typing.get_args(build.AbortKind))
+        carried = {"copy"} | set(typing.get_args(OutputFailureKind)) | set(typing.get_args(AbortKind))
         self.assertEqual(carried, kinds)
-        self.assertLessEqual(
-            set(typing.get_args(build.RenderFailureKind)), set(typing.get_args(build.OutputFailureKind))
-        )
+        self.assertLessEqual(set(typing.get_args(RenderFailureKind)), set(typing.get_args(OutputFailureKind)))
         for kind, text in BUILD_FAILURES.items():
             with self.subTest(kind=kind):
                 self.assertTrue(HANGUL.search(text))

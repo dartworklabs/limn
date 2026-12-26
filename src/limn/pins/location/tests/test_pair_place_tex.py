@@ -17,8 +17,8 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts
-from limn.builds.artifacts import BuildOk
+from limn.builds import document_store, page_folder_store
+from limn.builds.values import BuildOk
 from limn.pins.location import source
 from limn.runtime.documents import Doc, PairDecl
 
@@ -78,9 +78,9 @@ class PairPlaceTex(Base):
     def build_of(self, key):
         """(page folder name, its PDF, every page's (width, height) in points) of document key's build on screen."""
         doc = next(d for d in ps.APP.docs if d.key == key)
-        pages = artifacts.cur_pages(doc)
-        sizes = [(p["pt_w"], p["pt_h"]) for p in artifacts.page_sizes(pages, ps.APP.C.dpi)]
-        return pages.name, artifacts.cur_pdf(doc, pages), sizes
+        pages = document_store.cur_pages(doc)
+        sizes = [(p["pt_w"], p["pt_h"]) for p in page_folder_store.page_sizes(pages, ps.APP.C.dpi)]
+        return pages.name, document_store.cur_pdf(doc, pages), sizes
 
     def ask(self, query):
         """GET /api/pair-place?<query>, which must answer 200; its body."""

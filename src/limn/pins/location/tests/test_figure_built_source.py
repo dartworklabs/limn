@@ -12,7 +12,7 @@ Run: uv run pytest -q src/limn/pins/location/tests/test_figure_built_source.py
 from unittest import mock
 
 from limn.builds import built_source
-from limn.builds.artifacts import BuildOk
+from limn.builds.values import BuildOk
 from limn.pins.location import source as pick_source
 from limn.pins.location.http import PICK_WARNINGS
 from limn.runtime.documents import Doc

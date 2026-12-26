@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from limn import server as composition
-from limn.builds import artifacts, engine
+from limn.builds import document_store, engine
 from limn.pins import store
 from limn.runtime.resources import RuntimeResources
 from limn.web.connections import BoundedServer, FatalConnectionStart
@@ -87,7 +87,7 @@ def serve_interrupted_work(directory, scenario, gate_address):
             super().__init__((address[0], 0), handler, max_connections=max_connections)
             listeners.append(self)
             doc = handler.app.selector.select("main", None)
-            observation("ready", address=self.server_address[:2], pdf=str(artifacts.cur_pdf(doc)))
+            observation("ready", address=self.server_address[:2], pdf=str(document_store.cur_pdf(doc)))
 
         def _start_worker(self, worker):
             """The second native Thread.start succeeds before the owned adapter raises its original error."""

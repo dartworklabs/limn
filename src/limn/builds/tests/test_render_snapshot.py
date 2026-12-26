@@ -13,10 +13,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from limn.builds import artifacts as build, engine
-from limn.builds.artifacts import PagesNotRendered
+from limn.builds import build_history_store, document_store, engine, published_maps
 from limn.builds.queries import BuildQueries
-from limn.builds.values import BuildFailed, BuildOk, BuildSkipped
+from limn.builds.values import BuildFailed, BuildOk, BuildSkipped, PagesNotRendered
 from limn.runtime.documents import Doc, RunPaths
 
 from helpers import Base, needs_tex, ps, req, set_config, split_resp
@@ -205,16 +204,18 @@ class RenderSnapshot(Base):
         )
         self.assertEqual((copied, images), (raw_a, expected_a), "published PDF and pages must use captured A")
         self.assertEqual(result["result"]["src_hash"], captured_hash)
-        self.assertEqual(build.load_builds(self.doc)["by"][name]["src_hash"], captured_hash)
+        self.assertEqual(build_history_store.load_builds(self.doc)["by"][name]["src_hash"], captured_hash)
         self.assertEqual((self.doc.dir / "pdf_sig.txt").read_text(), captured_signature)
         self.assertTrue(engine.pdf_changed(self.doc))
         self.assert_named_pair(name, raw_a, expected_a)
         self.assertTrue(ps.APP.build_requests.refresh_watched_now(self.doc, 15))
-        current = build.cur_pages(self.doc)
+        current = document_store.cur_pages(self.doc)
         self.assertNotEqual(current.name, name)
         self.assertEqual((current / self.doc.pdf_name).read_bytes(), raw_b)
         self.assertEqual({path.name: path.read_bytes() for path in current.glob("page-*.png")}, expected_b)
-        self.assertEqual(build.load_builds(self.doc)["by"][current.name]["src_hash"], self.fingerprint(raw_b))
+        self.assertEqual(
+            build_history_store.load_builds(self.doc)["by"][current.name]["src_hash"], self.fingerprint(raw_b)
+        )
         self.assertEqual((self.doc.dir / "pdf_sig.txt").read_text(), engine.pdf_signature(self.doc))
         self.assertFalse(engine.pdf_changed(self.doc))
         self.assert_named_pair(name, raw_a, expected_a)
@@ -244,7 +245,7 @@ class RenderSnapshot(Base):
         failed = self.finish(self.child())
         self.assertEqual(failed["type"], "BuildFailed")
         self.assertEqual(failed["result"]["kind"], "render")
-        self.assertEqual(build.cur_pages(self.doc).name, name)
+        self.assertEqual(document_store.cur_pages(self.doc).name, name)
         self.assert_named_pair(name, raw, images)
         self.assertFalse(list(self.doc.dir.glob(".pages-*.part")))
         self.assertFalse(engine.pdf_changed(self.doc))
@@ -370,10 +371,12 @@ class RenderSnapshot(Base):
         moved.write_bytes(original)
         second = self.restart(moved)[0].build
         doc = ps.APP.docs[0]
-        self.assertEqual(BuildQueries(build.BuildMapCache).position(doc).exact_builds, {"pages", first, second})
+        self.assertEqual(
+            BuildQueries(published_maps.BuildMapCache).position(doc).exact_builds, {"pages", first, second}
+        )
         replace_pdf(moved, coloured_pdf(1, b"0 0 1"))
         third = self.restart(moved)[0].build
-        self.assertEqual(BuildQueries(build.BuildMapCache).position(ps.APP.docs[0]).exact_builds, {third})
+        self.assertEqual(BuildQueries(published_maps.BuildMapCache).position(ps.APP.docs[0]).exact_builds, {third})
 
     @needs_tex("pdfinfo", "pdftoppm")
     def test_companion_copy_failure_retains_previous_publication_and_cleans_staging(self):
@@ -382,7 +385,7 @@ class RenderSnapshot(Base):
         result = engine.render_pages(self.doc, self.source, [self.root / "missing.aux"], 72)
         self.assertIsInstance(result, PagesNotRendered)
         self.assertEqual(result.kind, "pdf_copy")
-        self.assertEqual(build.cur_pages(self.doc).name, name)
+        self.assertEqual(document_store.cur_pages(self.doc).name, name)
         self.assert_named_pair(name, raw, images)
         self.assertFalse(list(self.doc.dir.glob(".pages-*.part")))
 
@@ -394,7 +397,7 @@ class RenderSnapshot(Base):
         result = engine.render_pages(self.doc, self.source, [], 72)
         self.assertIsInstance(result, PagesNotRendered)
         self.assertEqual(result.kind, "pdf_copy")
-        self.assertEqual(build.cur_pages(self.doc).name, name)
+        self.assertEqual(document_store.cur_pages(self.doc).name, name)
         self.assert_named_pair(name, raw, images)
         self.assertFalse(list(self.doc.dir.glob(".pages-*.part")))
 
@@ -404,6 +407,6 @@ class RenderSnapshot(Base):
         name, raw, images = self.published(self.finish(self.child()))
         with self.assertRaisesRegex(RuntimeError, "note supplier failed"):
             engine.render_pages(self.doc, self.source, [], 72, notes=BrokenNotes({"recipe.json": "unused"}))
-        self.assertEqual(build.cur_pages(self.doc).name, name)
+        self.assertEqual(document_store.cur_pages(self.doc).name, name)
         self.assert_named_pair(name, raw, images)
         self.assertFalse(list(self.doc.dir.glob(".pages-*.part")))

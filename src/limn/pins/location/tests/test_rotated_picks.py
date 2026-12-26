@@ -9,8 +9,8 @@ import xml.etree.ElementTree as ET
 from unittest import mock
 
 from limn.administration import serve_documents as startup_documents
-from limn.builds import artifacts
-from limn.builds.artifacts import BuildOk
+from limn.builds import document_store, page_folder_store
+from limn.builds.values import BuildOk
 
 from helpers import MINI_PDF, Base, needs_tex, needs_tex_files, pick, ps, req, split_resp
 
@@ -74,7 +74,7 @@ class CroppedViewOnlyPicks(Base):
         """Draw a page of these attributes that prints words, and answer its size as the viewer lays it out."""
         (self.src / "paper.pdf").write_bytes(text_pdf(attributes, words))
         self.assertIsInstance(ps.APP.build_requests.build_all(self.paper), BuildOk)
-        return artifacts.page_sizes(artifacts.cur_pages(self.paper), ps.APP.C.dpi)[0]
+        return page_folder_store.page_sizes(document_store.cur_pages(self.paper), ps.APP.C.dpi)[0]
 
     def assert_quotes(self, word: str, box: dict):
         """A drag over box quotes word and nothing beside it."""
@@ -187,8 +187,8 @@ class RotatedPicks(Base):
         )
         doc = ps.APP.docs[0]
         self.assertIsInstance(ps.APP.build_requests.build_all(doc), BuildOk)
-        folder = artifacts.cur_pages(doc)
-        sizes = artifacts.page_sizes(folder, ps.APP.C.dpi)
+        folder = document_store.cur_pages(doc)
+        sizes = page_folder_store.page_sizes(folder, ps.APP.C.dpi)
         xml = subprocess.check_output(["pdftotext", "-bbox", str(folder / "main.pdf"), "-"])
         pages = ET.fromstring(xml).findall(".//{*}page")
         self.assertEqual(len(pages), 5)
@@ -238,8 +238,8 @@ class RotatedPicks(Base):
         )
         doc = ps.APP.docs[0]
         self.assertIsInstance(ps.APP.build_requests.build_all(doc), BuildOk)
-        folder = artifacts.cur_pages(doc)
-        sizes = artifacts.page_sizes(folder, ps.APP.C.dpi)
+        folder = document_store.cur_pages(doc)
+        sizes = page_folder_store.page_sizes(folder, ps.APP.C.dpi)
         words = ET.fromstring(
             subprocess.check_output(["pdftotext", "-bbox", "-cropbox", str(folder / "main.pdf"), "-"])
         )
@@ -382,7 +382,7 @@ class RotatedPicks(Base):
         """The published pages can outlive their PDF copy; SyncTeX and geometry then read the same output."""
         words, _, page = self.build_page(preamble=r"\pdfpageattr{/Rotate 270}")
         doc = ps.APP.docs[0]
-        pdf = artifacts.cur_pages(doc) / doc.pdf_name
+        pdf = document_store.cur_pages(doc) / doc.pdf_name
         self.assertTrue((doc.out / doc.pdf_name).is_file())
         expected = self.snippet_boxes("bottom.tex")
         self.assertTrue(expected)
@@ -412,7 +412,7 @@ class RotatedPicks(Base):
             self.assertEqual(log.read_bytes() if log.exists() else b"", before)
             self.assertEqual(before, b"")
             # A new inode with identical bytes and timestamps stands in for a replacement or a cold publication.
-            pdf = artifacts.cur_pages(ps.APP.docs[0]) / "main.pdf"
+            pdf = document_store.cur_pages(ps.APP.docs[0]) / "main.pdf"
             replacement = pdf.with_suffix(".copy")
             shutil.copy2(pdf, replacement)
             replacement.replace(pdf)

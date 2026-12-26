@@ -22,7 +22,7 @@ from unittest import mock
 
 from limn.administration import serve_documents
 from limn.builds import values as build_values
-from limn.builds.artifacts import BuildOkWithErrors
+from limn.builds.values import BuildOkWithErrors
 from limn.documents import http as documents_http, source as document_source
 from limn.pins import model
 from limn.pins.location import range as ranges, range_choice, tex_blocks

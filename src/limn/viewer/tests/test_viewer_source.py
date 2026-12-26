@@ -20,7 +20,8 @@ import unittest
 from pathlib import Path
 from typing import get_args
 
-from limn.builds import artifacts as build, figure_map
+from limn.builds import figure_map
+from limn.builds.values import BUILD_STATES
 from limn.collaboration import events
 from limn.pins import model, suggestion
 from limn.pins.editing import values as edit
@@ -318,9 +319,9 @@ class CommentsHoldNoCode(unittest.TestCase):
 
 
 def build_states() -> set[str]:
-    """Every value GET /api/build's `state` can hold: limn.builds.artifacts's closed set of build states, which includes the idle
+    """Every value GET /api/build's `state` can hold: limn.builds.values's closed set of build states, which includes the idle
     state the server starts each document with."""
-    return set(build.BUILD_STATES)
+    return set(BUILD_STATES)
 
 
 def written_states(path: Path) -> set[str]:

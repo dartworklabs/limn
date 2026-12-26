@@ -3,7 +3,7 @@
 A viewer polls every few seconds, and every file-system call a poll makes gives the interpreter up to whichever
 thread is computing. So a poll reads each fact of a document once - the page pointer, the stamps - builds the
 selected document's summary once, asks of the other documents only what their briefs hold, and reads what a published
-page folder holds once per run (limn.builds.artifacts.PageFolderCache). The answers are the ones every poll gave
+page folder holds once per run (limn.builds.page_folder_store.PageFolderCache). The answers are the ones every poll gave
 before: the keys and their order are the agent contract.
 
 These tests count file-system calls and opened files instead of timing them
@@ -26,8 +26,9 @@ from unittest import mock
 
 from hypothesis import given, settings, strategies as st
 
-from limn.builds import artifacts
-from limn.builds.artifacts import BuildMapCache, PageFolderCache
+from limn.builds import build_history_parse, document_store, freshness_queries, page_folder_store, source_mtime_store
+from limn.builds.page_folder_store import PageFolderCache
+from limn.builds.published_maps import BuildMapCache
 from limn.builds.queries import BuildQueries
 from limn.documents import reads
 from limn.documents.reads import MetaSettings
@@ -126,7 +127,7 @@ class Fixture(unittest.TestCase):
         """Stop time.time for the block - the clock the 2 second src_mtime memo is measured with - so that a second
         read is a memo hit however long the test takes to make it. The patch is the process's clock, for this
         thread's block only."""
-        return mock.patch.object(artifacts.time, "time", return_value=time.time())
+        return mock.patch.object(time, "time", return_value=time.time())
 
 
 class BriefOnly(Fixture):
@@ -229,7 +230,9 @@ class BriefOnly(Fixture):
         """A view-only PDF whose file is newer than its pages is re-rendered by the watch, not reported stale."""
         publish(self.rv, B1, 1)
         (self.rv.dir / "built_src_mtime.txt").write_text("1.000000", encoding="utf-8")
-        self.assertGreater(artifacts.shown_source_newer(self.rv, self.rv.dir / B1, self.rv.main.stat().st_mtime), 2)
+        self.assertGreater(
+            freshness_queries.shown_source_newer(self.rv, self.rv.dir / B1, self.rv.main.stat().st_mtime), 2
+        )
         self.assertIs(self.brief(self.rv)["stale_build"], False)
         self.assertIs(self.q.summary(self.rv, self.state, 150).meta["stale_build"], False)
 
@@ -420,7 +423,7 @@ class HeldClock:
 
 
 class WatchedPoll(Fixture):
-    """A poll of documents the manuscript watch keeps walks no manuscript (limn.builds.artifacts.shown_src_mtime,
+    """A poll of documents the manuscript watch keeps walks no manuscript (limn.builds.source_mtime_store.shown_src_mtime,
     watch_src_mtime): its file-system calls do not follow the size of the manuscripts, and its body is the one a poll
     that measured them itself gives."""
 
@@ -469,7 +472,7 @@ class WatchedPoll(Fixture):
         with self.at(seconds):
             self.poll()
             for doc in self.docs:
-                artifacts.watch_src_mtime(doc, self.state)
+                source_mtime_store.watch_src_mtime(doc, self.state)
         self.forget_memo_ages()
 
     def test_a_poll_of_watched_documents_walks_no_manuscript(self):
@@ -502,7 +505,7 @@ class WatchedPoll(Fixture):
         self.watch(100)
         with self.at(116):
             for doc in self.docs:
-                self.assertFalse(artifacts.watch_src_mtime(doc, self.state))
+                self.assertFalse(source_mtime_store.watch_src_mtime(doc, self.state))
         with self.at(120), self.frozen():
             back, _ = fs_calls(self.poll)
         self.forget_memo_ages()
@@ -716,11 +719,13 @@ class KeptAnswersEqualFreshOnes(unittest.TestCase):
             warm = BuildQueries(lambda: maps, pages=lambda: cache)
             published = 0
             for event in events:
-                shown = artifacts.cur_pages(doc).name
+                shown = document_store.cur_pages(doc).name
                 others = sorted(
                     entry.name
                     for entry in (doc.dir.iterdir() if doc.dir.is_dir() else ())
-                    if entry.is_dir() and artifacts.valid_build_name(entry.name) and entry.name not in (shown, "pages")
+                    if entry.is_dir()
+                    and build_history_parse.valid_build_name(entry.name)
+                    and entry.name not in (shown, "pages")
                 )
                 if event[0] == "publish":
                     published += 1
@@ -731,7 +736,7 @@ class KeptAnswersEqualFreshOnes(unittest.TestCase):
                 elif event[0] == "drop-other" and others:
                     shutil.rmtree(doc.dir / others[0])
                 elif event[0] == "slim-other" and others:
-                    artifacts.slim_pages(doc.dir / others[-1])
+                    page_folder_store.slim_pages(doc.dir / others[-1])
                 elif event[0] == "drop-shown" and shown != "pages":
                     shutil.rmtree(doc.dir / shown, ignore_errors=True)
                 elif event[0] == "legacy":

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from hypothesis import given, strategies as st
 
-from limn.builds import artifacts as build, engine, source_parse
+from limn.builds import document_store, engine, source_parse
 from limn.builds.values import BuildBusy, BuildFailed, BuildOk, BuildSkipped
 from limn.runtime.documents import Doc
 from limn.runtime.startup import StartupRefused
@@ -282,14 +282,14 @@ class StartupPublication(Base):
                 self.assertEqual(prepare(no_build), (None, "fail", original))
                 self.assertIn(warning, self.warned)
                 self.assertIn("latexmk", self.warned.partition(warning)[2])
-        recipe = build.published_pages(ps.APP.docs[0]) / "recipe.json"
+        recipe = document_store.published_pages(ps.APP.docs[0]) / "recipe.json"
         recipe.write_text(json.dumps(json.loads(recipe.read_text()) | {"cold": "0" * 32}))
         refusal, state, shown = prepare(True)
         self.assertIsInstance(refusal, StartupRefused)
         self.assertEqual((state, shown), ("fail", None))
         self.assertNotIn(warning, self.warned)
         # Pages in the unversioned folder name no manuscript, so they may be another one's: they carry no start.
-        published = build.published_pages(ps.APP.docs[0])
+        published = document_store.published_pages(ps.APP.docs[0])
         state_dir = ps.APP.docs[0].dir
         published.rename(state_dir / "pages")
         for name in ("pages.cur", "builds.json"):

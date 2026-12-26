@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from hypothesis import given, strategies as st
 
-from limn.builds import artifacts as limn_build
+from limn.builds import source_mtime_store
 from limn.documents.source import SOURCE_MAX_BYTES, SourceLines, other_line_ends, read_source, source_lines
 from limn.platform import files
 from limn.platform.files import ManuscriptFile, file_in_tree, tex_lines
@@ -290,7 +290,7 @@ class SourceRoute(AccessBase):
         ahead = time.time() + 30
         self.md.write_text("# Plan\n\nRewritten.\n", encoding="utf-8")
         os.utime(self.md, (ahead, ahead))
-        limn_build.expire_src_mtime(self.nt)
+        source_mtime_store.expire_src_mtime(self.nt)
         _, after = self.call("GET", "/api/meta?light=1&doc=nt")
         _, second = self.source()
         self.assertEqual(second["lines"], ["# Plan", "", "Rewritten."])

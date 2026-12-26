@@ -9,7 +9,19 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from limn.builds import artifacts, built_source, source_parse, typst_parse
+from limn.builds import (
+    build_history_store,
+    build_inputs_queries,
+    built_source,
+    document_store,
+    freshness_queries,
+    mark_store,
+    page_folder_store,
+    published_maps,
+    source_mtime_store,
+    source_parse,
+    typst_parse,
+)
 from limn.builds.contracts import (
     BuildHeading,
     BuiltVersion,
@@ -65,7 +77,7 @@ def history_pdf(doc: Doc, figure_map: FigureMap) -> Path | None:
     folder doc's map was registered in (doc.registered_main's parent) - '..' parts folded, nothing resolved - and kept
     only when it lies strictly inside doc.registered_src with no dot-named part below it (the manuscript tree's rule,
     limn.platform.files.dot_named). None for an empty, absolute or over-long path or one holding a backslash or a NUL,
-    as artifacts.figure_pdf refuses them. figure_pdf, through which the import reads the file, resolves symlinks; this
+    as published_maps.figure_pdf refuses them. figure_pdf, through which the import reads the file, resolves symlinks; this
     asks the filesystem nothing, so a folder replaced by a symlink after startup cannot make another file's commits
     the document's history. Pure."""
     rel = figure_map.pdf
@@ -186,15 +198,15 @@ def no_entry_marks(_references: References, _pdf: Path, _pages: Sequence[tuple[f
     return lambda _lines, _lo: None
 
 
-def own_marks() -> Callable[[], artifacts.RangeBoxCache]:
+def own_marks() -> Callable[[], mark_store.RangeBoxCache]:
     """A mark cache private to one query binding, for a caller that supplies no run-wide one."""
-    cache = artifacts.RangeBoxCache()
+    cache = mark_store.RangeBoxCache()
     return lambda: cache
 
 
-def own_pages() -> Callable[[], artifacts.PageFolderCache]:
+def own_pages() -> Callable[[], page_folder_store.PageFolderCache]:
     """A page folder memory private to one query binding, for a caller that supplies no run-wide one."""
-    cache = artifacts.PageFolderCache()
+    cache = page_folder_store.PageFolderCache()
     return lambda: cache
 
 
@@ -211,42 +223,44 @@ class ShownBuild:
 @dataclass(frozen=True)
 class BuildQueries:
     """Build-owned implementation of purpose-specific query bindings for one run. pages is the run's memory of what
-    the page folders on screen hold (artifacts.PageFolderCache)."""
+    the page folders on screen hold (page_folder_store.PageFolderCache)."""
 
-    maps: Callable[[], artifacts.BuildMapCache]
-    marks: Callable[[], artifacts.RangeBoxCache] = field(default_factory=own_marks)
+    maps: Callable[[], published_maps.BuildMapCache]
+    marks: Callable[[], mark_store.RangeBoxCache] = field(default_factory=own_marks)
     compute_marks: MarkComputation = no_marks
-    pages: Callable[[], artifacts.PageFolderCache] = field(default_factory=own_pages)
+    pages: Callable[[], page_folder_store.PageFolderCache] = field(default_factory=own_pages)
 
     source_records: built_source.SourceRecordCache = field(default_factory=built_source.SourceRecordCache)
     compute_entry_marks: EntryMarkComputation = no_entry_marks
-    judge: artifacts.Judge = artifacts.by_times_alone
+    judge: freshness_queries.Judge = freshness_queries.by_times_alone
     """Tells whether a build is outdated; the run gives limn.builds.engine.outdated."""
     # What a list of pins did not wait for, measured over the same cache of marks.
-    backlog: artifacts.MarkBacklog = field(init=False)
+    backlog: mark_store.MarkBacklog = field(init=False)
 
     def __post_init__(self) -> None:
         """Give the run's cache of marks its one backlog."""
-        object.__setattr__(self, "backlog", artifacts.MarkBacklog(self.marks))
+        object.__setattr__(self, "backlog", mark_store.MarkBacklog(self.marks))
 
     def published_head(self, doc: Doc) -> str:
         """Answer synchronization's publication identity; absent/unreadable markers are unknown."""
-        return artifacts.read_head(doc) or ""
+        return document_store.read_head(doc) or ""
 
     def heading(self, doc: Doc) -> BuildHeading:
         """Interpret optional stamps here so consumers never name marker files."""
-        return BuildHeading(artifacts.read_head(doc), artifacts.read_built_at(doc), artifacts.cur_pages(doc).name)
+        return BuildHeading(
+            document_store.read_head(doc), document_store.read_built_at(doc), document_store.cur_pages(doc).name
+        )
 
     def _shown(self, doc: Doc, state: Path) -> ShownBuild:
         """Read what a brief of doc holds, each fact once: the build state from memory, the page pointer (one read,
         handed on to the staleness check and to whoever counts or sizes the pages), the manuscript's mtime as the
-        manuscript watch keeps it (artifacts.shown_src_mtime: measured here only when the watch does not keep this
+        manuscript watch keeps it (source_mtime_store.shown_src_mtime: measured here only when the watch does not keep this
         document) and whether the build on screen is outdated. No stamp file is read - neither built_at.txt nor head.txt is
         in a brief - and built_src_mtime.txt only when the history does not name the build on screen."""
-        b = artifacts.build_state(doc)
-        pages = artifacts.cur_pages(doc)
-        sm = artifacts.shown_src_mtime(doc, state)
-        stale = doc.builds_from_source and artifacts.shown_outdated(doc, pages, sm, self.judge)
+        b = document_store.build_state(doc)
+        pages = document_store.cur_pages(doc)
+        sm = source_mtime_store.shown_src_mtime(doc, state)
+        stale = doc.builds_from_source and freshness_queries.shown_outdated(doc, pages, sm, self.judge)
         fields: Json = {
             "key": doc.key,
             "name": doc.name,
@@ -282,7 +296,7 @@ class BuildQueries:
         memory, sized at dpi, with what a figure map says of each; the build stamps, read at every call and never
         kept; and the fields the fragment shares with the brief, from that same read."""
         b, pages = shown.state, shown.pages
-        built_at, head = artifacts.read_built_at(doc), artifacts.read_head(doc)
+        built_at, head = document_store.read_built_at(doc), document_store.read_head(doc)
         meta: Json = {
             "pages": self.page_facts(doc, pages.name, self.pages().pages(doc, pages).rows(dpi)),
             "built_at": built_at if built_at is not None else "?",
@@ -290,7 +304,7 @@ class BuildQueries:
             "building": shown.fields["building"],
             "stale_build": shown.fields["stale_build"],
             "src_mtime": shown.fields["src_mtime"],
-            "build_src_mtime": artifacts.read_built_src_mtime(doc),
+            "build_src_mtime": document_store.read_built_src_mtime(doc),
             "pages_build": pages.name,
             "build_seq": b.get("seq", 0),
             "last_build": deepcopy(b.get("last") or {"state": None, "errors": [], "finished_at": None, "seq": 0}),
@@ -332,11 +346,13 @@ class BuildQueries:
         pages = doc.dir / name
 
         sources = built_source.PublicationSources(doc.src, pages, self.source_records)
-        pdf = artifacts.cur_pdf(doc, pages)
+        pdf = document_store.cur_pdf(doc, pages)
         region = (
-            artifacts.build_figure_pdf(doc, name, lambda d, n: self.maps().get(d, n)) if doc.has_element_map else None
+            published_maps.build_figure_pdf(doc, name, lambda d, n: self.maps().get(d, n))
+            if doc.has_element_map
+            else None
         )
-        b = artifacts.state_snapshot(doc)
+        b = document_store.state_snapshot(doc)
         running = b["state"] == "running"
         spans = LineMapGeometry(doc.src, pages) if doc.has_line_map else None
         return Publication(
@@ -344,7 +360,7 @@ class BuildQueries:
             pages,
             pdf,
             region or doc.main,
-            artifacts.is_outdated(doc, state, pages, self.judge),
+            freshness_queries.is_outdated(doc, state, pages, self.judge),
             running,
             running and b["phase"] == "latex",
             sources.lines,
@@ -358,20 +374,20 @@ class BuildQueries:
     def position(self, doc: Doc) -> PositionHistory:
         """Normalize source equivalence inside builds; no history entry crosses the boundary. A view-only PDF's marks
         depend on its bytes alone, so its builds are compared without the registration bound to their src_hash."""
-        history = artifacts.load_builds(doc)
+        history = build_history_store.load_builds(doc)
         return position_basis(
-            artifacts.cur_pages(doc).name,
+            document_store.cur_pages(doc).name,
             source_parse.content_entries(history) if doc.view_only else history["by"],
-            artifacts.read_built_src_mtime(doc),
-            _epoch(artifacts.read_built_at(doc)),
+            document_store.read_built_src_mtime(doc),
+            _epoch(document_store.read_built_at(doc)),
         )
 
     def outline(self, doc: Doc) -> OutlineInput:
         """Read only the bounded, non-symlink auxiliary text paired with the current pages: the lines gathered from the
-        chapters of a book split with \\include where its build kept them (artifacts.CONTENTS_NAME), else the main file's."""
-        pages = artifacts.cur_pages(doc)
+        chapters of a book split with \\include where its build kept them (page_folder_store.CONTENTS_NAME), else the main file's."""
+        pages = document_store.cur_pages(doc)
         if doc.builds_from_source:
-            for name in (artifacts.CONTENTS_NAME, doc.main.stem + ".aux"):
+            for name in (page_folder_store.CONTENTS_NAME, doc.main.stem + ".aux"):
                 aux = pages / name
                 try:
                     if not aux.is_symlink() and aux.stat().st_size <= AUX_MAX_BYTES:
@@ -401,11 +417,11 @@ class BuildQueries:
         of each whose source record (built_source) holds the file, its lines and when the manuscript was last saved
         then. Empty for a document without builds. Reads the two records, and nothing of the manuscript."""
         found: list[BuiltVersion] = []
-        for pages in (artifacts.cur_pages(doc), artifacts.previous_pages(doc)):
+        for pages in (document_store.cur_pages(doc), build_history_store.previous_pages(doc)):
             sources = None if pages is None else built_source.PublicationSources(doc.src, pages, self.source_records)
             lines = None if sources is None else sources.lines(file)
             if pages is not None and lines is not None:
-                found.append(BuiltVersion(lines, artifacts.build_ref_mtime(doc, pages.name)))
+                found.append(BuiltVersion(lines, freshness_queries.build_ref_mtime(doc, pages.name)))
         return tuple(found)
 
     def boxes(self, doc: Doc, dpi: int, by: float | None = None) -> MarkBoxes | None:
@@ -430,15 +446,15 @@ class BuildQueries:
         by the next rebuild (docs/adr/0049-pin-marks-follow-the-range.md).
 
         by is the time.monotonic() after which a range the cache does not hold is left to the backlog and answered
-        without pieces (artifacts.MarkBacklog.answer); None waits for every range.
+        without pieces (mark_store.MarkBacklog.answer); None waits for every range.
         """
         if not doc.builds_from_source:
             return None
-        pages = artifacts.cur_pages(doc)
+        pages = document_store.cur_pages(doc)
         sizes = tuple(self.pages().sizes(doc, pages, dpi))
         if not sizes:
             return None
-        pdf = artifacts.cur_pdf(doc, pages)
+        pdf = document_store.cur_pdf(doc, pages)
         known, compute = self.backlog, self.compute_marks
         sources = built_source.PublicationSources(doc.src, pages, self.source_records)
         spans = LineMapGeometry(doc.src, pages) if doc.has_line_map else None
@@ -529,7 +545,7 @@ class BuildQueries:
         """Snapshot one current map privately, or no lookup for a non-figure/invalid build."""
         if not doc.has_element_map:
             return None
-        fmap = self.maps().get(doc, artifacts.cur_pages(doc).name)
+        fmap = self.maps().get(doc, document_store.cur_pages(doc).name)
         return element_follower(fmap if isinstance(fmap, FigureMap) else None)
 
     def history_files(self, doc: Doc) -> tuple[Path, ...] | None:
@@ -549,7 +565,7 @@ class BuildQueries:
             return (doc.main,)
         if not doc.has_element_map:
             return None
-        fmap = self.maps().get(doc, artifacts.cur_pages(doc).name)
+        fmap = self.maps().get(doc, document_store.cur_pages(doc).name)
         if not isinstance(fmap, FigureMap):
             return (doc.main,)
         pdf = history_pdf(doc, fmap)
@@ -559,38 +575,38 @@ class BuildQueries:
     def history_apart(self, doc: Doc) -> tuple[Path, ...]:
         """The files below LaTeX document doc's build root that are another LaTeX document's alone, as the build on
         screen saw the manuscript: each main file doc sets apart (doc.apart.mains) that this build did not read
-        (artifacts.build_inputs - a build with no readable recorder file is taken to have read them all, so it leaves
+        (build_inputs_queries.build_inputs - a build with no readable recorder file is taken to have read them all, so it leaves
         none out), joined to the folder doc was registered with (doc.registered_src). The same files doc's source list
-        leaves out (artifacts.set_apart), so a tab's history and its stale badge agree on whose file an edit is. ()
+        leaves out (source_list_queries.set_apart), so a tab's history and its stale badge agree on whose file an edit is. ()
         for a document that sets no main file apart, without touching the disk; nothing here resolves a symlink."""
         if not doc.apart.mains:
             return ()
-        reads = artifacts.build_inputs(doc)
+        reads = build_inputs_queries.build_inputs(doc)
         return tuple(doc.registered_src.joinpath(*parts) for parts in doc.apart.mains if "/".join(parts) not in reads)
 
     def source_reads(self, doc: Doc) -> frozenset[str]:
         """The manuscript files the build doc has on screen is known to have read, as POSIX paths below its build root
-        ('1st/intro.tex'): what the recorder file kept with its pages lists (artifacts.build_reads), parsed once per
+        ('1st/intro.tex'): what the recorder file kept with its pages lists (build_inputs_queries.build_reads), parsed once per
         file through the document's own memo; empty for a build that kept none and for a document not built from
         source. A request that names only a file asks it to tell LaTeX documents on one folder apart
         (limn.runtime.documents.doc_for_file)."""
-        return artifacts.build_reads(doc) if doc.builds_from_source else artifacts.NO_INPUTS
+        return build_inputs_queries.build_reads(doc) if doc.builds_from_source else build_inputs_queries.NO_INPUTS
 
     def overlay(self, doc: Doc, dpi: int) -> dict[str, Any] | None:
         """The two builds figure document doc's changes view lays one over the other, as the JSON fragment
         {build, pages, prev_build, prev_pages}: the build on screen and its page images, and the build shown before it
-        (artifacts.previous_pages) with its page images, or None and [] when that is not kept. Pages are
-        artifacts.page_list's {name, pt_w, pt_h} at dpi, as meta's pages are. None for a document without an element
+        (build_history_store.previous_pages) with its page images, or None and [] when that is not kept. Pages are
+        page_folder_store.page_list's {name, pt_w, pt_h} at dpi, as meta's pages are. None for a document without an element
         map."""
         if not doc.has_element_map:
             return None
-        cur = artifacts.cur_pages(doc)
-        prev = artifacts.previous_pages(doc)
+        cur = document_store.cur_pages(doc)
+        prev = build_history_store.previous_pages(doc)
         return {
             "build": cur.name,
-            "pages": artifacts.page_list(cur, dpi),
+            "pages": page_folder_store.page_list(cur, dpi),
             "prev_build": None if prev is None else prev.name,
-            "prev_pages": [] if prev is None else artifacts.page_list(prev, dpi),
+            "prev_pages": [] if prev is None else page_folder_store.page_list(prev, dpi),
         }
 
     def revisions(self, dpi: Callable[[], int]) -> RevisionBuildQueries:
@@ -630,13 +646,13 @@ class BuildQueries:
 
 def document_build_queries() -> DocumentBuildQueries:
     """Create standalone document queries; server assembly supplies its per-run bindings."""
-    cache = artifacts.BuildMapCache()
+    cache = published_maps.BuildMapCache()
     return BuildQueries(lambda: cache).documents()
 
 
 def pin_build_queries() -> PinBuildQueries:
     """Create standalone pin queries, with a cache private to this binding."""
-    cache = artifacts.BuildMapCache()
+    cache = published_maps.BuildMapCache()
     return BuildQueries(lambda: cache).pins()
 
 

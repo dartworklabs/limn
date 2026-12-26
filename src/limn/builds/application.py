@@ -9,21 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from limn.builds import artifacts, run
+from limn.builds import document_store, run
 from limn.builds.answer import build_failure_log
-from limn.builds.artifacts import (
-    BuildBusy,
-    BuildMapCache,
-    BuildSkipped,
-    BuildStarted,
-    BuildStateHolder,
-    Describe,
-    FailedBuild,
-    FinishedBuild,
-    PageFolderCache,
-    RangeBoxCache,
-    ViewOnlyNoRebuild,
-)
 from limn.builds.contracts import (
     DocumentBuildQueries,
     EntryMarkComputation,
@@ -32,11 +19,24 @@ from limn.builds.contracts import (
     PinBuildQueries,
     RevisionBuildQueries,
 )
+from limn.builds.document_store import BuildStateHolder
 from limn.builds.engine import Checkout, asked_engine, outdated
 from limn.builds.engine_ask_parse import EngineName
 from limn.builds.figure import LocalPublication
+from limn.builds.mark_store import RangeBoxCache
+from limn.builds.page_folder_store import PageFolderCache
+from limn.builds.published_maps import BuildMapCache
 from limn.builds.queries import BuildQueries, no_entry_marks, no_marks
 from limn.builds.service import BuildRequests
+from limn.builds.values import (
+    BuildBusy,
+    BuildSkipped,
+    BuildStarted,
+    Describe,
+    FailedBuild,
+    FinishedBuild,
+    ViewOnlyNoRebuild,
+)
 from limn.runtime.config import RunConfig
 from limn.runtime.documents import Doc
 from limn.runtime.startup import StartupRefused
@@ -101,7 +101,7 @@ class BuildCommands:
         refusal = None
         if isinstance(result, FailedBuild):
             log = build_failure_log(result)
-            named = artifacts.cur_pages(doc).name != "pages"
+            named = document_store.cur_pages(doc).name != "pages"
             if named and run.has_pages(doc, self._requests.settings().dpi):
                 print("warning: the startup build failed; showing the pages of the last build\n" + log, file=sys.stderr)
             else:
@@ -213,7 +213,7 @@ def assemble_builds(
         queries.documents(),
         queries.pins(),
         queries.revisions(lambda: settings().dpi),
-        artifacts.last_build_failed,
+        document_store.last_build_failed,
         queries.published_head,
         commands,
         routes,

@@ -20,9 +20,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as limn_build, built_source, pin_build_queries, run as build_run
+from limn.builds import (
+    build_history_store,
+    built_source,
+    document_store,
+    pin_build_queries,
+    run as build_run,
+    source_mtime_store,
+    source_scan_queries,
+)
 from limn.builds.answer import build_failure_log
-from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
+from limn.builds.values import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
 from limn.pins.location import (
     http as location_http,
     input as location_input,
@@ -1359,7 +1367,9 @@ class Estimate(Base):
     def test_legacy_pin_uses_epoch_heuristic_on_server(self):
         # a legacy pin without pdf_build: the server resolves at (server local-time string) to epoch and compares against built_at / the build-start src_mtime.
         (ps.APP.C.state / "built_at.txt").write_text("2026-09-22T10:00:00+09:00")
-        limn_build.write_built_src_mtime(ps.APP.docs[0], ps.APP.C.state, position.epoch("2026-09-22T09:30:00+09:00"))
+        source_mtime_store.write_built_src_mtime(
+            ps.APP.docs[0], ps.APP.C.state, position.epoch("2026-09-22T09:30:00+09:00")
+        )
         ctx = locate.est_context(ps.APP.docs[0], pin_build_queries())
         old = {"at": "2026-09-22T09:00:00+09:00", "sync": "ok"}
         self.assertTrue(position.pin_est(old, ctx))
@@ -1385,16 +1395,16 @@ class Estimate(Base):
         self.assertEqual(ny, seoul)
 
     def test_fingerprint_ignores_diff_dirs_and_tracks_content(self):
-        h0 = limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state)
+        h0 = source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state)
         for d in ("diff", "diff_temporary"):
             (self.src / d).mkdir()
             (self.src / d / "x.tex").write_text("latexdiff", encoding="utf-8")
             (self.src / d / "y.pdf").write_bytes(b"%PDF")
-        self.assertEqual(limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
+        self.assertEqual(source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
         os.utime(self.main, (time.time() + 10, time.time() + 10))  # only the timestamp changed
-        self.assertEqual(limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
+        self.assertEqual(source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
         self.main.write_text(TEX + "% x\n", encoding="utf-8")
-        self.assertNotEqual(limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
+        self.assertNotEqual(source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
 
     def test_build_history_and_seq_in_meta(self):
         m0 = ps.APP.document_views.meta(ps.APP.docs[0], dict(LOCAL_ACTOR), light=True)
@@ -1411,7 +1421,7 @@ class Estimate(Base):
         self.assertEqual(m["last_build"]["state"], "fail")
         self.assertEqual(m["last_build"]["errors"], [{"line": 3, "msg": "x"}])
         self.assertTrue(m["last_build"]["finished_at"])
-        h = limn_build.load_builds(ps.APP.docs[0])
+        h = build_history_store.load_builds(ps.APP.docs[0])
         self.assertEqual(h["seq"], 2)
         # a failure doesn't leave a build in history
         self.assertEqual([b["build"] for b in h["builds"]], ["pages-20260101000000"])
@@ -1426,8 +1436,8 @@ class Estimate(Base):
             build_failure_log,
         )
         ps.APP.docs[0].bstate.update(state="idle", seq=0, last=None, errors=[], log_tail="")  # simulate a restart
-        limn_build.seed_builds(ps.APP.docs[0], ps.APP.C.state)
-        st = limn_build.state_snapshot(ps.APP.docs[0])
+        build_history_store.seed_builds(ps.APP.docs[0], ps.APP.C.state)
+        st = document_store.state_snapshot(ps.APP.docs[0])
         self.assertEqual((st["state"], st["seq"]), ("ok_errors", 2))
         self.assertEqual(st["errors"], [{"line": 1, "msg": "m"}])
         self.assertEqual(st["log_tail"], "L")
@@ -1436,16 +1446,18 @@ class Estimate(Base):
         d = ps.APP.C.state / "pages"
         d.mkdir()
         (d / "page-1.png").write_bytes(b"x")
-        limn_build.write_built_src_mtime(
-            ps.APP.docs[0], ps.APP.C.state, limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True) + 1
+        source_mtime_store.write_built_src_mtime(
+            ps.APP.docs[0], ps.APP.C.state, source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True) + 1
         )
-        limn_build.seed_builds(ps.APP.docs[0], ps.APP.C.state)
-        ent = limn_build.load_builds(ps.APP.docs[0])["by"]["pages"]
-        self.assertEqual(ent["src_hash"], limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state))
+        build_history_store.seed_builds(ps.APP.docs[0], ps.APP.C.state)
+        ent = build_history_store.load_builds(ps.APP.docs[0])["by"]["pages"]
+        self.assertEqual(
+            ent["src_hash"], source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state)
+        )
         # first pin after startup -> no false positive from a rebuild that didn't change the manuscript
         pid = self.add()
         self._fake_build(
-            "pages-20260101000100", limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state)
+            "pages-20260101000100", source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state)
         )
         self.assertIs(self.est_of(pid), False)
 
@@ -1453,11 +1465,13 @@ class Estimate(Base):
         d = ps.APP.C.state / "pages"
         d.mkdir()
         (d / "page-1.png").write_bytes(b"x")
-        limn_build.write_built_src_mtime(
-            ps.APP.docs[0], ps.APP.C.state, limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True) - 100
+        source_mtime_store.write_built_src_mtime(
+            ps.APP.docs[0],
+            ps.APP.C.state,
+            source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True) - 100,
         )
-        limn_build.seed_builds(ps.APP.docs[0], ps.APP.C.state)
-        self.assertIsNone(limn_build.load_builds(ps.APP.docs[0])["by"]["pages"]["src_hash"])
+        build_history_store.seed_builds(ps.APP.docs[0], ps.APP.C.state)
+        self.assertIsNone(build_history_store.load_builds(ps.APP.docs[0])["by"]["pages"]["src_hash"])
 
     def test_light_meta_does_not_write_builds_file(self):
         self._fake_build("pages-20260101000000", "h1")
@@ -1471,15 +1485,15 @@ class Estimate(Base):
     def test_real_build_est_end_to_end(self):
         """With the real latexmk: an unchanged rebuild -> no est, a rebuild after editing the manuscript -> est, and it stays after editing the note."""
         self.assertEqual(type(ps.APP.build_requests.build_all(ps.APP.docs[0])), BuildOk)
-        b1 = limn_build.cur_pages(ps.APP.docs[0]).name
+        b1 = document_store.cur_pages(ps.APP.docs[0]).name
         pid = self.add()
         self.assertEqual(self.pin(pid)["pdf_build"], b1)
         # an unchanged rebuild keeps build 1 on screen; a forced one within the same second still gets a page
         # directory of its own (test_build.Outcomes) with the same fingerprint
         self.assertEqual(type(ps.APP.build_requests.build_all(ps.APP.docs[0])), BuildUnchanged)
-        self.assertEqual(limn_build.cur_pages(ps.APP.docs[0]).name, b1)
+        self.assertEqual(document_store.cur_pages(ps.APP.docs[0]).name, b1)
         self.assertEqual(type(ps.APP.build_requests.build_all(ps.APP.docs[0], force=True)), BuildOk)
-        self.assertNotEqual(limn_build.cur_pages(ps.APP.docs[0]).name, b1)
+        self.assertNotEqual(document_store.cur_pages(ps.APP.docs[0]).name, b1)
         self.assertIs(self.est_of(pid), False)
         self.main.write_text(
             TEX.replace("After table epsilonunique.", "After table epsilonunique longer."), encoding="utf-8"

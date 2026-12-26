@@ -14,9 +14,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as build, engine as build_engine
+from limn.builds import engine as build_engine
 from limn.builds.answer import build_failure_log
-from limn.builds.artifacts import CopyFailed
+from limn.builds.values import CopyFailed
 from limn.platform import files as files_module
 
 from helpers import Base, ps, set_config
@@ -115,14 +115,14 @@ class VanishingFiles(unittest.TestCase):
             encoding="utf-8",
         )
         fake.chmod(0o755)
-        with mock.patch.object(build.shutil, "which", return_value=str(fake)):
+        with mock.patch.object(shutil, "which", return_value=str(fake)):
             return self.failure()
 
     def failure(self) -> str | None:
         """What copy_manuscript fails with, or None."""
         try:
             build_engine.copy_manuscript(self.src, self.dest, self.root / "state")
-        except build.ManuscriptCopyError as e:
+        except build_engine.ManuscriptCopyError as e:
             return str(e)
         return None
 
@@ -160,7 +160,7 @@ class VanishingFiles(unittest.TestCase):
 
             return left_out
 
-        with mock.patch.object(build.shutil, "which", return_value=None):
+        with mock.patch.object(shutil, "which", return_value=None):
             with mock.patch.object(build_engine, "_copy_ignore", side_effect=saving):
                 self.assertIsNone(self.failure())
             self.assertEqual((self.dest / "part.tex").read_text(encoding="utf-8"), "saved")
@@ -208,7 +208,7 @@ class StateFolderCopy(unittest.TestCase):
         for how, rsync in ways:
             shutil.rmtree(dest, ignore_errors=True)
             dest.mkdir(parents=True)
-            with mock.patch.object(build.shutil, "which", return_value=rsync):
+            with mock.patch.object(shutil, "which", return_value=rsync):
                 build_engine.copy_manuscript(self.src, dest, state)
                 build_engine.copy_manuscript(self.src, dest, state)
             out.append((how, tree(dest)))
@@ -260,7 +260,7 @@ class StateFolderCopy(unittest.TestCase):
             ):
                 with self.subTest(link=name):
                     (self.src / name).symlink_to(target)
-                    with mock.patch.object(build.shutil, "which", return_value=None):
+                    with mock.patch.object(shutil, "which", return_value=None):
                         dest = Path(self.tmp.name) / name
                         build_engine.copy_manuscript(self.src, dest, state)
                     self.assertEqual(tree(dest), {"main.tex", "sub/limn-state/keep.tex"})
@@ -276,7 +276,7 @@ class StateFolderCopy(unittest.TestCase):
                 (paper / "figs").symlink_to(state)
                 (paper / "t.json").symlink_to(state / "tokens.json")
                 dest = Path(self.tmp.name) / ("build-" + state.name)
-                with mock.patch.object(build.shutil, "which", return_value=None):
+                with mock.patch.object(shutil, "which", return_value=None):
                     build_engine.copy_manuscript(paper, dest, state)
                 self.assertEqual(tree(dest), {"main.tex"})
 
@@ -296,7 +296,7 @@ class StateFolderCopy(unittest.TestCase):
             for state in states:
                 with (
                     self.subTest(state=str(state.relative_to(self.src.parent))),
-                    mock.patch.object(build.shutil, "which", return_value=None),
+                    mock.patch.object(shutil, "which", return_value=None),
                     self.assertRaises(build_engine.ManuscriptCopyError),
                 ):
                     build_engine.copy_manuscript(self.src, Path(self.tmp.name) / "build", state)
@@ -311,7 +311,7 @@ class StateFolderCopy(unittest.TestCase):
             self.assertEqual(files_module.state_in_source(self.src, state), (("limn-state",),))
             self.assertEqual(files_module.state_in_source(self.src, self.src.with_name("state")), ())
             with (
-                mock.patch.object(build.shutil, "which", return_value=None),
+                mock.patch.object(shutil, "which", return_value=None),
                 self.assertRaises(build_engine.ManuscriptCopyError),
             ):
                 build_engine.copy_manuscript(self.src, Path(self.tmp.name) / "build", state)
@@ -348,7 +348,7 @@ class LinkedSourceCopy(unittest.TestCase):
                 dest = Path(tmp) / how / "deeper" / "build"
                 dest.mkdir(parents=True)
                 before = {name: (repo / name).read_text(encoding="utf-8") for name in tree(repo)}
-                with self.subTest(how=how), mock.patch.object(build.shutil, "which", return_value=rsync):
+                with self.subTest(how=how), mock.patch.object(shutil, "which", return_value=rsync):
                     build_engine.copy_manuscript(repo / "paper", dest, Path(tmp) / "state")
                     for name in ("sections/intro.aux", "sections/intro.tex", "back/one.aux", "refs.bib"):
                         with contextlib.suppress(FileNotFoundError):

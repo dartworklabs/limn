@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .application import BuildSubsystem as BuildSubsystem, assemble_builds as assemble_builds
-    from .artifacts import BuildMapCache as BuildMapCache, PageFolderCache as PageFolderCache
     from .contracts import (
         ElementFact as ElementFact,
         ElementSelection as ElementSelection,
@@ -17,6 +16,8 @@ if TYPE_CHECKING:
         set_up_office as set_up_office,
         start_office as start_office,
     )
+    from .page_folder_store import PageFolderCache as PageFolderCache
+    from .published_maps import BuildMapCache as BuildMapCache
     from .queries import document_build_queries as document_build_queries, pin_build_queries as pin_build_queries
     from .tex_container_service import (
         TexContainers as TexContainers,
@@ -47,9 +48,9 @@ _EXPORTS = {
     "ElementFact": ("contracts", "ElementFact"),
     "ElementSelection": ("contracts", "ElementSelection"),
     "SelectionUnavailable": ("contracts", "SelectionUnavailable"),
-    "BuildMapCache": ("artifacts", "BuildMapCache"),
+    "BuildMapCache": ("published_maps", "BuildMapCache"),
     "BuildSubsystem": ("application", "BuildSubsystem"),
-    "PageFolderCache": ("artifacts", "PageFolderCache"),
+    "PageFolderCache": ("page_folder_store", "PageFolderCache"),
     "TexContainers": ("tex_container_service", "TexContainers"),
     "assemble_builds": ("application", "assemble_builds"),
     "container_office": ("office_container_service", "container_office"),

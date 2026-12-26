@@ -13,6 +13,7 @@ FinishedState: TypeAlias = Literal["ok", "ok_errors", "fail"]
 # words, which begin with "<file>: " when the line is not the main file's (limn.builds.mistake_parse).
 LatexError: TypeAlias = dict[str, Any]
 Json: TypeAlias = dict[str, Any]
+INCH_M = 0.0254  # metres in an inch: a PNG's pHYs chunk says how many of its pixels lie in a metre
 
 # ---------------------------------------------------------------- Build outcomes
 #
@@ -107,7 +108,7 @@ class BuildUnchanged:
 
 @dataclass(frozen=True)
 class CopyFailed:
-    """The manuscript copy could not be trusted (limn.builds.artifacts.ManuscriptCopyError, its text in error), so nothing was
+    """The manuscript copy could not be trusted (limn.builds.engine.ManuscriptCopyError, its text in error), so nothing was
     compiled. pull and src_mtime as in BuildOk; no fingerprint was taken."""
 
     error: str

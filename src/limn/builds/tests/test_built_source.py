@@ -16,8 +16,8 @@ from unittest import mock
 
 from hypothesis import given, settings, strategies as st
 
-from limn.builds import artifacts as build, built_source, engine
-from limn.builds.artifacts import BuildOk
+from limn.builds import built_source, document_store, engine
+from limn.builds.values import BuildOk
 from limn.platform import synctex
 from limn.platform.files import ManuscriptFile, file_in_tree, tex_lines
 
@@ -466,7 +466,7 @@ class PublishedWithTheBuild(Base):
         self.main.write_text(text, encoding="utf-8")
         D = ps.APP.docs[0]
         self.assertIsInstance(ps.APP.build_requests.build_all(D), BuildOk)
-        pages = build.cur_pages(D)
+        pages = document_store.cur_pages(D)
         record = json.loads((pages / built_source.SOURCE_NAME).read_text(encoding="utf-8"))
         self.assertEqual(sorted(record["files"]), ["main.tex", "sec/intro.tex"])
         self.main.write_text(text.replace("Tail paragraph", "Edited tail"), encoding="utf-8")
@@ -496,7 +496,7 @@ class PublishedWithTheBuild(Base):
         self.main.write_text(TEX.replace("\\section{Intro}\n", "\\section{Intro}\n" + reads), encoding="utf-8")
         D = ps.APP.docs[0]
         self.assertIsInstance(ps.APP.build_requests.build_all(D), BuildOk)
-        pages = build.cur_pages(D)
+        pages = document_store.cur_pages(D)
         record = json.loads((pages / built_source.SOURCE_NAME).read_text(encoding="utf-8"))
         self.assertEqual(sorted(record["files"]), ["fig/plot.tikz", "main.tex", "sec/old.ltx", "tab/rows.txt"])
         self.assertEqual(built_source.built_lines(pages, "fig/plot.tikz"), ("Words drawn in a tikz file.",))

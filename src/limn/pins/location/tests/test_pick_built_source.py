@@ -16,8 +16,8 @@ import subprocess
 import xml.etree.ElementTree as ET
 from unittest import mock
 
-from limn.builds import artifacts as limn_build, built_source, holds
-from limn.builds.artifacts import BuildOk
+from limn.builds import built_source, document_store, holds, page_folder_store
+from limn.builds.values import BuildOk
 from limn.pins.location import (
     http as location_http,
     input as location_input,
@@ -426,7 +426,7 @@ class RealBuild(Base):
 
     def drag(self, build):
         """The pick request of a drag over the upper part of page 1 of build `build`."""
-        page = limn_build.page_sizes(self.D.dir / build, ps.APP.C.dpi)[0]
+        page = page_folder_store.page_sizes(self.D.dir / build, ps.APP.C.dpi)[0]
         return {
             "page": 1,
             "x0": page["pt_w"] * 0.2,
@@ -449,7 +449,7 @@ class RealBuild(Base):
         never answered at the numbers the first build knew."""
         self.D = ps.APP.docs[0]
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
-        first = limn_build.cur_pages(self.D).name
+        first = document_store.cur_pages(self.D).name
         self.assertTrue((self.D.dir / first / built_source.SOURCE_NAME).is_file())
         holds.set_hold(self.D, first, 1.0, "agent")  # keeps the first build's folder through the two rebuilds
         before = pick(self.drag(first))
@@ -466,7 +466,7 @@ class RealBuild(Base):
         text = self.main.read_text(encoding="utf-8")
         self.main.write_text(text.replace("\\begin{document}\n", "\\begin{document}\n% a comment\n", 1), "utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D, force=True), BuildOk)
-        self.assertTrue(limn_build.is_slimmed(self.D.dir / first))
+        self.assertTrue(page_folder_store.is_slimmed(self.D.dir / first))
         after = pick(self.drag(first))
         self.assertEqual(after["pdf_build"], first)
         self.assertEqual(self.raw_lines(after), dragged)
@@ -490,7 +490,7 @@ class RealBuild(Base):
         self.D = ps.APP.docs[0]
         self.main.write_text(ONE_WORD_ENDS, encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
-        build = limn_build.cur_pages(self.D)
+        build = document_store.cur_pages(self.D)
         printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
         for added in ("", "% added\n"):
             self.main.write_text(added + ONE_WORD_ENDS, encoding="utf-8")
@@ -510,7 +510,7 @@ class RealBuild(Base):
         self.D = ps.APP.docs[0]
         self.main.write_text(SHORT_THEN_LONG, encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
-        build = limn_build.cur_pages(self.D)
+        build = document_store.cur_pages(self.D)
         printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
         short, long, end = (next(w for w in printed if w.text == text) for text in ("Unheated", "second", "spring."))
         right = max(w.right for w in printed if short.top <= w.top <= end.top)
@@ -531,7 +531,7 @@ class RealBuild(Base):
         self.D = ps.APP.docs[0]
         self.main.write_text(APART, encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
-        build = limn_build.cur_pages(self.D)
+        build = document_store.cur_pages(self.D)
         printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
         first, last = (next(w for w in printed if w.text == text) for text in ("Leftmost", "Rightmost"))
         lines = APART.splitlines()
@@ -555,7 +555,7 @@ class RealBuild(Base):
         self.D = ps.APP.docs[0]
         self.main.write_text(ONE_WORD_BEFORE_END, encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
-        build = limn_build.cur_pages(self.D)
+        build = document_store.cur_pages(self.D)
         printed = pick_source.PageWordsCache().read(build / self.D.pdf_name, 1, None)
         for word, *each in (("evening.", (7, 8)), ("weekend.", (14, 15)), ("moment", (20, 20), (22, 22))):
             for at, lines in zip([w for w in printed if w.text == word], each, strict=True):
@@ -581,7 +581,7 @@ class RealBuild(Base):
             head + "\\begin{document}\n\\input{parts/body.txt}\n\\end{document}\n" + tail, encoding="utf-8"
         )
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
-        first = limn_build.cur_pages(self.D).name
+        first = document_store.cur_pages(self.D).name
 
         def dragged(answer):
             """The lines raw_lo..raw_hi of a pick answer, read from parts/body.txt as it is now."""
@@ -610,7 +610,7 @@ class RealBuild(Base):
         # the comment makes the second build of one formula a new one, which has a page record of its own
         self.main.write_text(FORMULA_THEN_CHAPTER % (space, rows) + f"% kept: {kept}\n", encoding="utf-8")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
-        pages = limn_build.cur_pages(self.D)
+        pages = document_store.cur_pages(self.D)
         if not kept:
             (pages / built_source.SOURCE_NAME).unlink()
         pdf = ps.APP.assembly.builds.pins.publication(self.D, pages.name, ps.APP.C.state).pdf
@@ -689,8 +689,8 @@ class RealBuild(Base):
 
     def marked_pages(self, number, phrase, filename="body.tex"):
         """Drag the printed word on the selected page and return all marks at its position."""
-        pages = limn_build.cur_pages(self.D)
-        pdf = limn_build.cur_pdf(self.D, pages)
+        pages = document_store.cur_pages(self.D)
+        pdf = document_store.cur_pdf(self.D, pages)
         xml = subprocess.check_output(["pdftotext", "-bbox", str(pdf), "-"])
         page = ET.fromstring(xml).findall(".//{*}page")[number - 1]
         word = next(w for w in page.iterfind(".//{*}word") if w.text == phrase)
@@ -794,7 +794,7 @@ class RealBuild(Base):
         body = "\\newpage\n".join(f"\\input{{./{name}}}\n" for name in chapters)
         self.main.write_text("\\documentclass{article}\n\\begin{document}\n" + body + "\\end{document}\n")
         self.assertIsInstance(ps.APP.build_requests.build_all(self.D), BuildOk)
-        record = json.loads((limn_build.cur_pages(self.D) / "source.json").read_text())
+        record = json.loads((document_store.cur_pages(self.D) / "source.json").read_text())
         for name in chapters:
             self.assertTrue(any("./" in literal for literal in record["inputs"][name]["names"]))
         with mock.patch.object(pick_source, "synctex_view", wraps=pick_source.synctex_view) as view:

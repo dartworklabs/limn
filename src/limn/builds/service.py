@@ -10,24 +10,35 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from limn.builds import artifacts as build, engine, figure, holds, run
-from limn.builds.artifacts import (
+from limn.builds import (
+    build_history_store,
+    document_store,
+    engine,
+    figure,
+    freshness_queries,
+    holds,
+    page_folder_store,
+    run,
+    source_list_queries,
+    source_mtime_store,
+)
+from limn.builds.compiler_run import CompilerRun
+from limn.builds.document_store import BuildConfig
+from limn.builds.failed_input_service import Attempt, FailedInputs
+from limn.builds.figure import FigureImport
+from limn.builds.office_build_service import draw_office
+from limn.builds.office_container_service import tools_signature
+from limn.builds.source_scan_queries import ScannedSource
+from limn.builds.values import (
     BuildAborted,
     BuildBusy,
-    BuildConfig,
     BuildOk,
     BuildSkipped,
     BuildStarted,
     Describe,
     FinishedBuild,
-    ScannedSource,
     ViewOnlyNoRebuild,
 )
-from limn.builds.compiler_run import CompilerRun
-from limn.builds.failed_input_service import Attempt, FailedInputs
-from limn.builds.figure import FigureImport
-from limn.builds.office_build_service import draw_office
-from limn.builds.office_container_service import tools_signature
 from limn.platform.diagnostics import BoundedDiagnostics, diagnostics
 from limn.platform.effects import changed
 from limn.runtime.config import RunConfig
@@ -292,13 +303,13 @@ class BuildRequests:
         missing, and the two agree - --no-build does not apply to that, as to a view-only PDF."""
         doc.dir.mkdir(parents=True, exist_ok=True)
         if doc.root:
-            build.migrate_pages(doc)
+            page_folder_store.migrate_pages(doc)
         shown: engine.StartupPages = engine.RegisteredPages()
         if doc.builds_from_source or doc.watches_files:
             shown = engine.check_startup_publication(
                 doc, self.settings().state, figure_matches=figure.matches_registration
             )
-        build.seed_builds(doc, self.settings().state)
+        build_history_store.seed_builds(doc, self.settings().state)
         engine.restate_publication(doc, shown)
         redraw = (doc.builds_from_source or doc.watches_files) and engine.shows_whole_papers(doc, self.config())
         if redraw and not doc.has_element_map:
@@ -336,14 +347,14 @@ class BuildRequests:
     def watch_sources(
         self,
         stop: threading.Event,
-        every: float = build.SRC_WATCH_EVERY_S,
+        every: float = source_mtime_store.SRC_WATCH_EVERY_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """The manuscript watch: until this run's stop event is set, give every document of the run a turn
         (watch_sources_round), a round starting `every` seconds after the one before it started - or at once when
         that round took longer - and the first one `every` seconds from now. clock times the rounds; it never goes
         back. The summaries of a poll read what the rounds measured instead of walking the manuscripts themselves
-        (limn.builds.artifacts.shown_src_mtime)."""
+        (limn.builds.source_mtime_store.shown_src_mtime)."""
         wait = every
         while not stop.wait(wait):
             began = clock()
@@ -351,7 +362,7 @@ class BuildRequests:
             wait = max(0.0, every - (clock() - began))
 
     def watch_sources_round(self, stop: threading.Event) -> None:
-        """One round of the manuscript watch: each document of the run gets its turn (limn.builds.artifacts.
+        """One round of the manuscript watch: each document of the run gets its turn (limn.builds.source_mtime_store.
         watch_src_mtime), which measures the manuscript of a document a summary asked about lately and nothing else.
         The round ends early, between two documents, once stop is set. Nothing a round raises ends the watch: a turn
         that raises costs that document its turn, the run's settings or document list failing costs the round, and
@@ -363,7 +374,7 @@ class BuildRequests:
         except Exception as error:  # noqa: BLE001 — the watch thread must never die
             self._report_watch_failure("the run", error)
             return
-        listings: dict[Path, build.SourceListing] = {}
+        listings: dict[Path, source_list_queries.SourceListing] = {}
         for doc in docs:
             if stop.is_set():
                 return
@@ -375,19 +386,19 @@ class BuildRequests:
                         self.watched_attempts[doc.key], changed = seen, False
                     if changed or self.failures.due(doc):
                         self.build_async(doc)
-                if build.watch_src_mtime(doc, state, listings):
-                    build.watch_outdated(doc, engine.outdated)
+                if source_mtime_store.watch_src_mtime(doc, state, listings):
+                    freshness_queries.watch_outdated(doc, engine.outdated)
             except Exception as error:  # noqa: BLE001 — the watch thread must never die
                 self._report_watch_failure("document %s" % doc.key, error)
 
     def _reaches_the_pages(self, doc: Doc) -> bool:
         """Can a change in the folder of a document with a line map have changed its pages? Not when all they were made
         from is as it was. What a failed build would have read is not known, so after one every change counts."""
-        return build.last_build_failed(doc) or engine.outdated(doc, build.cur_pages(doc)) is not False
+        return document_store.last_build_failed(doc) or engine.outdated(doc, document_store.cur_pages(doc)) is not False
 
     def _report_watch_failure(self, what: str, error: Exception) -> None:
         """Say on standard error, once per kind of failure, that the manuscript watch could not measure `what`. The
-        summaries then measure for themselves, as they do without a watch (limn.builds.artifacts.shown_src_mtime)."""
+        summaries then measure for themselves, as they do without a watch (limn.builds.source_mtime_store.shown_src_mtime)."""
         self.diagnostics.emit(
             "manuscript watch:%s:%s" % (what, type(error).__name__),
             lambda: "warning: manuscript watch failed for %s: %s: %s" % (what, type(error).__name__, error),

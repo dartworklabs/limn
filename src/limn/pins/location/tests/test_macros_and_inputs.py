@@ -21,8 +21,8 @@ from unittest import mock
 
 from hypothesis import given, strategies as st
 
-from limn.builds import artifacts as limn_build, built_source
-from limn.builds.artifacts import BuildOk
+from limn.builds import built_source, document_store
+from limn.builds.values import BuildOk
 from limn.pins.location import (
     http as location_http,
     input as location_input,
@@ -1126,7 +1126,7 @@ class BuiltPage:
 def built_page(test: unittest.TestCase, D: Doc) -> BuiltPage:
     """Build D with LaTeX and read its first page."""
     test.assertIsInstance(ps.APP.build_requests.build_all(D, force=True), BuildOk)
-    pages = limn_build.cur_pages(D)
+    pages = document_store.cur_pages(D)
     context = ps.APP.location_service.context()
     pdf = context.builds.publication(D, pages.name, context.state).pdf
     return BuiltPage(pages.name, pick_source.PageWordsCache().read(pdf, 1, None))
@@ -1146,7 +1146,7 @@ class RealSplitManuscript(Base):
         for columns in ("Xrr", "XXX"):
             (self.src / "results.tex").write_text(RESULTS % columns, encoding="utf-8")
             self.assertIsInstance(ps.APP.build_requests.build_all(self.D, force=True), BuildOk)
-            pages = limn_build.cur_pages(self.D)
+            pages = document_store.cur_pages(self.D)
             context = ps.APP.location_service.context()
             pdf = context.builds.publication(self.D, pages.name, context.state).pdf
             words = pick_source.PageWordsCache().read(pdf, 1, None)

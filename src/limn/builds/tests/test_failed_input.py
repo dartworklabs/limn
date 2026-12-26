@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from limn.builds import artifacts, engine as build_engine, office_container_service as office
+from limn.builds import document_store, engine as build_engine, office_container_service as office
 from limn.builds.retry_rules import FIRST_PAUSE_S, LONGEST_PAUSE_S, MACHINE_FAILED, Passing, Settled, judge, pause_over
 from limn.builds.values import BuildAborted, BuildFailed, CopyFailed
 from limn.platform import git as gitrun
@@ -156,7 +156,7 @@ class RoundsAfterAFailure(Base):
         self.assertEqual(self.runs, 1)
         self.assertEqual({(out["state"], out["reason"]) for out in rounds}, {("error", "build_failed")})
         self.assertEqual(ps.APP.sync_service.status()["reason"], "build_failed")
-        state = artifacts.state_snapshot(self.doc)
+        state = document_store.state_snapshot(self.doc)
         self.assertEqual(state["state"], "fail")
         self.assertIn("Undefined control sequence", state["log_tail"])
 
@@ -172,7 +172,7 @@ class RoundsAfterAFailure(Base):
             here = {"PATH": "%s:/usr/bin:/bin" % commands, "XDG_CACHE_HOME": str(Path(self.tmp.name) / cache)}
             with mock.patch.dict("os.environ", here):
                 self.round()
-            said.append(artifacts.state_snapshot(self.doc)["log_tail"])
+            said.append(document_store.state_snapshot(self.doc)["log_tail"])
             self.git("commit", "--quiet", "--allow-empty", "-m", "Build once more")
         self.assertIn("Docker image that has no newtxtext.sty", said[0])
         self.assertIsNone(MACHINE_FAILED.search(said[0]), "the watch would build it again and again")

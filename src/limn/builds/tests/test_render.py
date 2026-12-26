@@ -21,9 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as build, engine as build_engine, png
-from limn.builds.artifacts import PagesNotRendered
-from limn.builds.values import PagesDrawn
+from limn.builds import build_history_parse, document_store, engine as build_engine, page_folder_store, png
+from limn.builds.values import PagesDrawn, PagesNotRendered
 
 from helpers import needs_tex
 from helpers_crash import Flushes
@@ -135,7 +134,7 @@ class PngFromPpm(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "page-1.png"
             f.write_bytes(data)
-            self.assertEqual(build.png_size(f), (5, 3))
+            self.assertEqual(page_folder_store.png_size(f), (5, 3))
         chunks = png_chunks(data)
         self.assertEqual([k for k, _ in chunks], [b"IHDR", b"pHYs", b"IDAT", b"IEND"])
         self.assertEqual(struct.unpack(">IIBBBBB", chunks[0][1]), (5, 3, 8, 2, 0, 0, 0))
@@ -265,7 +264,7 @@ class RenderWithStandIns(unittest.TestCase):
                 out = self.render(LIMN_TEST_PAGES=pages)
                 self.assertIsInstance(out, Path)
                 self.assertEqual(sorted(p.name for p in out.glob("page-*.png")), names)
-                self.assertEqual([p["name"] for p in build.page_list(out, 72)], names)
+                self.assertEqual([p["name"] for p in page_folder_store.page_list(out, 72)], names)
                 last = out / names[-1]
                 self.assertEqual(decode_rgb_png(last.read_bytes()), (4, 2, bytes([int(pages)]) * 24))
 
@@ -353,7 +352,7 @@ class RenderWithStandIns(unittest.TestCase):
         self.assertIsInstance(out, Path)
         listed = {ln.strip() for ln in self.seen.read_text().splitlines()} - {".", ".."}
         self.assertTrue(listed, "the stand-in never listed the folder")
-        self.assertFalse([n for n in listed if build.valid_build_name(n)], listed)
+        self.assertFalse([n for n in listed if build_history_parse.valid_build_name(n)], listed)
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["main.pdf"] + ["page-%d.png" % i for i in range(1, 5)])
 
     def test_the_drawn_count_rises_one_page_at_a_time_from_none_to_all(self):
@@ -447,7 +446,7 @@ class RenderWithStandIns(unittest.TestCase):
         3 of 3 once its three pages are written (state_snapshot, what GET /api/build serves)."""
         out = self.render(LIMN_TEST_PAGES="3")
         self.assertIsInstance(out, Path)
-        snap = build.state_snapshot(self.D)
+        snap = document_store.state_snapshot(self.D)
         self.assertEqual((snap["phase"], snap["progress"]), ("render", {"done": 3, "total": 3}))
 
     def test_a_name_from_the_history_is_never_used_again(self):
@@ -495,7 +494,7 @@ class RenderWithPoppler(unittest.TestCase):
         ref_names = sorted(p.name for p in self.ref.glob("page-*.png"))
         self.assertEqual(ref_names[:2], ["page-01.png", "page-02.png"])
         self.assertEqual(sorted(p.name for p in out.glob("page-*.png")), ref_names)
-        self.assertEqual(build.page_list(out, 72), build.page_list(self.ref, 72))
+        self.assertEqual(page_folder_store.page_list(out, 72), page_folder_store.page_list(self.ref, 72))
         for name in ref_names:
             with self.subTest(page=name):
                 self.assertEqual(

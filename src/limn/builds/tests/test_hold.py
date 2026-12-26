@@ -14,8 +14,8 @@ import threading
 from datetime import datetime, timedelta
 from unittest import mock
 
-from limn.builds import artifacts as build, engine as build_engine, holds
-from limn.builds.artifacts import BuildOk
+from limn.builds import build_history_store, document_store, engine as build_engine, holds, page_folder_store
+from limn.builds.values import BuildOk
 from limn.pins.location import source as pick_source
 from limn.platform import files, synctex_pieces
 from limn.platform.tool_route import run_text_tool
@@ -106,11 +106,11 @@ class Retention(AccessBase):
         self.assertEqual(sorted(d.glob("page-*.png")), [])
         for f in KEPT:
             self.assertTrue((d / f).is_file(), f)
-        self.assertTrue(build.is_slimmed(d))
+        self.assertTrue(page_folder_store.is_slimmed(d))
         self.assertFalse((self.D.dir / B2).exists())
         # the recorded sizes answer what the images would have
         self.assertEqual(
-            [(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)],
+            [(p["name"], p["pt_w"], p["pt_h"]) for p in page_folder_store.page_sizes(d, 72)],
             [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)],
         )
 
@@ -122,13 +122,13 @@ class Retention(AccessBase):
         whole = [("page-1.png", 30.0, 20.0), ("page-2.png", 40.0, 20.0)]
         left = d / "page-2.png"
         image = left.read_bytes()
-        build.slim_pages(d)
+        page_folder_store.slim_pages(d)
         left.write_bytes(image)  # as it stands when the process ends between the two removals
-        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)], whole)
+        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in page_folder_store.page_sizes(d, 72)], whole)
         self.commit(B2)
         self.commit(B3)
         self.assertFalse(left.exists())
-        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in build.page_sizes(d, 72)], whole)
+        self.assertEqual([(p["name"], p["pt_w"], p["pt_h"]) for p in page_folder_store.page_sizes(d, 72)], whole)
 
     def test_a_hold_is_written_under_the_documents_own_lock_which_fences_its_state_folder(self):
         """set_hold asks for the document's holds lock and waits while it is held, and that lock is among the ones a
@@ -165,12 +165,12 @@ class Retention(AccessBase):
         known page sizes, and new pages are still published. How deep that is depends on Python and its stack: 30,000
         levels up to 3.13, under 100,000 in 3.14. Only the size record can be that long, so holds.json has the fewer: past
         HOLDS_MAX_BYTES it would not be read at all."""
-        build.slim_pages(self.D.dir / B1)
-        (self.D.dir / B1 / build.SLIM_NAME).write_text("[" * 200_000, encoding="utf-8")
-        self.assertEqual(build.page_sizes(self.D.dir / B1, 72), [])
+        page_folder_store.slim_pages(self.D.dir / B1)
+        (self.D.dir / B1 / page_folder_store.SLIM_NAME).write_text("[" * 200_000, encoding="utf-8")
+        self.assertEqual(page_folder_store.page_sizes(self.D.dir / B1, 72), [])
         (self.D.dir / holds.HOLDS_NAME).write_text("[" * 30_000, encoding="utf-8")
         self.commit(B2)
-        self.assertEqual(build.cur_pages(self.D).name, B2)
+        self.assertEqual(document_store.cur_pages(self.D).name, B2)
         self.assertTrue((self.D.dir / "built_at.txt").exists())
         self.assertEqual(self.stored_holds(), {})
 
@@ -197,20 +197,20 @@ class Retention(AccessBase):
         holds.set_hold(self.D, B1, 7, "alice@example.com")
         self.commit(B2)
         self.commit(B3)
-        self.assertTrue(build.is_slimmed(self.D.dir / B1))
-        self.assertEqual(build.cur_pages(self.D).name, B3)
-        self.assertEqual(build.previous_pages(self.D), self.D.dir / B2)
+        self.assertTrue(page_folder_store.is_slimmed(self.D.dir / B1))
+        self.assertEqual(document_store.cur_pages(self.D).name, B3)
+        self.assertEqual(build_history_store.previous_pages(self.D), self.D.dir / B2)
         (self.D.dir / B2 / "page-1.png").unlink()
         for f in (self.D.dir / B2).iterdir():
             f.unlink()
         (self.D.dir / B2).rmdir()
-        self.assertIsNone(build.previous_pages(self.D))
-        self.assertEqual(build.cur_pages(self.D).name, B3)
-        self.assertEqual(build.pages_dir_for(self.D, B1), self.D.dir / B1)
+        self.assertIsNone(build_history_store.previous_pages(self.D))
+        self.assertEqual(document_store.cur_pages(self.D).name, B3)
+        self.assertEqual(document_store.pages_dir_for(self.D, B1), self.D.dir / B1)
         # another commit keeps B1 slimmed and never makes it the previous one
         self.commit(B4)
-        self.assertEqual(build.previous_pages(self.D), self.D.dir / B3)
-        self.assertTrue(build.is_slimmed(self.D.dir / B1))
+        self.assertEqual(build_history_store.previous_pages(self.D), self.D.dir / B3)
+        self.assertTrue(page_folder_store.is_slimmed(self.D.dir / B1))
 
     # ------------------------------------------------------------ POST /api/hold
 
@@ -363,7 +363,7 @@ class Retention(AccessBase):
         self.assertEqual(stored["until"], iso(now + timedelta(days=2)))
         self.commit(B2)
         self.commit(B3)
-        self.assertTrue(build.is_slimmed(self.D.dir / B1))
+        self.assertTrue(page_folder_store.is_slimmed(self.D.dir / B1))
         for f in KEPT:
             self.assertTrue((self.D.dir / B1 / f).is_file(), f)
 
@@ -562,18 +562,18 @@ class HeldPick(AccessBase):
         """B1 held over HTTP, two forced rebuilds slim it; a pick naming B1 answers a quote and B1 as its build."""
         D = ps.APP.docs[0]
         self.assertIsInstance(ps.APP.build_requests.build_all(D), BuildOk)
-        b1 = build.cur_pages(D).name
-        p = build.page_list(build.cur_pages(D), ps.APP.C.dpi)[0]
+        b1 = document_store.cur_pages(D).name
+        p = page_folder_store.page_list(document_store.cur_pages(D), ps.APP.C.dpi)[0]
         before = pick({"page": 1, "x0": 0, "y0": 0, "x1": p["pt_w"], "y1": p["pt_h"] * 0.4, "pdf_build": b1})
         code, d = self.call("POST", "/api/hold", {"build": b1})
         self.assertEqual(code, 200, d)
         for _ in range(2):
             self.assertIsInstance(ps.APP.build_requests.build_all(D, force=True), BuildOk)
         held = D.dir / b1
-        self.assertTrue(build.is_slimmed(held))
+        self.assertTrue(page_folder_store.is_slimmed(held))
         self.assertEqual(sorted(held.glob("page-*.png")), [])
-        self.assertNotIn(build.cur_pages(D).name, (b1,))
-        self.assertNotEqual(build.previous_pages(D), held)
+        self.assertNotIn(document_store.cur_pages(D).name, (b1,))
+        self.assertNotEqual(build_history_store.previous_pages(D), held)
         after = pick({"page": 1, "x0": 0, "y0": 0, "x1": p["pt_w"], "y1": p["pt_h"] * 0.4, "pdf_build": b1})
         self.assertNotIn("pdf_build_gone", after)
         self.assertEqual(after["pdf_build"], b1)
@@ -610,7 +610,7 @@ class HeldPick(AccessBase):
             mock.patch.object(pick_source, "run_text_tool", run),
         ):
             self.assertIsInstance(ps.APP.build_requests.build_all(D), BuildOk)
-            b1 = build.cur_pages(D).name
+            b1 = document_store.cur_pages(D).name
             pieces = D.dir / b1 / "synctex-pages"
             kept = {"1-4.synctex.gz", "4-7.synctex.gz", "7-10.synctex.gz", "index"}
             self.assertEqual({path.name for path in pieces.iterdir()}, kept)
@@ -621,9 +621,9 @@ class HeldPick(AccessBase):
             with mock.patch.object(synctex_pieces.GzipFile, "writelines", side_effect=OSError("disk full")):
                 for _ in range(2):
                     self.assertIsInstance(ps.APP.build_requests.build_all(D, force=True), BuildOk)
-            self.assertFalse((build.cur_pages(D) / "synctex-pages").exists())
-            self.assertEqual(ninth(build.cur_pages(D).name), ((line, line), {False}))
-            self.assertTrue(build.is_slimmed(D.dir / b1))
+            self.assertFalse((document_store.cur_pages(D) / "synctex-pages").exists())
+            self.assertEqual(ninth(document_store.cur_pages(D).name), ((line, line), {False}))
+            self.assertTrue(page_folder_store.is_slimmed(D.dir / b1))
             self.assertEqual({path.name for path in pieces.iterdir()}, kept)
             self.assertEqual(ninth(b1), ((line, line), {True}))
             shutil.rmtree(pieces)

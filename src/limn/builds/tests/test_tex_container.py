@@ -517,8 +517,9 @@ def test_the_containers_end_with_the_server(docker_reached, private_env):
 def test_a_link_a_latexmkrc_leaves_in_the_copy_shows_no_file_of_the_account(running):
     """The container cannot read the account's files, and what it leaves in the copy must not make Limn read them for it:
     a latexmkrc that puts a link in the place of the folder it runs in ends in a failed build that shows nothing."""
-    from limn.builds.artifacts import BuildConfig, BuildFailed
+    from limn.builds.document_store import BuildConfig
     from limn.builds.engine import compile_tex
+    from limn.builds.values import BuildFailed
     from limn.runtime.documents import Doc, RunPaths
 
     state, build = running

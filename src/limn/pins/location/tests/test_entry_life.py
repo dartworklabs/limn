@@ -10,7 +10,8 @@ from dataclasses import replace
 from unittest import mock
 
 from limn.administration import serve_documents
-from limn.builds.artifacts import BuildOk, BuildOkWithErrors, cur_pages
+from limn.builds.document_store import cur_pages
+from limn.builds.values import BuildOk, BuildOkWithErrors
 from limn.pins.location import resolve, source as pick_source
 from limn.pins.location.source import PageGeometryCache, PageWordsCache
 

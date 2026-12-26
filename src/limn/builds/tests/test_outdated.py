@@ -21,10 +21,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from limn.builds import artifacts as build, assemble_builds, engine, run as build_run
+from limn.builds import assemble_builds, document_store, engine, freshness_queries, run as build_run, source_mtime_store
 from limn.builds.answer import build_failure_log
-from limn.builds.artifacts import BuildFailed, BuildOk, BuildUnchanged
 from limn.builds.service import BuildRequests
+from limn.builds.values import BuildFailed, BuildOk, BuildUnchanged
 from limn.runtime.documents import Doc, RunPaths
 
 from helpers import needs_tex, opened
@@ -57,7 +57,7 @@ class Built(unittest.TestCase):
         self.ms.mkdir()
         self.write("main.tex", "\\documentclass{article}\\begin{document}A\\end{document}\n")
         self.doc = self.document("ms", "main.tex")
-        self.cfg = build.BuildConfig(state=self.state, dpi=36, timeout=120)
+        self.cfg = document_store.BuildConfig(state=self.state, dpi=36, timeout=120)
 
     def document(self, key: str, main: str) -> Doc:
         """A LaTeX document of the folder."""
@@ -83,7 +83,7 @@ class Built(unittest.TestCase):
     def outdated(self, doc: Doc | None = None) -> bool | None:
         """engine.outdated for the pages on screen."""
         doc = doc or self.doc
-        return engine.outdated(doc, build.cur_pages(doc))
+        return engine.outdated(doc, document_store.cur_pages(doc))
 
 
 class StandIn(Built):
@@ -215,7 +215,7 @@ class StandIn(Built):
         self.assertTrue(opened_files.isdisjoint({str(far), str(away)}))
         self.assertIn(str(near), opened_files)
         self.assertEqual(len(styles), 32)
-        recipe = engine.stored_recipe(build.cur_pages(self.doc))
+        recipe = engine.stored_recipe(document_store.cur_pages(self.doc))
         reads_now = engine.warm.stored_reads(recipe)
         assert reads_now is not None
         self.assertEqual(reads_now.inside, {"main.tex", "data.csv", "chapter.tex", "linked.tex"})
@@ -286,9 +286,11 @@ class StandIn(Built):
         self.write("local.cfg", "x\n")
         self.doc.freshness.forget()
         with self.doc.lock:
-            build.watch_outdated(self.doc, engine.outdated)
-        mtime = build.shown_src_mtime(self.doc, self.state)
-        self.assertTrue(build.shown_outdated(self.doc, build.cur_pages(self.doc), mtime, engine.outdated))
+            freshness_queries.watch_outdated(self.doc, engine.outdated)
+        mtime = source_mtime_store.shown_src_mtime(self.doc, self.state)
+        self.assertTrue(
+            freshness_queries.shown_outdated(self.doc, document_store.cur_pages(self.doc), mtime, engine.outdated)
+        )
 
     def test_a_link_to_an_old_file_is_a_new_file(self):
         """After a failed build too: when the file behind the link was written says nothing of when the link came."""
@@ -332,7 +334,7 @@ class StandIn(Built):
         self.write("main.tex", "\\InputIfFileExists{local.cfg}{}{}\\write18{python plot.py}\n")
         self.write("plot.py", "1\n")
         self.rebuild()
-        recipe = build.cur_pages(self.doc) / "recipe.json"
+        recipe = document_store.cur_pages(self.doc) / "recipe.json"
         stored = json.loads(recipe.read_text())
         self.assertEqual(list(stored.pop("unread")), ["plot.py"])
         recipe.write_text(json.dumps(stored))
@@ -356,7 +358,7 @@ class StandIn(Built):
     def test_a_build_that_kept_no_record_is_judged_by_times(self):
         """Without a recorder file or a recipe there is nothing to compare."""
         self.rebuild()
-        pages = build.cur_pages(self.doc)
+        pages = document_store.cur_pages(self.doc)
         (pages / "main.fls").unlink()
         self.assertIsNone(engine.outdated(self.doc, pages))
 
@@ -418,7 +420,7 @@ class StandIn(Built):
     def test_a_long_recipe_is_read(self):
         """The record of a build that read many files is longer than a megabyte, and counts."""
         self.rebuild()
-        recipe = build.cur_pages(self.doc) / "recipe.json"
+        recipe = document_store.cur_pages(self.doc) / "recipe.json"
         recipe.write_text(recipe.read_text() + " " * (2 << 20))
         self.assertIs(self.outdated(), False)
 
@@ -450,8 +452,10 @@ class StandIn(Built):
 
         def said() -> bool:
             """What a summary says now."""
-            mtime = build.shown_src_mtime(self.doc, self.state)
-            return build.shown_outdated(self.doc, build.cur_pages(self.doc), mtime, engine.outdated)
+            mtime = source_mtime_store.shown_src_mtime(self.doc, self.state)
+            return freshness_queries.shown_outdated(
+                self.doc, document_store.cur_pages(self.doc), mtime, engine.outdated
+            )
 
         self.assertFalse(said())
         requests.watch_sources_round(threading.Event())
@@ -533,10 +537,10 @@ class WatchedKinds(Built):
         back as it was is built too."""
         self.write("main.typ", "broken\n", ago=0)
         self.assertEqual(self.round_builds(), 1)
-        self.assertTrue(build.last_build_failed(self.typst))
+        self.assertTrue(document_store.last_build_failed(self.typst))
         self.write("main.typ", "= One\n", ago=0)
         self.assertEqual(self.round_builds(), 1)
-        self.assertFalse(build.last_build_failed(self.typst))
+        self.assertFalse(document_store.last_build_failed(self.typst))
 
     def test_pages_of_another_process_are_judged_by_times(self):
         """What the pages were made from is remembered by the process that made them, and for those pages alone."""

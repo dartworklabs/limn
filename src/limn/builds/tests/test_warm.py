@@ -20,9 +20,19 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
-from limn.builds import artifacts as build, engine as build_engine, engine_ask_parse, run as build_run, warm
+from limn.builds import (
+    build_history_parse,
+    build_history_store,
+    document_store,
+    engine as build_engine,
+    engine_ask_parse,
+    freshness_queries,
+    page_folder_store,
+    run as build_run,
+    warm,
+)
 from limn.builds.answer import build_failure_log, finished_build_body, rebuild_answer
-from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
+from limn.builds.values import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
 from limn.documents.outline import toc_labels
 from limn.runtime.documents import NO_APART, ApartPaths, FreshnessMemo, InputSetCache, MemoClock
 
@@ -687,11 +697,11 @@ class Warm(unittest.TestCase):
         self.D.dir.mkdir(parents=True)
         self.calls = stand_ins(self, root)
         # A hang guard, not a measurement: the stand-in latexmk finishes in milliseconds (#532).
-        self.cfg = build.BuildConfig(state=self.state, dpi=72, timeout=60)
+        self.cfg = document_store.BuildConfig(state=self.state, dpi=72, timeout=60)
 
     def tracked(self, force: bool = False, dpi: int | None = None, **env: str):
         """One tracked build of the document (run_tracked over compile_tex), the stand-ins in the given modes."""
-        cfg = self.cfg if dpi is None else build.BuildConfig(state=self.state, dpi=dpi, timeout=60)
+        cfg = self.cfg if dpi is None else document_store.BuildConfig(state=self.state, dpi=dpi, timeout=60)
         with mock.patch.dict(os.environ, env):
             return build_run.run_tracked(
                 self.D,
@@ -707,7 +717,7 @@ class Warm(unittest.TestCase):
 
     def page_dirs(self) -> list[str]:
         """The page folders of the document, by name."""
-        return sorted(p.name for p in self.D.dir.iterdir() if build.valid_build_name(p.name))
+        return sorted(p.name for p in self.D.dir.iterdir() if build_history_parse.valid_build_name(p.name))
 
     def outside_the_copy(self) -> Path:
         """A folder of the account beside the state folder that holds files of a build's names, none of them its own."""
@@ -721,7 +731,7 @@ class Warm(unittest.TestCase):
         """The build failed for want of a PDF, shows no line of folder's files, and left every one of them there."""
         self.assertIsInstance(result, BuildFailed)
         self.assertEqual(result.kind, "no_pdf")
-        self.assertNotIn("PRIVATE", repr(result) + json.dumps(build.state_snapshot(self.D)))
+        self.assertNotIn("PRIVATE", repr(result) + json.dumps(document_store.state_snapshot(self.D)))
         self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(BYPRODUCTS))
         self.assertEqual(self.page_dirs(), [])
 
@@ -748,7 +758,9 @@ class Warm(unittest.TestCase):
         """The outputs taken out of the copy are gone when the build ends, well or not."""
         for mode in ("ok", "nopdf"):
             self.tracked(force=True, LIMN_TEST_LATEXMK=mode)
-            left = [p.name for p in self.D.dir.iterdir() if p.is_dir() and not build.valid_build_name(p.name)]
+            left = [
+                p.name for p in self.D.dir.iterdir() if p.is_dir() and not build_history_parse.valid_build_name(p.name)
+            ]
             self.assertEqual(left, ["build"])
 
     def test_a_second_build_finds_the_first_builds_byproducts(self):
@@ -764,16 +776,16 @@ class Warm(unittest.TestCase):
         state is ok with unchanged true."""
         first = self.tracked()
         self.assertIsInstance(first, BuildOk)
-        before = (self.page_dirs(), build.load_builds(self.D))
+        before = (self.page_dirs(), build_history_store.load_builds(self.D))
         again = self.tracked()
         self.assertIsInstance(again, BuildUnchanged)
         self.assertEqual((again.build, again.pages, again.src_hash), (first.build, first.pages, first.src_hash))
         self.assertEqual(self.latexmk_runs(), ["cold"])
         self.assertEqual(self.page_dirs(), before[0])
-        self.assertEqual(build.cur_pages(self.D).name, first.build)
-        after = build.load_builds(self.D)
+        self.assertEqual(document_store.cur_pages(self.D).name, first.build)
+        after = build_history_store.load_builds(self.D)
         self.assertEqual((after["seq"], after["last"], list(after["by"])), (1, before[1]["last"], [first.build]))
-        snap = build.state_snapshot(self.D)
+        snap = document_store.state_snapshot(self.D)
         self.assertEqual((snap["state"], snap["seq"], snap["unchanged"]), ("ok", 1, True))
 
     def test_the_next_build_clears_the_unchanged_mark(self):
@@ -782,7 +794,7 @@ class Warm(unittest.TestCase):
         self.assertIsInstance(self.tracked(), BuildUnchanged)
         self.D.main.write_text(self.D.main.read_text().replace("A", "C"), encoding="utf-8")
         self.assertIsInstance(self.tracked(), BuildOk)
-        self.assertNotIn("unchanged", build.state_snapshot(self.D))
+        self.assertNotIn("unchanged", document_store.state_snapshot(self.D))
 
     def test_a_changed_source_a_changed_dpi_or_a_failed_last_build_builds(self):
         """Each of these makes the rebuild a real one: an edited .tex, another dpi (the recipe), and a last build
@@ -803,7 +815,7 @@ class Warm(unittest.TestCase):
         first = self.tracked()
         recipe = self.D.dir / first.build / "recipe.json"
         self.assertEqual(json.loads(recipe.read_text())["dpi"], 72)
-        self.assertNotIn("recipe", build.load_builds(self.D)["by"][first.build])
+        self.assertNotIn("recipe", build_history_store.load_builds(self.D)["by"][first.build])
         recipe.unlink()
         again = self.tracked()
         self.assertIsInstance(again, BuildOk)
@@ -833,14 +845,14 @@ class Warm(unittest.TestCase):
         later = self.D.main.stat().st_mtime + 30
         os.utime(self.D.main, (later, later))
         self.D.mcache[2] = 0.0  # past the 2-second src_mtime memo
-        self.assertGreater(build.source_newer(self.D, self.state), 2)
+        self.assertGreater(freshness_queries.source_newer(self.D, self.state), 2)
         with mock.patch.object(build_engine, "_published_head", return_value="abc1234"):
             again = self.tracked()
         self.assertIsInstance(again, BuildUnchanged)
-        self.assertEqual(build.source_newer(self.D, self.state), 0.0)
-        self.assertEqual(build.read_head(self.D), "abc1234")
+        self.assertEqual(freshness_queries.source_newer(self.D, self.state), 0.0)
+        self.assertEqual(document_store.read_head(self.D), "abc1234")
         self.assertEqual(again.head, "abc1234")
-        self.assertEqual(build.load_builds(self.D)["by"][first.build]["src_mtime"], later)
+        self.assertEqual(build_history_store.load_builds(self.D)["by"][first.build]["src_mtime"], later)
 
     def test_an_edited_file_the_build_read_is_rebuilt_even_outside_the_fingerprint(self):
         """data.csv is no source suffix, so the fingerprint does not see it; the build's .fls lists it as read. With
@@ -1104,7 +1116,7 @@ class WarmWithLatexmk(unittest.TestCase):
 
     def tracked(self, dpi: int = 50):
         """One tracked real build at dpi."""
-        cfg = build.BuildConfig(state=self.state, dpi=dpi, timeout=120)
+        cfg = document_store.BuildConfig(state=self.state, dpi=dpi, timeout=120)
         return build_run.run_tracked(
             self.D, self.state, lambda: build_engine.compile_tex(self.D, cfg, None), "t0", build_failure_log
         )
@@ -1168,11 +1180,11 @@ class WarmWithLatexmk(unittest.TestCase):
         self.book()
         res = self.tracked()
         self.assertIsInstance(res, BuildOk)
-        rows = toc_labels((self.D.dir / res.build / build.CONTENTS_NAME).read_text(encoding="utf-8"))
+        rows = toc_labels((self.D.dir / res.build / page_folder_store.CONTENTS_NAME).read_text(encoding="utf-8"))
         self.assertEqual([(row["number"], row["title"]) for row in rows], [("1", "One"), ("2", "Two")])
         self.main.write_text(TEX_DOC, encoding="utf-8")
         res = self.tracked()
-        self.assertFalse((self.D.dir / res.build / build.CONTENTS_NAME).exists())
+        self.assertFalse((self.D.dir / res.build / page_folder_store.CONTENTS_NAME).exists())
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_a_chapter_that_left_the_book_leaves_no_aux_in_the_copy(self):
@@ -1213,9 +1225,9 @@ class WarmWithLatexmk(unittest.TestCase):
                 again = self.tracked()
             self.assertIsInstance(again, BuildUnchanged)
             self.assertEqual((again.build, again.pages, again.head), (first.build, first.pages, "abc1234"))
-            self.assertEqual(build.load_builds(self.D)["seq"], 1)
+            self.assertEqual(build_history_store.load_builds(self.D)["seq"], 1)
             self.D.mcache[2] = 0.0  # past the 2-second src_mtime memo
-            self.assertEqual(build.source_newer(self.D, self.state), 0.0)
+            self.assertEqual(freshness_queries.source_newer(self.D, self.state), 0.0)
         own.write_text("Hangul \\undefinedword.\n", encoding="utf-8")
         broken = self.tracked()
         self.assertIsInstance(broken, BuildOkWithErrors)
@@ -1630,7 +1642,7 @@ class WarmWithLatexmk(unittest.TestCase):
         res = self.tracked()
         self.assertIsInstance(res, BuildFailed)
         self.assertEqual(res.kind, "no_pdf")
-        self.assertEqual(build.cur_pages(self.D).name, first.build)
+        self.assertEqual(document_store.cur_pages(self.D).name, first.build)
 
     @needs_tex("latexmk", "pdftoppm", "pdfinfo")
     def test_the_output_of_a_run_that_compiled_does_not_vouch(self):
@@ -1749,7 +1761,7 @@ class WarmWithLatexmk(unittest.TestCase):
                 self.assertIsInstance(rebuilt, BuildOk)
                 self.assertNotEqual(rebuilt.build, published.name)
                 published = self.D.dir / rebuilt.build
-                self.assertEqual(build.cur_pages(self.D), published)
+                self.assertEqual(document_store.cur_pages(self.D), published)
                 self.assertTrue((published / "main.pdf").is_file())
                 self.assertTrue((published / "main.synctex.gz").is_file())
 

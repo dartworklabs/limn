@@ -782,7 +782,7 @@ def revision_scope(
     paths = [":(top)%s*.%s" % (at, ext) for ext in ("tex", "bib", "sty", "cls", "bst")]
     paths += [":(exclude,literal)" + rel for rel in repo_files(repo, apart)]
     # Nothing under a dot-named part is the manuscript (limn.platform.files.tree_part; the build copy skips dot folders,
-    # limn.builds.artifacts._excluded_dir), so a committed .private/notes.tex or .old.bib is no document's history.
+    # limn.builds.source_list_queries._excluded_dir), so a committed .private/notes.tex or .old.bib is no document's history.
     # Neither is a committed state folder: it is no part of the tree or of the build copy.
     return repo, paths + dot_excludes(prefix) + state_excludes(repo, state_folders(D, repo))
 

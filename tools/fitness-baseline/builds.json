@@ -1,13 +1,6 @@
 {
-  "builds/answer.py": {
-    "role-imports": 1
-  },
   "builds/application.py": {
     "isinstance": 2
-  },
-  "builds/artifacts.py": {
-    "role-unknown": 1,
-    "isinstance": 20
   },
   "builds/built_source.py": {
     "role-unknown": 1,
@@ -46,11 +39,17 @@
     "role-imports": 3
   },
   "builds/input.py": {
-    "role-imports": 1,
-    "io": 3
+    "io": 2
+  },
+  "builds/page_folder_store.py": {
+    "isinstance": 4
   },
   "builds/png.py": {
     "role-unknown": 1
+  },
+  "builds/published_maps.py": {
+    "role-unknown": 1,
+    "isinstance": 1
   },
   "builds/queries.py": {
     "role-imports": 4,
@@ -61,11 +60,11 @@
     "role-imports": 1
   },
   "builds/run.py": {
-    "role-imports": 4,
+    "role-imports": 2,
     "isinstance": 5
   },
   "builds/service.py": {
-    "role-imports": 7,
+    "role-imports": 5,
     "isinstance": 4
   },
   "builds/values.py": {

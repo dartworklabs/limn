@@ -17,13 +17,7 @@ from unittest import mock
 
 from hypothesis import given, settings, strategies as st
 
-from limn.builds import (
-    ElementFact,
-    ElementSelection,
-    SelectionUnavailable,
-    artifacts as limn_build,
-    figure_map as figmap,
-)
+from limn.builds import ElementFact, ElementSelection, SelectionUnavailable, figure_map as figmap, published_maps
 from limn.builds.figure_map import FigureMap, MapElement, MapPage, SourceRef
 from limn.builds.queries import _element, select_element
 from limn.pins.element import ElementImpl, PinElement
@@ -585,7 +579,7 @@ class FigurePick(Base):
 
     def test_no_loadable_map_answers_the_region_without_an_element(self):
         """No map copy, a copy the parser refuses, or a page the map does not describe: the region, no el."""
-        copy = self.fig.dir / BUILD1 / limn_build.FIGMAP_NAME
+        copy = self.fig.dir / BUILD1 / published_maps.FIGMAP_NAME
         copy.unlink()
         for setup in (lambda: None, lambda: copy.write_text("not json", encoding="utf-8")):
             setup()
@@ -635,7 +629,7 @@ class FigurePick(Base):
             with (
                 self.subTest(cache=cache),
                 mock.patch.object(files.ManuscriptFile, "snapshot", spy),
-                mock.patch.object(limn_build, "parse_map", wraps=figmap.parse_map) as parsed,
+                mock.patch.object(published_maps, "parse_map", wraps=figmap.parse_map) as parsed,
             ):
                 self.script.unlink(missing_ok=True)
                 self.script.write_text("\n".join(script_lines()) + "\n", encoding="utf-8")
@@ -732,7 +726,7 @@ class FigurePick(Base):
         ):
             with (
                 self.subTest(build=build),
-                mock.patch.object(limn_build, "parse_map", wraps=figmap.parse_map) as parsed,
+                mock.patch.object(published_maps, "parse_map", wraps=figmap.parse_map) as parsed,
             ):
                 d = self.drag(box, build=build)
                 self.assertTrue(d["warn"].startswith(PICK_WARNINGS[reason]), d)

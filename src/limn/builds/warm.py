@@ -418,7 +418,7 @@ def main_targets(found: str, stem: str, is_file: Callable[[str], bool]) -> bool:
 
 def keeps_pages(history: Mapping[str, object], current: str, fingerprint: str | None) -> bool:
     """May a rebuild keep page directory `current` (the one on screen) as far as the history says? Only when the last
-    finished build (history["last"], limn.builds.artifacts.load_builds) was ok and made `current`, and `current`'s
+    finished build (history["last"], limn.builds.build_history_store.load_builds) was ok and made `current`, and `current`'s
     history entry has this fingerprint (not None). A last build that failed or had LaTeX errors never matches, so such a
     manuscript is always rebuilt. The caller also needs the build's recipe to match (recipe_matches)."""
     by = history.get("by")

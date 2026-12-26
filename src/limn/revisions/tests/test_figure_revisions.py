@@ -16,7 +16,7 @@ from pathlib import Path
 from hypothesis import given, strategies as st
 
 from limn.administration import serve_documents
-from limn.builds import artifacts
+from limn.builds import build_history_parse, build_history_store
 from limn.builds.figure_map import FigureMap, map_source_files, parse_map
 from limn.platform.git import run_git
 from limn.revisions.core import HISTORY_PATHS_MAX, files_pathspec, repo_files
@@ -156,7 +156,9 @@ class FigureHistory(AccessBase):
         newer build has the older name; the one it replaced is still the previous build."""
         for name in (BUILD1, BUILD0):
             write_build(self.fig, name, b2_map())
-            artifacts.record_build(self.fig, {"state": "ok"}, {"build": name, "src_mtime": None, "src_hash": None})
+            build_history_store.record_build(
+                self.fig, {"state": "ok"}, {"build": name, "src_mtime": None, "src_hash": None}
+            )
         self.assertLess(BUILD0, BUILD1)
         code, body = self.call("GET", "/api/revisions?doc=fig")
         self.assertEqual((code, body["overlay"]["build"], body["overlay"]["prev_build"]), (200, BUILD0, BUILD1))
@@ -202,20 +204,20 @@ class FigureOutsideGit(AccessBase):
 
 
 class PreviousBuild(AccessBase):
-    """artifacts.previous_build: the newest page folder name older than the one on screen (pure)."""
+    """build_history_parse.previous_build: the newest page folder name older than the one on screen (pure)."""
 
     def test_the_newest_older_name_wins_and_a_suffix_counts_as_later(self):
         """Names compare by their time stamp, then by the -<n> suffix as a number (-10 after -9), never as text."""
         names = ["pages-20260926100000", "pages-20260926100000-9", "pages-20260926100000-10", "pages-20260926110000"]
-        self.assertEqual(artifacts.previous_build(names, "pages-20260926110000"), "pages-20260926100000-10")
-        self.assertEqual(artifacts.previous_build(names, "pages-20260926100000-10"), "pages-20260926100000-9")
-        self.assertIsNone(artifacts.previous_build(names, "pages-20260926100000"))
+        self.assertEqual(build_history_parse.previous_build(names, "pages-20260926110000"), "pages-20260926100000-10")
+        self.assertEqual(build_history_parse.previous_build(names, "pages-20260926100000-10"), "pages-20260926100000-9")
+        self.assertIsNone(build_history_parse.previous_build(names, "pages-20260926100000"))
 
     def test_names_that_are_not_page_folders_are_ignored(self):
         """A half-made folder, the state folder's other entries and a malformed name are never a build."""
         names = [".pages-20260926100000.part", "build", "pages-2026", "revisions", BUILD1]
-        self.assertIsNone(artifacts.previous_build(names, BUILD1))
-        self.assertEqual(artifacts.previous_build(names + [BUILD0], BUILD1), BUILD0)
+        self.assertIsNone(build_history_parse.previous_build(names, BUILD1))
+        self.assertEqual(build_history_parse.previous_build(names + [BUILD0], BUILD1), BUILD0)
 
     @given(st.lists(st.integers(min_value=0, max_value=40), max_size=8), st.integers(min_value=0, max_value=40))
     def test_the_answer_is_an_older_name_with_none_between_it_and_the_current_one(self, stamps, cur):
@@ -223,7 +225,7 @@ class PreviousBuild(AccessBase):
         between the answer and current."""
         name = "pages-202609261000%02d".__mod__
         names = [name(s) for s in stamps]
-        got = artifacts.previous_build(names, name(cur))
+        got = build_history_parse.previous_build(names, name(cur))
         older = [s for s in stamps if s < cur]
         self.assertEqual(got, name(max(older)) if older else None)
 

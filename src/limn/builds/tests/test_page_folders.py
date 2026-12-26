@@ -1,4 +1,4 @@
-"""limn.builds.artifacts.PageFolderCache: what a run keeps of a published page folder.
+"""limn.builds.page_folder_store.PageFolderCache: what a run keeps of a published page folder.
 
 The light poll (GET /api/meta?light=1, every few seconds per open viewer) reports the pages of the build on screen:
 how many there are and each one's size. Reading them is one folder listing and one opened image per page, and every
@@ -16,9 +16,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from limn.builds import artifacts
-from limn.builds.artifacts import (
-    BuildMapCache,
+from limn.builds import document_store, page_folder_store, published_maps
+from limn.builds.page_folder_store import (
     FolderPages,
     PageFolderCache,
     count_folder_pages,
@@ -27,6 +26,7 @@ from limn.builds.artifacts import (
     read_folder_pages,
 )
 from limn.builds.png import Ppm, png_from_ppm
+from limn.builds.published_maps import BuildMapCache
 from limn.builds.queries import BuildQueries
 from limn.runtime.documents import Doc, RunPaths
 
@@ -88,16 +88,16 @@ class PageState(Fixture):
         legacy.mkdir()
         ptr = self.ms.dir / "pages.cur"
         ptr.unlink()
-        self.assertEqual(artifacts.cur_pages(self.ms), legacy)
+        self.assertEqual(document_store.cur_pages(self.ms), legacy)
         for bad in (b"pages-\xff\xfe", b"../pages"):
             with self.subTest(pointer=bad):
                 ptr.write_bytes(bad)
-                self.assertEqual(artifacts.cur_pages(self.ms), legacy)
+                self.assertEqual(document_store.cur_pages(self.ms), legacy)
 
     def test_undecodable_build_markers_are_absent(self):
         """Invalid UTF-8 in the time or commit marker leaves that value unknown."""
         self.ms.dir.mkdir(parents=True)
-        for name, read in (("built_at.txt", artifacts.read_built_at), ("head.txt", artifacts.read_head)):
+        for name, read in (("built_at.txt", document_store.read_built_at), ("head.txt", document_store.read_head)):
             with self.subTest(name=name):
                 self.assertIsNone(read(self.ms))
                 (self.ms.dir / name).write_bytes(b"\xff")
@@ -106,9 +106,9 @@ class PageState(Fixture):
     def test_build_status_ignores_an_undecodable_time_marker(self):
         """The status snapshot also has no build time when the marker cannot be decoded."""
         self.ms.dir.mkdir(parents=True)
-        self.assertIsNone(artifacts.state_snapshot(self.ms)["built_at"])
+        self.assertIsNone(document_store.state_snapshot(self.ms)["built_at"])
         (self.ms.dir / "built_at.txt").write_bytes(b"\xff")
-        self.assertIsNone(artifacts.state_snapshot(self.ms)["built_at"])
+        self.assertIsNone(document_store.state_snapshot(self.ms)["built_at"])
 
 
 class ReadingAFolder(Fixture):
@@ -216,7 +216,7 @@ class KeepingAFolder(Fixture):
             self.assertEqual([path for path in files if path.endswith(".png")], [])
         before = facts.pick_pages(B1)
         self.assertEqual(before, (old, [(144.0, 72.0)] * 2))
-        artifacts.slim_pages(old)
+        page_folder_store.slim_pages(old)
         self.assertEqual(facts.pick_pages(B1), before)
 
     def test_the_second_read_costs_the_same_for_three_pages_as_for_thirty(self):
@@ -343,8 +343,8 @@ class KeepingAFolder(Fixture):
 
     def test_the_default_limit_is_the_module_constant(self):
         """A run's cache holds at most PAGE_ROWS_MAX rows."""
-        self.assertEqual(PageFolderCache().max_rows, artifacts.PAGE_ROWS_MAX)
-        self.assertEqual(artifacts.PAGE_ROWS_MAX, 20_000)
+        self.assertEqual(PageFolderCache().max_rows, page_folder_store.PAGE_ROWS_MAX)
+        self.assertEqual(page_folder_store.PAGE_ROWS_MAX, 20_000)
 
     def test_two_caches_share_nothing(self):
         """What one run keeps another run does not have."""
@@ -391,7 +391,7 @@ class SizingForARequest(Fixture):
 
     def facts(self):
         """The document facts the build queries of one run bind, over one memory of the pages on screen."""
-        maps = artifacts.BuildMapCache()
+        maps = published_maps.BuildMapCache()
         return BuildQueries(lambda: maps).pins().document_facts(self.ms, self.ms.src, self.ms.dir, 150)
 
     def test_the_build_on_screen_is_opened_once(self):
@@ -420,5 +420,5 @@ class SizingForARequest(Fixture):
         cache = PageFolderCache()
         cache.sizes(self.ms, held, 150)
         publish(self.ms, B2, [(150, 150)])
-        artifacts.slim_pages(held)
+        page_folder_store.slim_pages(held)
         self.assertEqual(cache.sizes(self.ms, held, 150), [(144.0, 72.0)])

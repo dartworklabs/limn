@@ -13,9 +13,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as build, engine
-from limn.builds.artifacts import BuildAborted, BuildConfig, BuildFailed, BuildOk, BuildStarted
+from limn.builds import document_store, engine
+from limn.builds.document_store import BuildConfig
 from limn.builds.service import BuildRequests
+from limn.builds.values import BuildAborted, BuildFailed, BuildOk, BuildStarted
 from limn.runtime.documents import Doc, RunPaths
 
 from helpers import MINI_PDF
@@ -170,7 +171,7 @@ class SameTickRewrites(unittest.TestCase):
         """A checkout can bring a link in the PDF's place. The document is the file it was registered with: a link to a
         PDF outside the manuscript is neither watched nor drawn, and the pages of the last version stay on screen."""
         self.assertTrue(self.tick())
-        shown = build.cur_pages(self.doc)
+        shown = document_store.cur_pages(self.doc)
         outside = Path(self.tmp.name).resolve() / "private.pdf"
         outside.write_bytes(OTHER_PDF)
         self.pdf.unlink()
@@ -178,7 +179,7 @@ class SameTickRewrites(unittest.TestCase):
         self.assertIsNone(engine.pdf_signature(self.doc))
         self.assertFalse(self.tick())
         self.assertIsInstance(engine.render_pdf_doc(self.doc, self.cfg), BuildAborted)
-        self.assertEqual(build.cur_pages(self.doc), shown)
+        self.assertEqual(document_store.cur_pages(self.doc), shown)
         self.assertEqual((shown / "review.pdf").read_bytes(), MINI_PDF)
 
     def test_a_folder_of_the_pdf_replaced_by_a_link_is_a_missing_pdf(self):

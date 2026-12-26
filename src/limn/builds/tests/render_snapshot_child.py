@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from limn.builds import engine, run
-from limn.builds.artifacts import BuildConfig
+from limn.builds.document_store import BuildConfig
 from limn.runtime.documents import Doc, RunPaths
 
 

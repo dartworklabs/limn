@@ -2,19 +2,20 @@
 
 from typing import Any, NoReturn, TypeAlias
 
-from limn.builds.artifacts import (
+from limn.builds.values import (
     BuildAborted,
     BuildBusy,
     BuildFailed,
+    BuildFailureKind,
     BuildOk,
     BuildOkWithErrors,
     BuildStarted,
     BuildUnchanged,
     CopyFailed,
+    FailedBuild,
     FinishedBuild,
     ViewOnlyNoRebuild,
 )
-from limn.builds.values import BuildFailureKind, FailedBuild
 from limn.platform.never import assert_never
 from limn.web.errors import HTTPError
 
@@ -174,7 +175,7 @@ BUILD_FAILURES: dict[BuildFailureKind, str] = {
 
 def build_failure_log(failure: FailedBuild) -> str:
     """The log of a failed build: its kind's text from BUILD_FAILURES with the detail filled in, then - when latexmk
-    or a figure document's build command ran - a newline and its last lines. The composition root passes this to the build (limn.builds.artifacts's describe),
+    or a figure document's build command ran - a newline and its last lines. The composition root passes this to the build (limn.builds.values.Describe),
     which records it in the build state and history."""
     match failure:
         case CopyFailed(error=error):

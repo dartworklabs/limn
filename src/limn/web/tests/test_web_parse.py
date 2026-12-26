@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 from limn.builds import input as builds_input
-from limn.builds.artifacts import valid_build_name
+from limn.builds.build_history_parse import valid_build_name
 from limn.builds.figure_map import LADDER_MAX, MapElement, ladder_scopes
 from limn.documents import input as document_input
 from limn.pins.claims import input as claims_input

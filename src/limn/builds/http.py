@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
 
-from limn.builds import answer, artifacts as build, holds, input as build_input
+from limn.builds import answer, build_history_parse, document_store, holds, input as build_input
 from limn.builds.service import BuildRequests
 from limn.platform.values import is_finite_num
 from limn.runtime.documents import Doc
@@ -17,7 +17,7 @@ from limn.web.reply import FileBody
 
 def status(doc: Doc, query: Query) -> dict[str, Any]:
     """The current build state, with the existing agent log diet unless ?log=1."""
-    return answer.diet_log(build.state_snapshot(doc), parse_flag(query, "log"))
+    return answer.diet_log(document_store.state_snapshot(doc), parse_flag(query, "log"))
 
 
 def rebuild(requests: BuildRequests, doc: Doc, query: Query, authority: PostAuthority) -> tuple[answer.Body, int]:
@@ -41,7 +41,7 @@ def hold(
     gone - also for a release, and also when a commit removes it while the request is being answered
     (holds.HoldBuildGone)."""
     name = body.get("build")
-    if not build.valid_build_name(name):
+    if not build_history_parse.valid_build_name(name):
         raise HTTPError(400, "build 는 쪽 폴더 이름(pages 또는 pages-<시각>)이어야 합니다.", reason="bad_pdf_build")
     days = body.get("days", holds.MAX_DAYS)
     if not is_finite_num(days):
@@ -55,7 +55,7 @@ def hold(
             "holder 는 %d~%d자의 영문자·숫자·_·- 로 된 문자열이어야 합니다." % (holds.HOLDER_MIN, holds.HOLDER_MAX),
             reason="bad_holder",
         )
-    cur = build.cur_pages(doc).name
+    cur = document_store.cur_pages(doc).name
     try:
         until = requests.hold(doc, authority, name, min(float(days), holds.MAX_DAYS), holder)
     except holds.HoldBuildGone:
@@ -111,21 +111,21 @@ def page(doc: Doc, path: str, text: Callable[[object], str]) -> BuildFile | None
     if asked is None:
         return None
     if asked.build is None:
-        cur = build.cur_pages(doc)
+        cur = document_store.cur_pages(doc)
         return _answer(cur / asked.name, cur.name, False)
     folder = doc.dir / asked.build
     if not folder.is_dir():
-        build_gone(asked.build, build.cur_pages(doc).name, text, "쪽 이미지")
+        build_gone(asked.build, document_store.cur_pages(doc).name, text, "쪽 이미지")
     return _answer(folder / asked.name, asked.build, True)
 
 
 def pdf(doc: Doc, query: Query, text: Callable[[object], str]) -> BuildFile:
     """The PDF of the requested page build, or its contract 404 when absent or unreadable."""
     name = build_input.parse_build_name(query)
-    path = build.build_pdf(doc, name)
+    path = document_store.build_pdf(doc, name)
     found = None if path is None else _answer(path, path.parent.name, bool(name), in_file=True)
     if found is None:
-        pdf_gone(name, build.cur_pages(doc).name, text)
+        pdf_gone(name, document_store.cur_pages(doc).name, text)
     return found
 
 

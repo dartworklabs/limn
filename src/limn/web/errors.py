@@ -5,7 +5,7 @@ HTTPError is the one exception the handler turns into an error response ({"error
 the messages are never reworded - the viewer shows English by the reason (ui_en.json `reason:<code>`). InputRejected is the value a
 boundary parser returns instead of raising. The tables below give pin-scoping refusals (limn.revisions.scope) their texts.
 Pick refusals live with the location feature; comparison worker failures live with the revision feature.
-BUILD_FAILURES gives a failed document build (limn.builds.artifacts.FailedBuild) the text its log opens with;
+BUILD_FAILURES gives a failed document build (limn.builds.values.FailedBuild) the text its log opens with;
 build_failure_log() is handed to the build the same way.
 
 A browser that opens the viewer (GET / asking for HTML) and is refused gets a short readable page instead of raw
@@ -61,7 +61,7 @@ class InputRejected(NamedTuple):
 # contract (api.md §핀 단위 변경 보기); tests pin every body and check that every refusal type has its row.
 
 
-# Why a document's build failed (limn.builds.artifacts.FailedBuild's kind) -> the text that opens its log; {detail} is the
+# Why a document's build failed (limn.builds.values.FailedBuild's kind) -> the text that opens its log; {detail} is the
 # failure's detail (the copy error, the unwritable PDF copy's OSError, the missing PDF's path, the exception's repr).
 # The log carries it into POST /api/rebuild's answer, GET /api/build's log_tail, builds.json's last.log_tail and the
 # startup refusal (docs/handbook/build-sync.md §빌드 결과). tests check that every kind has its row.

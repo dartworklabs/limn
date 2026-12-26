@@ -10,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from limn.builds import engine
-from limn.builds.artifacts import BuildConfig
 from limn.builds.completion import build_errors, finished_state
+from limn.builds.document_store import BuildConfig
 from limn.runtime.documents import Doc, RunPaths
 
 from helpers import needs_tex

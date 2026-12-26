@@ -6,7 +6,7 @@ rebuild runs that one executable first (command_build) and imports what it leave
 looks at the two files - the map's bytes and the PDF's stat - and imports them only when the map describes exactly that
 PDF (pdf_sha256). The pages are then rendered from the bytes that were checked, through the same tracked build a
 view-only PDF uses (run_tracked), and the map is published next to the PDF copy in the new page directory, so a drag on
-an older build is traced with that build's map (limn.builds.artifacts.load_build_map). Files that do not agree yet are
+an older build is traced with that build's map (limn.builds.published_maps.load_build_map). Files that do not agree yet are
 left alone - no build, no failure - and looked at again when either changes. The watch and its signature file are the
 view-only PDF's (docs/handbook/build-sync.md §보기 전용 PDF 문서).
 
@@ -28,18 +28,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypeAlias
 
-from limn.builds import artifacts as build, built_source, engine, source_parse, warm
-from limn.builds.artifacts import (
-    BuildAborted,
-    BuildConfig,
-    BuildDoc,
-    BuildFailed,
-    BuildOk,
-    BuildUnchanged,
-    OutputFailureKind,
-    PagesNotRendered,
+from limn.builds import (
+    build_history_store,
+    built_source,
+    document_store,
+    engine,
+    page_folder_store,
+    published_maps,
+    source_mtime_store,
+    source_parse,
+    warm,
 )
+from limn.builds.document_store import BuildConfig, BuildDoc
 from limn.builds.figure_map import DETAIL_TEXT_MAX, MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
+from limn.builds.values import BuildAborted, BuildFailed, BuildOk, BuildUnchanged, OutputFailureKind, PagesNotRendered
 from limn.platform.files import atomic_write, executable_in_tree, read_below, tree_part
 from limn.platform.git import git_env
 from limn.platform.process import run_logged
@@ -128,7 +130,7 @@ class MapLooks:
     Both readers keep it current: watch_signature when a tick finds the map's signature changed, and read_figure_import
     with the parse it has just checked. A deferral's settled signature is built from that same parse by the watch's own
     rule (_pair_signature), so the next tick computes exactly the settled value (pending_import). Only the map's verdict
-    is memoised - the PDF it names is resolved fresh (build.figure_pdf_named) on every tick, per document, even when the
+    is memoised - the PDF it names is resolved fresh (published_maps.figure_pdf_named) on every tick, per document, even when the
     map is unchanged, because it can name a symlink inside the folder: the same map can be made to point at a different
     target, or start pointing at one that did not exist before, without the map's own bytes (and so its signature) ever
     changing. Caching the once-resolved path would miss both. One per run (limn.builds.service.BuildRequests): a tick
@@ -214,7 +216,7 @@ def map_signature(map_read: FileRead) -> str:
 
 def _pair_signature(map_sig: str, pdf: Path | None) -> str:
     """The watch signature of a figure document from its map's signature (map_signature) and the path of the PDF that
-    map resolves to (build.figure_pdf; None when the map is rejected or names a PDF outside the folder): the map's
+    map resolves to (published_maps.figure_pdf; None when the map is rejected or names a PDF outside the folder): the map's
     signature, a bar, then the PDF's (_file_signature: NO_FILE when there is no path, or no regular file there). The one
     rule watch_signature and every deferral of read_figure_import follow, so what a deferral settles is what the next
     tick computes."""
@@ -228,7 +230,7 @@ def watch_signature(D: BuildDoc, looks: MapLooks) -> str | None:
 
     The map is read on every call - at most MAP_MAX_BYTES + 1 bytes - and parsed again only when its signature differs
     from the one looks remembers for D. The PDF is only stat'ed: its path is resolved from the (possibly memoised)
-    name the map gives on every call (build.figure_pdf_named) rather than memoised itself - the map may name a symlink inside the
+    name the map gives on every call (published_maps.figure_pdf_named) rather than memoised itself - the map may name a symlink inside the
     folder, and it can be repointed, or start existing, without the map's own signature moving; only a fresh resolve
     sees that. An atomic replacement of either file in the previous version's timestamp tick with the same size moves
     the signature (the inode, and for the map the digest too); an overwrite in place of the PDF in such a tick does
@@ -244,7 +246,7 @@ def watch_signature(D: BuildDoc, looks: MapLooks) -> str | None:
         fm = _parsed_map(got.raw)
         named = fm.pdf if fm is not None else None
         looks.remember(D, map_sig, named)
-    return _pair_signature(map_sig, build.figure_pdf_named(D, named) if named is not None else None)
+    return _pair_signature(map_sig, published_maps.figure_pdf_named(D, named) if named is not None else None)
 
 
 def import_due(now: str | None, settled: str | None, missing_pages: bool, rejected: bool = False) -> bool:
@@ -289,7 +291,7 @@ def read_figure_import(D: BuildDoc, looks: MapLooks | None = None) -> FigureImpo
     if isinstance(parsed, MapRejected):
         detail = "%s: %s" % (parsed.reason, parsed.detail)
         return ImportDeferred("map_rejected", detail, _pair_signature(map_sig, None))
-    pdf = build.figure_pdf(D, parsed)
+    pdf = published_maps.figure_pdf(D, parsed)
     if pdf is None:
         return ImportDeferred("pdf_outside", _map_text(parsed.pdf), _pair_signature(map_sig, None))
     seen = _pair_signature(map_sig, pdf)  # stat before the open, so a change after it is looked at again
@@ -473,7 +475,7 @@ def files_changed(D: BuildDoc, looks: MapLooks, dpi: int, *, first: bool) -> boo
     signature (watch_signature) differs from the one settled, or, at startup (first), D has no page images at dpi and
     the settled signature is not a rejection. It only reads, so the watch asks it without the build lock and takes the
     lock for pending_import only when it is True."""
-    missing_pages = first and not build.has_images_at(build.cur_pages(D), dpi)
+    missing_pages = first and not page_folder_store.has_images_at(document_store.cur_pages(D), dpi)
     return import_due(watch_signature(D, looks), settled_signature(D), missing_pages, settled_rejected(D))
 
 
@@ -539,14 +541,14 @@ def matches_registration(D: BuildDoc, pages: Path) -> bool:
     A path-bound match proves this registration's last good import even during a partial export. A legacy hash
     proves only the contents, so both live files must still form that exact pair. Never settle the live files here.
     """
-    published_map = read_below(pages, build.FIGMAP_NAME, MAP_MAX_BYTES)
+    published_map = read_below(pages, published_maps.FIGMAP_NAME, MAP_MAX_BYTES)
     if published_map is None:
         return False
     published_pdf = read_below(pages, D.pdf_name, PDF_MAX_BYTES)
     if published_pdf is None:
         return False
     pair_hash = figure_src_hash(published_pdf, published_map)
-    history = build.load_builds(D)
+    history = build_history_store.load_builds(D)
     if source_parse.publication_matches(history, pages.name, registered_figure_hash(D, pair_hash)):
         return True
     if not source_parse.publication_matches(history, pages.name, pair_hash):
@@ -571,12 +573,12 @@ def local_publication(D: BuildDoc, looks: MapLooks, deadline: float) -> LocalPub
         case ImportDeferred():
             return "unknown"
         case FigureImport() as pair:
-            if build.last_build_failed(D) or settled_rejected(D):
+            if document_store.last_build_failed(D) or settled_rejected(D):
                 return "unknown"
-            pages = build.cur_pages(D)
-            if not build.count_folder_pages(pages):
+            pages = document_store.cur_pages(D)
+            if not page_folder_store.count_folder_pages(pages):
                 return "pending"
-            for name, expected in ((build.FIGMAP_NAME, pair.map_raw), (D.pdf_name, pair.pdf_raw)):
+            for name, expected in ((published_maps.FIGMAP_NAME, pair.map_raw), (D.pdf_name, pair.pdf_raw)):
                 if time.monotonic() >= deadline:
                     return "unknown"
                 path = pages / name
@@ -648,7 +650,7 @@ def render_figure_doc(
     """The 'build' of figure document D from a verified pair, the figure counterpart of engine.render_pdf_doc. The PDF
     and map bytes are staged in D's state folder (STAGE_DIR), the pages are rendered from the staged PDF at cfg.dpi
     (engine.render_pages), and the new page directory holds the PDF copy (D.pdf_name), the map copy
-    (limn.builds.artifacts.FIGMAP_NAME) and the source record (limn.builds.built_source.SOURCE_NAME: the lines of the
+    (limn.builds.published_maps.FIGMAP_NAME) and the source record (limn.builds.built_source.SOURCE_NAME: the lines of the
     scripts the map names, source_record); then pages.cur moves to it (engine.commit_pages). The signature is settled
     after the commit, or after a failed render, so a pair that cannot be rendered is retried only when a file changes.
     src_hash binds the pair to this registration. head is the commit head.txt names (a build command's start, _import_built);
@@ -665,8 +667,8 @@ def render_figure_doc(
     try:
         stage.mkdir(parents=True)
         (stage / D.pdf_name).write_bytes(ready.pdf_raw)
-        (stage / build.FIGMAP_NAME).write_bytes(ready.map_raw)
-        companions = [stage / build.FIGMAP_NAME]
+        (stage / published_maps.FIGMAP_NAME).write_bytes(ready.map_raw)
+        companions = [stage / published_maps.FIGMAP_NAME]
         record = source_record(D, cfg.state, ready.figure_map)
         if record is not None:
             (stage / built_source.SOURCE_NAME).write_text(record, encoding="utf-8")
@@ -715,13 +717,13 @@ def _kept_build(D: BuildDoc, dpi: int, pair_hash: str) -> tuple[str, int, str] |
 
     Startup already withheld other registrations. A legacy fingerprint still identifies the pair for an unchanged
     command run, so retaining it avoids a needless reimport and a change of the pins' estimation basis."""
-    cur = build.cur_pages(D)
-    if not build.has_images_at(cur, dpi):
+    cur = document_store.cur_pages(D)
+    if not page_folder_store.has_images_at(cur, dpi):
         return None
-    history = build.load_builds(D)
+    history = build_history_store.load_builds(D)
     for fingerprint in (registered_figure_hash(D, pair_hash), pair_hash):
         if warm.keeps_pages(history, cur.name, fingerprint):
-            return cur.name, len(build.page_list(cur, dpi)), fingerprint
+            return cur.name, len(page_folder_store.page_list(cur, dpi)), fingerprint
     return None
 
 
@@ -741,7 +743,7 @@ def _import_built(
         settle(D, ready.signature)
         name, pages, src_hash = kept
         kept_head = engine.keep_head(D, head)
-        mtime = build.src_mtime(D, cfg.state, force=True)
+        mtime = source_mtime_store.src_mtime(D, cfg.state, force=True)
         return BuildUnchanged(round(time.time() - t0, 1), None, mtime, src_hash, kept_head, name, pages)
     result = render_figure_doc(D, cfg, ready, head)
     elapsed = round(time.time() - t0, 1)
@@ -795,7 +797,7 @@ def command_build(
         return BuildFailed(kind, detail, output, [], round(time.time() - t0, 1), None, None, None)
 
     head = engine.checked_out_head(D)
-    build.state_update(D, phase=COMMAND_PHASE)
+    document_store.state_update(D, phase=COMMAND_PHASE)
     exe = executable_in_tree(command, manuscript, cfg.state)
     if exe is None:
         finish_command_run(D, head, command)

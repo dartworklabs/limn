@@ -33,11 +33,11 @@ from pathlib import Path
 from unittest import mock
 
 from limn.administration import serve_documents as startup_documents
-from limn.builds import artifacts as limn_build, engine as build_engine
+from limn.builds import build_history_store, document_store, engine as build_engine, page_folder_store, published_maps
 from limn.builds.answer import diet_log
-from limn.builds.artifacts import BuildAborted, BuildBusy, BuildOk, BuildOkWithErrors, BuildStarted
-from limn.builds.figure_map import FigureMap, MapRejected
+from limn.builds.figure_map import FigureMap, MapRejected, parse_map
 from limn.builds.service import BuildRequests
+from limn.builds.values import BuildAborted, BuildBusy, BuildOk, BuildOkWithErrors, BuildStarted
 from limn.pins.editing import input as editing_input
 from limn.pins.lifecycle import input as lifecycle_input
 from limn.pins.lifecycle.rules import CloseRequest
@@ -621,20 +621,20 @@ class OverlapRoutes(Base):
         resolved against, also for an older build still on screen; a vanished build is flagged, a bad name refused."""
         res = ps.APP.build_requests.build_all(ps.APP.docs[0])
         self.assertIsInstance(res, BuildOk)
-        pages = limn_build.page_list(limn_build.cur_pages(ps.APP.docs[0]), ps.APP.C.dpi)
+        pages = page_folder_store.page_list(document_store.cur_pages(ps.APP.docs[0]), ps.APP.C.dpi)
         self.assertTrue(pages)
         p = pages[0]
         d = pick({"page": 1, "x0": 0, "y0": 0, "x1": p["pt_w"], "y1": p["pt_h"] * 0.4})
         self.assertNotIn("error", d)
         self.assertIn("quote", d)
         self.assertIn("overlaps", d)
-        self.assertEqual(d["pdf_build"], limn_build.cur_pages(ps.APP.docs[0]).name)
+        self.assertEqual(d["pdf_build"], document_store.cur_pages(ps.APP.docs[0]).name)
         # if the screen shows an old build, it's resolved against that build and its name is returned (a drag made right after a rebuild, before the screen updates).
-        b1 = limn_build.cur_pages(ps.APP.docs[0]).name
+        b1 = document_store.cur_pages(ps.APP.docs[0]).name
         # a forced rebuild (an unchanged one keeps the build on screen) within the same second still gets a page
         # directory of its own (test_build.Outcomes)
         self.assertEqual(type(ps.APP.build_requests.build_all(ps.APP.docs[0], force=True)), BuildOk)
-        self.assertNotEqual(limn_build.cur_pages(ps.APP.docs[0]).name, b1)
+        self.assertNotEqual(document_store.cur_pages(ps.APP.docs[0]).name, b1)
         d2 = pick({"page": 1, "x0": 0, "y0": 0, "x1": p["pt_w"], "y1": p["pt_h"] * 0.4, "pdf_build": b1})
         self.assertEqual(d2["pdf_build"], b1)
         gone = pick({"page": 1, "x0": 0, "y0": 0, "x1": 10, "y1": 10, "pdf_build": "pages-19990101000000"})
@@ -1051,7 +1051,7 @@ class ProcessRuntime(Base):
         """A run started without --doc has the manuscript watch too: prepare() starts it on the run's stop event,
         and stop() ends it with the other watches."""
         doc = ps.APP.docs[0]
-        pages = limn_build.cur_pages(doc)  # cached pages, so that --no-build skips TeX
+        pages = document_store.cur_pages(doc)  # cached pages, so that --no-build skips TeX
         pages.mkdir(parents=True, exist_ok=True)
         (pages / doc.pdf_name).write_bytes(minimal_pdf())
         (pages / "page-1.png").write_bytes(blank_png(10, 10))
@@ -1086,8 +1086,8 @@ class ProcessRuntime(Base):
         self.assertIsNone(fresh.prepare(None, True))
 
         restored = fresh.docs[0]
-        self.assertEqual(limn_build.cur_pages(restored), pages)
-        entry = limn_build.load_builds(restored)["by"]["pages"]
+        self.assertEqual(document_store.cur_pages(restored), pages)
+        entry = build_history_store.load_builds(restored)["by"]["pages"]
         self.assertTrue(entry["seeded"])
         self.assertIsNone(entry["finished_at"])
 
@@ -1451,7 +1451,7 @@ class FigureMapLookups(Base):
         """A LaTeX document has no map even when a file of the map's name sits in its page directory, and the cache
         was not asked."""
         (self.ms.dir / "pages-20260926100000").mkdir(parents=True)
-        (self.ms.dir / "pages-20260926100000" / limn_build.FIGMAP_NAME).write_text(
+        (self.ms.dir / "pages-20260926100000" / published_maps.FIGMAP_NAME).write_text(
             json.dumps(helpers_figure.b2_map()), encoding="utf-8"
         )
         self.assertIsNone(ps.APP.assembly.builds.pins.elements(self.ms))
@@ -1476,14 +1476,14 @@ class FigureMapLookups(Base):
         self.assertIsNone(ps.APP.element_follower("ms"))
         helpers_figure.write_build(self.fig, "pages-20260926120000", None)
         self.assertIsNone(ps.APP.element_follower("fig"))
-        (self.fig.dir / "pages-20260926120000" / limn_build.FIGMAP_NAME).write_text("not json", encoding="utf-8")
+        (self.fig.dir / "pages-20260926120000" / published_maps.FIGMAP_NAME).write_text("not json", encoding="utf-8")
         self.assertIsInstance(ps.APP.RT.figure_maps.get(self.fig, "pages-20260926120000"), MapRejected)
         self.assertIsNone(ps.APP.element_follower("fig"))
 
     def test_the_pdf_a_region_pin_records_is_read_through_the_runs_cache(self):
         """Two document_facts of the figure document (one per request) name the map's PDF with one parse of the copy
         between them: the run's cache is what they read the map through."""
-        with mock.patch.object(limn_build, "parse_map", wraps=limn_build.parse_map) as parsed:
+        with mock.patch.object(published_maps, "parse_map", wraps=parse_map) as parsed:
             first = ps.APP.document_facts(self.fig).pdf
             second = ps.APP.document_facts(self.fig).pdf
         self.assertEqual(first, (self.src / "figs" / "out" / "figures.pdf").resolve())
@@ -1593,14 +1593,14 @@ class MultiDoc(Base):
     def test_state_layout_per_doc(self):
         self.assertEqual(self.ms.dir, ps.APP.C.state / "docs" / "ms")
         self.assertEqual(self.rv.dir, ps.APP.C.state / "docs" / "rv")
-        self.assertEqual(limn_build.cur_pages(self.rrd), ps.APP.C.state / "docs" / "rr" / "pages")
+        self.assertEqual(document_store.cur_pages(self.rrd), ps.APP.C.state / "docs" / "rr" / "pages")
         self.assertEqual(ps.APP.C.pins_jsonl, ps.APP.C.state / "pins.jsonl")  # one pin store shared across documents
 
     def test_single_doc_mode_keeps_legacy_paths(self):
         ps.APP.set_docs(None)
         self.assertEqual(len(ps.APP.docs), 1)
         self.assertTrue(ps.APP.docs[0].legacy)
-        self.assertEqual(limn_build.cur_pages(ps.APP.docs[0]), ps.APP.C.state / "pages")
+        self.assertEqual(document_store.cur_pages(ps.APP.docs[0]), ps.APP.C.state / "pages")
         self.assertEqual(ps.APP.docs[0].build, ps.APP.C.build)
         self.assertEqual(ps.APP.docs[0].paths, ps.APP.C.paths)  # the frozen run paths it was made with
         pid = self.add()
@@ -1875,8 +1875,8 @@ class MultiDoc(Base):
                     break
                 time.sleep(0.05)
         self.assertFalse(self.ms.lock.locked() or self.rrd.lock.locked())
-        self.assertEqual(limn_build.state_snapshot(self.ms)["state"], "fail")
-        self.assertEqual(limn_build.state_snapshot(self.rv)["state"], "idle")  # build state is per-document too
+        self.assertEqual(document_store.state_snapshot(self.ms)["state"], "fail")
+        self.assertEqual(document_store.state_snapshot(self.rv)["state"], "idle")  # build state is per-document too
 
     def test_git_pull_is_shared_across_docs(self):
         """With several documents one pull serves the builds within the share window (shared=True); a single document
@@ -1905,8 +1905,8 @@ class MultiDoc(Base):
         self.assertTrue(build_engine.pdf_changed(rv))  # not rendered yet
         res = ps.APP.build_requests.tracked(rv)
         self.assertIsInstance(res, BuildOk, res)
-        first = limn_build.cur_pages(rv).name
-        self.assertTrue((limn_build.cur_pages(rv) / "review.pdf").is_file())
+        first = document_store.cur_pages(rv).name
+        self.assertTrue((document_store.cur_pages(rv) / "review.pdf").is_file())
         self.assertFalse(build_engine.pdf_changed(rv))
         self.assertFalse(
             build_engine.refresh_pdf_doc(rv, ps.APP.build_requests.build_async)
@@ -1917,11 +1917,11 @@ class MultiDoc(Base):
         # a render within the same second still gets a page directory of its own (test_build.Outcomes)
         res = ps.APP.build_requests.tracked(rv)
         self.assertIsInstance(res, BuildOk)
-        self.assertNotEqual(limn_build.cur_pages(rv).name, first)
-        self.assertEqual(limn_build.state_snapshot(rv)["seq"], 2)
-        b = limn_build.load_builds(rv)["by"]
+        self.assertNotEqual(document_store.cur_pages(rv).name, first)
+        self.assertEqual(document_store.state_snapshot(rv)["seq"], 2)
+        b = build_history_store.load_builds(rv)["by"]
         # the source of location estimation
-        self.assertNotEqual(b[first]["src_hash"], b[limn_build.cur_pages(rv).name]["src_hash"])
+        self.assertNotEqual(b[first]["src_hash"], b[document_store.cur_pages(rv).name]["src_hash"])
 
 
 # ---------------------------------------------------------------- estimated time to finish (eta_min) — server/pins.md/viewer display

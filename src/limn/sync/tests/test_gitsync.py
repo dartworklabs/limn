@@ -23,8 +23,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as limn_build, engine as build_engine
-from limn.builds.artifacts import BuildOk
+from limn.builds import build_history_store, document_store, engine as build_engine, source_mtime_store
+from limn.builds.values import BuildOk
 from limn.platform import git as gitrun
 from limn.platform.process import end_group
 from limn.runtime.documents import Doc
@@ -1085,8 +1085,8 @@ class Watch(unittest.TestCase):
         self.pdf = FakeDoc(root / "pdf", builds_from_source=False)
         self.docs = [self.ms, self.hl, self.pdf]
         self.started = []
-        self.last_failed = limn_build.last_build_failed
-        self.built_head = lambda doc: limn_build.read_head(doc) or ""
+        self.last_failed = document_store.last_build_failed
+        self.built_head = lambda doc: document_store.read_head(doc) or ""
 
     def tearDown(self):
         """Remove the folder."""
@@ -1231,8 +1231,8 @@ class WatchFigureCommand(unittest.TestCase):
         self.plain = FakeDoc(root / "plain", builds_from_source=False, built="aaaaaaa")
         self.docs = [self.ms, self.fig, self.plain]
         self.started = []
-        self.last_failed = limn_build.last_build_failed
-        self.built_head = lambda doc: limn_build.read_head(doc) or ""
+        self.last_failed = document_store.last_build_failed
+        self.built_head = lambda doc: document_store.read_head(doc) or ""
         self.due = {self.fig}  # the figure documents whose command is due
 
     def once(self, watch, outcome):
@@ -1367,7 +1367,7 @@ class GitPullBuildIntegration(Base):
         # the temporary manuscript from Base.setUp() isn't a git repo — verify not_git actually triggers.
         self.assertEqual(res.pull, {"state": "skipped", "reason": "not_git", "head_before": None, "head_after": None})
         self.assertEqual(res.head, ps.APP.C.state.joinpath("head.txt").read_text().strip())
-        snap = limn_build.state_snapshot(ps.APP.docs[0])
+        snap = document_store.state_snapshot(ps.APP.docs[0])
         self.assertEqual(snap.get("pull"), res.pull)
         self.assertEqual(snap.get("head"), res.head)
 
@@ -1402,8 +1402,8 @@ class GitPullBuildIntegration(Base):
         m = ps.APP.document_views.meta(ps.APP.docs[0], dict(LOCAL_ACTOR), light=True)
         self.assertIs(m["stale_build"], False)
         self.assertAlmostEqual(
-            limn_build.read_built_src_mtime(ps.APP.docs[0]),
-            limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True),
+            document_store.read_built_src_mtime(ps.APP.docs[0]),
+            source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True),
             delta=1.0,
         )
 
@@ -1515,10 +1515,10 @@ class AutomaticMainSync(UpstreamCheckout):
             self.assertEqual(out["state"], "updating")
             self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
             self.assertEqual(self.main.read_text(), (self.upstream / "main.tex").read_text())
-            self.assertEqual([limn_build.state_snapshot(d)["state"] for d in docs], ["running", "running", "idle"])
-        self.assertEqual([limn_build.load_builds(d)["seq"] for d in docs], [1, 1, 0])
+            self.assertEqual([document_store.state_snapshot(d)["state"] for d in docs], ["running", "running", "idle"])
+        self.assertEqual([build_history_store.load_builds(d)["seq"] for d in docs], [1, 1, 0])
         for doc in docs[:2]:
-            self.assertEqual(limn_build.load_builds(doc)["last"]["state"], "fail")
+            self.assertEqual(build_history_store.load_builds(doc)["last"]["state"], "fail")
             self.assertEqual((doc.dir / "build.log").read_text(), "controlled compiler failure")
         self.assertFalse((docs[2].dir / "builds.json").exists())
 
@@ -1530,10 +1530,10 @@ class AutomaticMainSync(UpstreamCheckout):
         with self._held_compiler():
             out = ps.APP.sync_service.once()
             self.assertEqual(out["state"], "updating")
-            self.assertEqual(limn_build.state_snapshot(doc)["state"], "running")
+            self.assertEqual(document_store.state_snapshot(doc)["state"], "running")
             self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
-        self.assertEqual(limn_build.load_builds(doc)["seq"], 1)
-        self.assertEqual(limn_build.load_builds(doc)["last"]["state"], "fail")
+        self.assertEqual(build_history_store.load_builds(doc)["seq"], 1)
+        self.assertEqual(build_history_store.load_builds(doc)["last"]["state"], "fail")
 
     def test_dirty_checkout_is_visible_and_never_rebuilt(self):
         """A dirty checkout stays untouched, reports its refusal in meta, and creates no build history."""
@@ -1544,10 +1544,10 @@ class AutomaticMainSync(UpstreamCheckout):
         with self._held_compiler():
             out = ps.APP.sync_service.once()
             self.assertEqual(out["state"], "blocked")
-            self.assertEqual(limn_build.state_snapshot(ps.APP.docs[0])["state"], "idle")
+            self.assertEqual(document_store.state_snapshot(ps.APP.docs[0])["state"], "idle")
         self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
         self.assertEqual(self.main.read_text(), content)
-        self.assertEqual(limn_build.load_builds(ps.APP.docs[0])["seq"], 0)
+        self.assertEqual(build_history_store.load_builds(ps.APP.docs[0])["seq"], 0)
         self.assertFalse((ps.APP.docs[0].dir / "builds.json").exists())
         self.assertEqual(
             ps.APP.document_views.meta(ps.APP.docs[0], dict(LOCAL_ACTOR), light=True)["sync"]["reason"], "dirty"
@@ -1562,9 +1562,9 @@ class AutomaticMainSync(UpstreamCheckout):
         with self._held_compiler():
             out = ps.APP.sync_service.once()
             self.assertEqual((out["state"], out["reason"]), ("blocked", "not_main"))
-            self.assertEqual(limn_build.state_snapshot(ps.APP.docs[0])["state"], "idle")
+            self.assertEqual(document_store.state_snapshot(ps.APP.docs[0])["state"], "idle")
         self.assertEqual(self._git(self.src, "rev-parse", "HEAD"), head)
-        self.assertEqual(limn_build.load_builds(ps.APP.docs[0])["seq"], 0)
+        self.assertEqual(build_history_store.load_builds(ps.APP.docs[0])["seq"], 0)
 
     def test_updating_clears_when_pdf_reaches_synced_head(self):
         """An "updating" status turns "current" once the PDF was built from the pulled commit."""

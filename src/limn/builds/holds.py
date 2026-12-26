@@ -1,7 +1,7 @@
 """Build holds: keep one build's reverse-mapping material alive past the current + previous retention.
 
 A viewer that caches a document for offline use asks the server (POST /api/hold) to keep the build its pins will be
-drawn on. engine.commit_pages then slims a held directory (artifacts.slim_pages) instead of deleting it, so a pin
+drawn on. engine.commit_pages then slims a held directory (page_folder_store.slim_pages) instead of deleting it, so a pin
 queued offline still resolves on that build after later rebuilds. The holds live in <document state>/holds.json:
 
     {"<build name>": {"until": "<ISO 8601 with offset>", "at": "<ISO 8601>", "by": "<login>",
@@ -23,7 +23,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from limn.builds.artifacts import BuildDoc, valid_build_name
+from limn.builds.build_history_parse import valid_build_name
+from limn.builds.document_store import BuildDoc
 from limn.platform.files import atomic_write
 
 HOLDS_NAME = "holds.json"

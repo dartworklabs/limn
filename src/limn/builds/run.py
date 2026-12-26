@@ -7,11 +7,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, TypeVar
 
-from limn.builds import artifacts as build, engine
-from limn.builds.artifacts import (
+from limn.builds import build_history_store, document_store, engine, page_folder_store, source_mtime_store
+from limn.builds.completion import compiled_mtime, kept_publication, project_completion
+from limn.builds.document_store import BuildDoc
+from limn.builds.values import (
     BuildAborted,
     BuildBusy,
-    BuildDoc,
     BuildOk,
     BuildOkWithErrors,
     BuildStarted,
@@ -20,7 +21,6 @@ from limn.builds.artifacts import (
     FinishedBuild,
     ViewOnlyNoRebuild,
 )
-from limn.builds.completion import compiled_mtime, kept_publication, project_completion
 from limn.platform.effects import changed, require_writer
 from limn.runtime.documents import DocKind
 
@@ -72,15 +72,15 @@ def needs_build(D: BuildDoc, no_build: bool, dpi: int) -> bool:
     if D.watches_files:
         if engine.pdf_changed(D):
             return True
-        if D.withheld_pages is not None and build.last_build_failed(D):
+        if D.withheld_pages is not None and document_store.last_build_failed(D):
             return False
-        return not build.has_images_at(build.cur_pages(D), dpi)
+        return not page_folder_store.has_images_at(document_store.cur_pages(D), dpi)
     return not no_build or not has_pages(D, dpi)
 
 
 def has_pages(D: BuildDoc, dpi: int) -> bool:
     """Whether D has a PDF and page images to show now; pages withheld at startup are not."""
-    return build.cur_pdf(D).exists() and bool(build.page_list(build.cur_pages(D), dpi))
+    return document_store.cur_pdf(D).exists() and bool(page_folder_store.page_list(document_store.cur_pages(D), dpi))
 
 
 def command_due_at_startup(D: BuildDoc, no_build: bool, dpi: int, due: Callable[[], bool]) -> bool:
@@ -91,9 +91,9 @@ def command_due_at_startup(D: BuildDoc, no_build: bool, dpi: int, due: Callable[
     use, limn.builds.figure.command_due) - as a LaTeX document is rebuilt at startup when its PDF lags the checkout.
     Otherwise --no-build skips the command and the startup import rules apply. Reads the map's presence, the page
     directory on screen and the restored build state, and asks due only when it gets that far."""
-    if not no_build or not D.main.is_file() or not build.page_list(build.cur_pages(D), dpi):
+    if not no_build or not D.main.is_file() or not page_folder_store.page_list(document_store.cur_pages(D), dpi):
         return True
-    return build.last_build_failed(D) or due()
+    return document_store.last_build_failed(D) or due()
 
 
 def build_now(
@@ -149,7 +149,7 @@ def build_in_background(
         return BuildBusy()
     try:
         _forget_unchanged(D)
-        build.state_update(D, state="running", phase="copy", started_at=started_at, start_ts=time.time())
+        document_store.state_update(D, state="running", phase="copy", started_at=started_at, start_ts=time.time())
     except BaseException:
         try:
             with D.bstate_lock:
@@ -206,7 +206,7 @@ def run_tracked(
     with D.bstate_lock:
         last_s = D.bstate.get("last_s")
         D.bstate.pop("unchanged", None)
-    build.state_update(
+    document_store.state_update(
         D,
         state="running",
         phase="copy",
@@ -219,7 +219,7 @@ def run_tracked(
     src_mtime_at_start: float | None = None
     res: FinishedBuild
     try:
-        src_mtime_at_start = build.src_mtime(D, state_dir, force=True)
+        src_mtime_at_start = source_mtime_store.src_mtime(D, state_dir, force=True)
         res = compile_step()
     except Exception as e:  # noqa: BLE001 — must not stay stuck at running even if the build dies
         res = BuildAborted("crashed", repr(e))
@@ -228,7 +228,7 @@ def run_tracked(
     src_mtime_for_build = src_mtime_at_start if compiled is None else compiled
     try:
         if isinstance(res, BuildOk | BuildOkWithErrors | BuildUnchanged):
-            build.write_built_src_mtime(D, state_dir, src_mtime_for_build)
+            source_mtime_store.write_built_src_mtime(D, state_dir, src_mtime_for_build)
         if isinstance(res, BuildUnchanged):
             keep_build(D, res)
         else:
@@ -249,11 +249,11 @@ def _forget_unchanged(D: BuildDoc) -> None:
 
 def keep_build(D: BuildDoc, res: BuildUnchanged) -> None:
     """An unchanged rebuild finished (docs/handbook/build-sync.md §따뜻한 LaTeX와 변경 없는 재빌드): the kept build's
-    baseline moves to the mtime this rebuild compiled (build.confirm_build), and D's build state reads ok with
+    baseline moves to the mtime this rebuild compiled (build_history_store.confirm_build), and D's build state reads ok with
     unchanged true (completion.kept_publication). Nothing is counted: no history entry, no seq, no last."""
-    build.confirm_build(D, res.build, res.src_mtime)
+    build_history_store.confirm_build(D, res.build, res.src_mtime)
     finished_at = datetime.now().astimezone().isoformat(timespec="seconds")
-    build.state_update(D, **kept_publication(res, finished_at, build.read_built_at(D)))
+    document_store.state_update(D, **kept_publication(res, finished_at, document_store.read_built_at(D)))
 
 
 def finish_build(D: BuildDoc, res: FinishedBuild, src_mtime_for_build: float | None, describe: Describe) -> None:
@@ -279,5 +279,5 @@ def finish_build(D: BuildDoc, res: FinishedBuild, src_mtime_for_build: float | N
     with D.bstate_lock:
         started_at = D.bstate.get("started_at")
     completion = project_completion(res, finished_at, started_at, src_mtime_for_build, log)
-    seq = build.record_build(D, completion.last, completion.entry)
-    build.state_update(D, **completion.publication(seq, build.read_built_at(D)))
+    seq = build_history_store.record_build(D, completion.last, completion.entry)
+    document_store.state_update(D, **completion.publication(seq, document_store.read_built_at(D)))

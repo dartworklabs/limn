@@ -4,7 +4,7 @@ import os
 import re
 from typing import NamedTuple
 
-from limn.builds.artifacts import valid_build_name
+from limn.builds.build_history_parse import valid_build_name
 from limn.web.parse import Query, parse_flag, query_first
 
 # The page image names a completed build writes. A path can contain extra components, as the existing route did.
