@@ -1050,14 +1050,19 @@ probe_auth() {
     fi
 }
 
+# ask_local <curl argument>... — curl to a server on this machine: silent, 5 s at most, and never through a proxy of the
+# environment (http_proxy, all_proxy), which has no way to this machine's loopback and would be handed the agent token.
+ask_local() {
+    curl -s -m 5 --noproxy '*' "$@" 2> /dev/null
+}
 # probe_code <local port> [token] — HTTP code of a read-only route. The token goes to curl on stdin (-H @-), never
 # on its command line, where other accounts could read it (ps).
 probe_code() {
     local url="http://127.0.0.1:$1/api/meta?light=1"
     if [[ -n "${2:-}" ]]; then
-        curl -s -o /dev/null -m 5 -w '%{http_code}' -H @- "$url" 2> /dev/null <<< "Authorization: Bearer $2" || true
+        ask_local -o /dev/null -w '%{http_code}' -H @- "$url" <<< "Authorization: Bearer $2" || true
     else
-        curl -s -o /dev/null -m 5 -w '%{http_code}' "$url" 2> /dev/null || true
+        ask_local -o /dev/null -w '%{http_code}' "$url" || true
     fi
 }
 http_code() { # http_code <name> <local port> — probe_code, with the token file's token when probe_auth sends it
