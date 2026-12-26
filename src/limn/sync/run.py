@@ -611,14 +611,14 @@ class SyncWatch:
             self.record.update(out)
         if out["state"] in ("updated", "current"):
             head = out.get("head_after") or ""
-            for D in source_docs:
+            for doc in source_docs:
                 due = (
-                    needs_rebuild(outcome, head, built_head(D)) and worth_building(D)
-                    if D.builds_from_source
-                    else needs_figure_build(outcome, command_due(D))
+                    needs_rebuild(outcome, head, built_head(doc)) and worth_building(doc)
+                    if doc.builds_from_source
+                    else needs_figure_build(outcome, command_due(doc))
                 )
                 if due:
-                    start_build(D)
+                    start_build(doc)
                     out["state"] = "updating"
             if out["state"] == "updating":
                 with self.lock:

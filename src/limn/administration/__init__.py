@@ -1,7 +1,8 @@
 """Public operations and values owned by the administration capability."""
 
-from importlib import import_module
 from typing import TYPE_CHECKING
+
+from limn.platform.on_demand import load_contract
 
 if TYPE_CHECKING:
     from .command_help_parse import command_help as command_help
@@ -90,7 +91,4 @@ _EXPORTS = {
 
 def __getattr__(name: str) -> object:
     """Load only the requested public operation without initializing unrelated adapters."""
-    if name not in _EXPORTS:
-        raise AttributeError(name)
-    module, symbol = _EXPORTS[name]
-    return getattr(import_module(f".{module}", __name__), symbol)
+    return load_contract(__name__, _EXPORTS, name)

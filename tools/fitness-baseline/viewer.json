@@ -1,7 +1,6 @@
 {
   "viewer/assemble.py": {
-    "role-unknown": 1,
-    "isinstance": 5
+    "role-unknown": 1
   },
   "viewer/mark.py": {
     "role-unknown": 1,

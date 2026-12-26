@@ -54,7 +54,7 @@ UNREAD_TEXTS: Mapping[type[HistoryUnread], str] = {
 }
 
 
-def revision_refused(result: RevisionRefusal) -> NoReturn:
+def revision_refused(result: RevisionRefusal | ScopeRefusal) -> NoReturn:
     """The HTTP answer to every refusal of the revision routes (GET /api/revision-diff|-build|-pdf, POST
     /api/revision-build), with the statuses and bodies of the agent contract; a pin-scoping refusal through
     SCOPE_REJECTIONS."""

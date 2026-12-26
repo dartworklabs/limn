@@ -109,9 +109,10 @@ def parse_revision_build(d: Json) -> RevisionQuery | InputRejected:
     unlike the query's empty base=), never together with pin."""
     if set(d) - REVISION_BUILD_FIELDS:
         return InputRejected("허용되지 않는 비교 PDF 요청 필드입니다.", "unknown_fields")
-    if "pin" in d and not is_int(d["pin"]):
+    named: object = d.get("pin")
+    if "pin" in d and not is_int(named):
         return InputRejected("pin 은 핀 번호(양의 정수)여야 합니다.", "bad_pin")
-    pin = parse_pin_param(d.get("pin"))
+    pin = parse_pin_param(named)
     if isinstance(pin, InputRejected):
         return pin
     commit = parse_commit(d.get("commit"))
@@ -119,7 +120,7 @@ def parse_revision_build(d: Json) -> RevisionQuery | InputRejected:
         return commit
     if "base" not in d:
         return RevisionQuery(commit, pin)
-    base = d["base"]  # in a body, a named base is a range: null and "" are refused, never read as absent
+    base: object = d.get("base")  # in a body, a named base is a range: null and "" are refused, never read as absent
     if not isinstance(base, str) or not REVISION_ID_RE.fullmatch(base):
         return InputRejected("올바른 기준 커밋 ID가 아닙니다.", "bad_commit")
     return _combined(commit, pin, base)

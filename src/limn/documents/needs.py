@@ -8,7 +8,7 @@ that they match. Every member is read-only, so a frozen value satisfies it and n
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 from limn.runtime.documents import Doc
 
@@ -44,12 +44,12 @@ class BuildSummary(Protocol):
     sizes, build stamps - when meta is first asked for, so a read that reports the brief alone does not pay for it."""
 
     @property
-    def brief(self) -> dict[str, Any]:
+    def brief(self) -> dict[str, object]:
         """The document's /api/docs entry without its open-pin count, keys in contract order."""
         ...
 
     @property
-    def meta(self) -> dict[str, Any]:
+    def meta(self) -> dict[str, object]:
         """The build facts of /api/meta: pages, built_at, head, building, stale_build, src_mtime, build_src_mtime,
         pages_build, build_seq, last_build and build."""
         ...

@@ -87,7 +87,6 @@ def run_instances(args: Sequence[str]) -> int:
         print("limn: bash is required", file=sys.stderr)
         return 1
     os.execve(bash, [bash, str(HERE / "administration" / "instances.sh"), *args], instances_env())
-    return 1  # not reached
 
 
 def own_listener(port: int) -> bool:
