@@ -97,6 +97,15 @@ def own_listener(port: int) -> bool:
     return asked.returncode == 0
 
 
+def state_check(state: Path) -> list[str]:
+    """What is wrong with a state folder, as lines for a person; none when nothing is. `limn status` prints them
+    (instance_inspection.sh)."""
+    from limn.administration import state_troubles, trouble_lines
+    from limn.pins import pin_folder_troubles
+
+    return trouble_lines(state_troubles(state, pin_folder_troubles))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """The `limn` entry point -> exit status. serve, demo, doctor, version, migrate, auto-update, wait, para, skill, token
     and member run here in Python; every other command execs instances.sh (so this returns only for those). -h or --help
@@ -139,9 +148,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if cmd == "doctor":
         from limn.administration import CliError, cmd_doctor
         from limn.builds import container_office, container_poppler, container_tex
+        from limn.pins import pin_folder_troubles
 
         try:
-            return cmd_doctor(args[1:], own_listener, container_tex, container_office, container_poppler)
+            return cmd_doctor(
+                args[1:], own_listener, container_tex, container_office, container_poppler, pin_folder_troubles
+            )
         except (CliError, ValueError, OSError) as e:
             print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1

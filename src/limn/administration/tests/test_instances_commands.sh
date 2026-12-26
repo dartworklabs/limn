@@ -344,6 +344,16 @@ chmod +x "$T/notailscaled/tailscale"
 chk "status says that no tailnet entry leads to the instance" "'$PV' status off-t | has -F '(serve: none)'"
 chk "...but not when tailscale does not answer, or not in time" \
     "PATH='$T/notailscaled:$PATH' '$PV' status off-t 2>/dev/null | has -F '(serve: unknown, tailscale does not answer)' && STUB_TS_HANG=1 ends_in 25 '$PV' status off-t 2>/dev/null | has -F '(serve: unknown'"
+mkdir -p "$T/data/off-t"
+chk "status says nothing below the state folder when nothing is wrong with it" \
+    "'$PV' status off-t 2>&1 | grep -A1 '^  state ' | tail -1 | has -v '!'"
+printf '7' > "$T/data/off-t/pins.seq"
+printf '{' > "$T/data/off-t/people.json"
+out=$("$PV" status off-t 2>&1)
+chk "status says that the pins are gone and that a file of the roles is damaged" \
+    "grep -q '! .*pins.jsonl holds no pin' <<< \"\$out\" && grep -q 'put pins.jsonl back from a backup' <<< \"\$out\" && grep -q '! .*people.json' <<< \"\$out\""
+chk "...and goes on to the lines after it" "grep -q '^  config ' <<< \"\$out\""
+
 # A loss of power right after a change must not leave an empty config: its bytes are on the disk before it gets its name.
 mkdir -p "$T/syncs"
 cat > "$T/syncs/sync" << STUB
