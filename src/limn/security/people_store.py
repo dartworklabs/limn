@@ -32,7 +32,7 @@ from limn.platform.files import atomic_write, store_lock, text_if_there
 from limn.platform.text import is_text
 from limn.runtime.paths import PEOPLE_FILE as PEOPLE_FILE
 from limn.security.people_parse import PersonRow, is_shown, people_rows
-from limn.security.values import LOGIN_MAX, NAME_MAX, ROLES, ManagedAccess, is_role, role_value, valid_login
+from limn.security.values import LOGIN_MAX, NAME_MAX, ROLES, is_role, role_value, valid_login
 
 # One person GET /api/people and the @-tags know: {login, name, pic?, last_seen?}, and their role once it is looked up.
 Candidate: TypeAlias = dict[str, str]
@@ -146,7 +146,7 @@ def record_person(
     now: float,
     role: str | None,
     default_role: str,
-    managed: Callable[[], ManagedAccess],
+    row_admits: Callable[[str], bool],
 ) -> bool:
     """Records a person into people.json (only written for a new person, a name/picture change, or when last_seen is
     stale past PEOPLE_TOUCH_S or lies ahead of now: the clock was set back). The caller has already left out
@@ -158,14 +158,14 @@ def record_person(
     re-read under the thread lock and the cross-process lock (.people.lock), since `limn member` may have just
     changed it. first_seen/last_seen are the local wall-clock strings of `now`.
 
-    `managed` is what the instance's access flag says, read under the lock next to the rows this write replaces, and
-    the composition root passes it in - this module never reads access.json. While it is anything but "not-managed"
-    an existing row is updated and no row is created: on a managed instance a row *is* the membership, so creating
-    one would readmit someone the owner has just removed (whose request was still running), with no role field, which
-    reads as default_role. Nothing is lost by not creating it: such a login cannot be admitted while managed, so the
-    only row this would create is that race's. An unusable flag creates none either - it fails closed everywhere
-    else - and under --auth local the local owner then gets no row, which is safer than listing a login a header
-    could later use. That outcome is memoised like a write, so the next changing POST of the same login inside
+    `row_admits` says whether a row is what lets a login in (access.row_admits), asked under the lock next to the rows
+    this write replaces; the composition root passes it in - this module never reads access.json. While it is, an
+    existing row is updated and no row is created: on a managed instance and under --members-only a row *is* the
+    membership, so creating one would readmit someone the owner has just removed (whose request was still running),
+    with no role field, which reads as default_role. Nothing is lost by not creating it: such a login cannot be
+    admitted without a row, so the only row this would create is that race's. An unusable flag creates none either -
+    it fails closed everywhere else - and under --auth local with the flag on the local owner then gets no row, which
+    is safer than listing a login a header could later use. That outcome is memoised like a write, so the next changing POST of the same login inside
     PEOPLE_TOUCH_S takes no cross-process lock: under --auth local with the flag on this path is every POST the local
     owner makes. The memo can go stale - the flag may be switched off, or the name change - and the cost is bounded
     and cosmetic: admission for such a login does not depend on the row, so at worst a last_seen update, or the
@@ -189,7 +189,7 @@ def record_person(
                 stamp = datetime.fromtimestamp(now).astimezone().strftime("%Y-%m-%d %H:%M:%S")
                 cur = next((x for x in rows if x["login"] == login), None)
                 if cur is None:
-                    if managed() != "not-managed":  # a row would be a membership; see the docstring
+                    if row_admits(login):  # a row would be a membership; see the docstring
                         book.seen[key] = (name, pic, now)  # memoised: nothing to write for PEOPLE_TOUCH_S
                         return False
                     cur = PersonRow(login=login, first_seen=stamp)
