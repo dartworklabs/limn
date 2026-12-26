@@ -124,7 +124,7 @@ def _bibitems(lines: Sequence[str]) -> Iterator[Entry]:
     for start, end in zip(starts, [*starts, last][1:], strict=True):
         body = "\n".join(lines[start:end])
         at = _BIBITEM.match(body)
-        if at is None or end <= start:
+        if at is None:  # nothing: an entry behind the end of the list
             continue
         found = _bibitem_key(body, at.end())
         if found is None:

@@ -200,8 +200,6 @@ def _monotone(scores: Mapping[tuple[int, int], float]) -> list[tuple[int, int]]:
         back.append(last[at - 1] if at else -1)
         if at < len(ends) and ends[at] == b and totals[at] >= total:
             continue
-        if at and totals[at - 1] >= total:
-            continue
         past = at
         while past < len(ends) and totals[past] <= total:
             past += 1

@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from limn.pins.pairing import lag_rules
-from limn.pins.pairing.lag_rules import ROWS_HEAD, bases_wanted, compose, lag_rows
+from limn.pins.pairing.lag_rules import ROWS_HEAD, bases_wanted, compose, lag_rows, lost_lines
 from limn.pins.pairing.model import (
     Alignment,
     Base,
@@ -519,6 +519,14 @@ def test_compose_keeps_running_text_removed_only_where_its_place_is_sure():
         (hunk(5, 0, 6, 2), []),
     ):
         assert at(compose(committed, worktree(edit)).removed_running) == want, edit
+
+
+def test_a_block_has_lost_lines_when_running_text_between_two_of_its_lines_went():
+    """The block of lines 4-5 has one place between two of its lines; a removal inside another block is not its own."""
+    aligned = Alignment(paras(KR, 3), paras(EN, 3), pairs(3), partial=False)
+    for after, want in ((1, False), (4, True), (7, False)):
+        gone = Changed(frozenset(), frozenset(), frozenset(), removed_running=frozenset({(EN, LineNo(after))}))
+        assert lost_lines(aligned, aligned.translation[1], gone) is want, after
 
 
 def _old_carry(hunks: Sequence[Hunk], line: int) -> tuple[int, ...]:

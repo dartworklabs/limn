@@ -203,6 +203,15 @@ class Decides(unittest.TestCase):
         lee = keyed_entry(found, EntryKey("LEE"))
         self.assertEqual(lee and lee.key, "Lee")
 
+    def test_biber_keys_that_differ_in_case_are_two_entries(self):
+        """biber compares the keys letter for letter, so each names its own entry and a third spelling none."""
+        record = "\\entry{%s}{article}{}\n\\field{title}{%s}\n\\endentry\n"
+        found = read_bibliography("% $ biblatex auxiliary file $\n" + record % ("Kim", "one") + record % ("kim", "two"))
+        assert found is not None
+        for key, want in (("Kim", "Kim"), ("kim", "kim"), ("KIM", None)):
+            entry = keyed_entry(found, EntryKey(key))
+            self.assertEqual(entry and entry.key, want)
+
     def test_a_mark_over_two_columns_is_two_places(self):
         """An entry that goes on at the top of the next column has a box in each."""
         texts = [

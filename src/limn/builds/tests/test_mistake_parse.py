@@ -201,6 +201,15 @@ class Bibliography(unittest.TestCase):
         [error] = tex_log_parse.bibliography_errors(biber)
         self.assertEqual((error.message, error.file, error.line), ('syntax error: found "year"', "bib/refs.bib", 7))
 
+    def test_an_error_biber_names_no_place_of_keeps_its_words(self):
+        """What is wrong with the run itself has neither a file nor a line, also behind the name of a source."""
+        report = (
+            "[10] Biber.pm:4504> INFO - Found BibTeX data source 'refs.bib'\n"
+            "[20] Utils.pm:428> ERROR - Cannot find 'other.bib'!\n"
+        )
+        [error] = tex_log_parse.bibliography_errors(report)
+        self.assertEqual((error.message, error.file, error.line), ("Cannot find 'other.bib'!", None, None))
+
     def test_a_brace_that_hides_the_rest_of_a_bib_is_found_from_its_end(self):
         """biber reads to the end of the file for the brace, and names the line after the last."""
         report = (

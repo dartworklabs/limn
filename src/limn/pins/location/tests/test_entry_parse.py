@@ -72,6 +72,24 @@ class ReadBibliography(unittest.TestCase):
                 assert found is not None
                 self.assertFalse(found.entries[KIM].macros)
 
+    def test_a_letter_written_as_a_command_is_that_letter(self):
+        """A letter no accent makes has a command of its own, which the page prints as the letter."""
+        for name, printed in (("S{\\o}rensen", "Sørensen"), ("Stra{\\ss}e", "Straße"), ("{\\L}ukasik", "Łukasik")):
+            with self.subTest(name=name):
+                self.assertIn("".join(tokens(printed)), joined("\\bibitem{Kim2024}\n%s.\n" % name))
+
+    def test_a_bibitem_that_cannot_be_read_is_left_out_and_the_others_stay(self):
+        """One behind the end of the list, one whose brace closes nothing and one without a key are no entries."""
+        for broken in (
+            "\\end{thebibliography}\n\\bibitem{Late}\nafter\n",
+            "\\bibitem}{Kim}\nThe {\\em {big}} one.\n",
+            "\\bibitem{ }\nx\n",
+        ):
+            with self.subTest(broken=broken):
+                found = read_bibliography("\\bibitem{Kim2024}\nTwo words.\n" + broken)
+                assert found is not None
+                self.assertEqual(list(found.entries), [KIM])
+
     def test_a_command_of_the_manuscript_is_marked(self):
         """What \\mycite prints is not in the .bbl, so the entry's words are not all known."""
         found = read_bibliography("\\bibitem{Kim2024}\n\\mygroup, Energy.\n")

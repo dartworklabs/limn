@@ -279,6 +279,15 @@ class EditSuggestion(unittest.TestCase):
             SuggestUnsupported(),
         )
 
+    def test_an_edit_that_moves_a_line_pin_to_a_region_takes_no_suggestion(self):
+        """The pin has no lines once the edit applies, so the ones it stands on now take no text."""
+        got = decide(
+            open_pin(),
+            EditRequest(base_rev=2, place=REGION, suggest=Suggestion(FIRST_PARAGRAPH, "x")),
+            facts=latex_facts(),
+        )
+        self.assertEqual(got, SuggestUnsupported())
+
     def test_removing_needs_no_file_and_setting_without_facts_is_a_defect(self):
         """suggest null is accepted without any read; a suggestion decided without the shell's facts raises."""
         removed = decide(open_pin(), EditRequest(base_rev=2, suggest=RemoveSuggestion()))
