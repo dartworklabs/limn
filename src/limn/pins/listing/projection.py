@@ -33,6 +33,7 @@ from limn.pins.idem import IDEM_FIELD
 from limn.pins.location.estimation import EstContext, epoch, pin_est
 from limn.pins.location.line_anchors import anchor_stands
 from limn.pins.location.mark_boxes import mark_wire
+from limn.pins.location.overlaps import PinOverlap
 from limn.pins.mentions import addressed_to, fyi_mentions_to
 from limn.pins.model import OpenPin, Pin, StateName, TrashedPin, is_frac, is_list, is_object, state_of
 from limn.pins.needs import BoxesFor, FollowedElement, FollowElement
@@ -45,6 +46,8 @@ from limn.platform.values import is_finite_num, is_int, is_num, wire_value
 # One stored pin (or Trash entry) as the store read it, and one record as the API returns it: JSON objects.
 Row: TypeAlias = Mapping[str, object]
 Json: TypeAlias = dict[str, object]
+# What limn.pins.location.overlaps.overlaps_by_id answers: every open pin's overlaps, by its id.
+Overlaps: TypeAlias = Mapping[int, list[PinOverlap]]
 # How the API shows a record before the computed fields: a copy placed on this machine (server.public()).
 Show: TypeAlias = Callable[[Row], Json]
 # When a Trash entry expires, in epoch seconds, or None when its age cannot be read (pin listing collaborator).
@@ -227,7 +230,7 @@ class PinNow:
     it, and the start of a claim that holds now and was written without one. All of it is found out again for every
     answer; with the pin and where its file is now, it decides every byte of the record."""
 
-    rel: list[Json]
+    rel: list[PinOverlap]
     est: bool
     doc: str
     superseded_by: int | None
@@ -242,7 +245,7 @@ class PinNow:
         pin: Pin,
         r: Row,
         shown: Json,
-        rel: list[Json],
+        rel: list[PinOverlap],
         est: bool,
         doc: str,
         now: float,
@@ -269,7 +272,7 @@ def pin_view(
     pin: Pin,
     r: Row,
     shown: Json,
-    rel: list[Json],
+    rel: list[PinOverlap],
     est: bool,
     doc: str,
     now: float,
@@ -325,7 +328,7 @@ class _Listed:
 
     pin: Pin
     record: Row
-    rel: list[Json]
+    rel: list[PinOverlap]
     est: bool
     doc: str
     now: float
@@ -338,7 +341,7 @@ class _Listed:
 def pins_payload(
     pins: Sequence[Pin],
     allp: bool,
-    rel: Mapping[int, list[Json]],
+    rel: Overlaps,
     show: Show,
     doc_of: Callable[[Row], str],
     est_context: Callable[[str], EstContext | None],
@@ -376,7 +379,7 @@ def pins_payload(
 def _listed(
     pins: Sequence[Pin],
     allp: bool,
-    rel: Mapping[int, list[Json]],
+    rel: Overlaps,
     doc_of: Callable[[Row], str],
     est_context: Callable[[str], EstContext | None],
     now: float,
@@ -438,7 +441,7 @@ class KeptText:
 def listed_text(
     pins: Sequence[Pin],
     allp: bool,
-    rel: Mapping[int, list[Json]],
+    rel: Overlaps,
     placed: Callable[[Row], Shown],
     doc_of: Callable[[Row], str],
     est_context: Callable[[str], EstContext | None],

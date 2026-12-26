@@ -128,7 +128,7 @@
   },
   "pins/location/lookup.py": {
     "role-unknown": 1,
-    "isinstance": 7
+    "isinstance": 5
   },
   "pins/location/mark_boxes.py": {
     "role-unknown": 1

@@ -41,6 +41,7 @@ from limn.pins.location.lookup import (
 from limn.pins.location.missing_rules import Gone, MovedTo
 from limn.pins.location.missing_service import MissingFiles, PinnedFile
 from limn.pins.location.moved_service import MovedTexts, PinnedText, ReadDocument
+from limn.pins.location.overlaps import PinOverlap, RangeOverlap
 from limn.pins.location.resolve import (
     GeneratedCode,
     GeneratedFile,
@@ -240,7 +241,7 @@ class PinPlaces:
         loc = self.pin_location(r)
         return view_public_record(r, None if loc is None else (str(loc.path), loc.rel))
 
-    def overlaps_by_id(self, pins: Sequence[Pin]) -> dict[int, list[Json]]:
+    def overlaps_by_id(self, pins: Sequence[Pin]) -> dict[int, list[PinOverlap]]:
         """The relationship of every pair of open line pins on the same file, each counted where pin_file() places it
         now (limn.pins.location.lookup.overlaps_by_id), never stored."""
         return locate_overlaps_by_id(pins, self.pin_file)
@@ -641,12 +642,12 @@ class PinCommands:
         D = self.doc_by_key(key)
         return None if D is None else est_context(D, self.build_view)
 
-    def overlaps_by_id(self, pins: Sequence[Pin]) -> dict[int, list[Json]]:
+    def overlaps_by_id(self, pins: Sequence[Pin]) -> dict[int, list[PinOverlap]]:
         """The relationship of every pair of open line pins on the same file, judged now (PinPlaces.overlaps_by_id
         over a fresh view), never stored."""
         return self.places().overlaps_by_id(pins)
 
-    def overlaps_for_range(self, file: str, lo: int, hi: int) -> list[Json]:
+    def overlaps_for_range(self, file: str, lo: int, hi: int) -> list[RangeOverlap]:
         """The overlap relationships between a not-yet-saved range of file and that file's open pins at their saved positions
         (limn.pins.location.lookup.overlaps_for_range). Nothing is saved."""
         return locate_overlaps_for_range(file, lo, hi, self.snapshot_pins(), self.pin_locator())

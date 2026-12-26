@@ -6,7 +6,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol, TypeAlias
+from typing import NamedTuple, Protocol, TypeAlias
 
 from limn.pins.editing.values import PDF_QUOTE_MAX
 from limn.pins.element import PinElement
@@ -39,6 +39,7 @@ from limn.pins.location.other_files import (
     prints_nothing,
     reads_files,
 )
+from limn.pins.location.overlaps import RangeOverlap
 from limn.pins.location.pick_values import WEAK_SCORE, MarkPiece
 from limn.pins.location.range import RangeBoxes, raw_rung
 from limn.pins.location.range_choice import Traced, known_range, stands_beside, trace_range
@@ -118,7 +119,7 @@ class PickContext:
     envs: Sequence[str]
     state: Path
     tokens: TokenCache
-    overlaps: Callable[[str, int, int], list[dict[str, Any]]]
+    overlaps: Callable[[str, int, int], list[RangeOverlap]]
     builds: BuildAnswers
     geometry: source.PageGeometryCache = field(default_factory=source.PageGeometryCache)
     words: source.PageWordsCache = field(default_factory=source.PageWordsCache)
@@ -161,7 +162,7 @@ class Picked:
     snippet: str
     frac: list[float] | None
     quote: str
-    overlaps: list[dict[str, Any]]
+    overlaps: list[RangeOverlap]
     pdf_build: str
     stale: bool
     building: bool

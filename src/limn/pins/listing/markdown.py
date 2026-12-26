@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Protocol
 
 from limn.pins.element import element_of
-from limn.pins.listing.projection import followed_element, suggest_view
+from limn.pins.listing.projection import Overlaps, followed_element, suggest_view
 from limn.pins.listing.render import (
     DocHeading,
     PinFacts,
@@ -39,7 +39,7 @@ class Places(Protocol):
     """One computation's answers about where the pins' files are (the composition root's PinPlaces): each file is
     judged once for all of them, so one rendering takes one value and drops it when the text is made."""
 
-    def overlaps_by_id(self, pins: Sequence[Pin]) -> dict[int, list[Json]]:
+    def overlaps_by_id(self, pins: Sequence[Pin]) -> Overlaps:
         """The overlap relationships for the full live set."""
         ...
 

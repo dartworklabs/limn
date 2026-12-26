@@ -32,7 +32,7 @@ class Places(Protocol):
         """One Trash entry's record with its current file path exposed to the API: no computed pin field."""
         ...
 
-    def overlaps_by_id(self, pins: Sequence[Pin]) -> dict[int, list[Json]]:
+    def overlaps_by_id(self, pins: Sequence[Pin]) -> view.Overlaps:
         """Overlap relationships computed over all live pins."""
         ...
 

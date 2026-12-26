@@ -9,7 +9,7 @@ import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, NamedTuple, Protocol, TypeAlias, final
+from typing import NamedTuple, Protocol, TypeAlias, final
 
 from limn.pins.location import overlaps
 from limn.pins.location.anchor_resync import lose_file, resync, settle
@@ -19,9 +19,10 @@ from limn.pins.location.followed_lines import follow_by_diff
 from limn.pins.location.line_anchors import pin_rel_path
 from limn.pins.location.line_diff import EarlierCount, NormedLines, Previous, line_diff
 from limn.pins.location.moved_rules import MovedText, written
+from limn.pins.location.overlaps import PinOverlap, RangeOverlap
 from limn.pins.location.source import TokenCache
 from limn.pins.location.tex_words import TokenWeights
-from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
+from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin, is_list, is_object
 from limn.pins.needs import BuildAnswers
 from limn.pins.pages import keep_pages
 from limn.platform.files import (
@@ -41,7 +42,7 @@ from limn.platform.files import (
 from limn.runtime.documents import Doc
 
 # One stored pin as the store reads it: a JSON object (limn.pins.store.Row).
-Row: TypeAlias = dict[str, Any]
+Row: TypeAlias = dict[str, object]
 
 # Folders through which stored pin records were written, each with the folder it is in the coordinates the run
 # registered (recorded_folders): learned once at startup, read-only for the run.
@@ -340,7 +341,7 @@ def recorded_root(file: object, file_rel: object) -> Path | None:
 
 
 def recorded_place(
-    file: object, record: Mapping[str, Any], root: Path, state: Path, folders: RecordedFolders = NO_RECORDED_FOLDERS
+    file: object, record: Record, root: Path, state: Path, folders: RecordedFolders = NO_RECORDED_FOLDERS
 ) -> Path | None:
     """Where a path pin record `record` stores - its own `file`, or a path in its `changes` - is in the coordinates the
     run registered, for the changes view: root is the manuscript root as startup resolved it (limn.server). The first
@@ -375,7 +376,7 @@ def recorded_place(
     return None if _in_state(placed, root, state) else placed
 
 
-def recorded_folders(records: Iterable[Mapping[str, Any]], root: Path, state: Path) -> RecordedFolders:
+def recorded_folders(records: Iterable[Record], root: Path, state: Path) -> RecordedFolders:
     """The folders the stored records were written through that lead into the manuscript under another path, each
     with its folder in the coordinates the run registered - the third rule of recorded_place, learned once at startup
     (limn.pins.application binds it) and immutable for the run.
@@ -417,11 +418,12 @@ def recorded_folders(records: Iterable[Mapping[str, Any]], root: Path, state: Pa
     return MappingProxyType(known)
 
 
-def _stored_files(record: Mapping[str, Any]) -> list[object]:
+def _stored_files(record: Record) -> list[object]:
     """The paths record stores: its `file` and each `changes[].file`, unchecked. Pure."""
     changes = record.get("changes")
-    listed = changes if isinstance(changes, list) else []
-    return [record.get("file"), *(change.get("file") for change in listed if isinstance(change, Mapping))]
+    if not is_list(changes):
+        return [record.get("file")]
+    return [record.get("file"), *(change.get("file") for change in changes if is_object(change))]
 
 
 def _stored(file: object) -> Path | None:
@@ -432,7 +434,7 @@ def _stored(file: object) -> Path | None:
     return Path(os.path.normpath(file)) if os.path.isabs(file) else None
 
 
-def _recorded_rel(stored: Path, record: Mapping[str, Any], root: Path) -> Path | None:
+def _recorded_rel(stored: Path, record: Record, root: Path) -> Path | None:
     """stored's part below root by rules 1 and 2 of recorded_place - lexically below root, else below the root the
     record says it was written under (recorded_root) - or None. Pure."""
     rel = _below(stored, root)
@@ -459,7 +461,7 @@ def _below(path: Path, folder: Path) -> Path | None:
         return None
 
 
-def pin_location(r: Mapping[str, Any], root: Path, state: Path, doc: Doc | None) -> PinLocation | None:
+def pin_location(r: Record, root: Path, state: Path, doc: Doc | None) -> PinLocation | None:
     """Where the file of r - a record, or the location fields of one (file, file_rel) - is under the manuscript root
     on this machine now (locate_file, the tail guess limited to the folder of doc - the pin's own document, None when
     it is no longer configured), or None: no file (a view-only PDF pin), or a file the rule cannot place inside the
@@ -494,13 +496,13 @@ def located_file(pin: Pin, locate: Locator) -> str:
 # the file locate finds for it now (located_file), so a moved checkout's old and new pins overlap as one file.
 
 
-def overlaps_by_id(pins: Sequence[Pin], locate: Locator) -> dict[int, list[dict[str, Any]]]:
+def overlaps_by_id(pins: Sequence[Pin], locate: Locator) -> dict[int, list[PinOverlap]]:
     """The relationship of every pair of open line pins on the same file, as locate places each pin's file now
     (limn.pins.location.overlaps.overlaps_by_id): {id: [{"id", "rel"}, ...]} with an entry for every open pin. Never stored."""
     return overlaps.overlaps_by_id(pins, lambda pin: located_file(pin, locate))
 
 
-def overlaps_for_range(file: str, lo: int, hi: int, pins: Sequence[Pin], locate: Locator) -> list[dict[str, Any]]:
+def overlaps_for_range(file: str, lo: int, hi: int, pins: Sequence[Pin], locate: Locator) -> list[RangeOverlap]:
     """The overlap relationships between a not-yet-saved range lo..hi of file and the open line pins that locate
     places in that file now (limn.pins.location.overlaps.overlaps_for_range): [{"id", "lo", "hi", "rel"}] in the pins' order.
     Nothing is saved."""
