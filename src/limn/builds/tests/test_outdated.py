@@ -34,6 +34,7 @@ from limn.builds import (
     page_validity,
     run as build_run,
     run_reads,
+    source_list_queries,
     source_mtime_store,
     warm,
 )
@@ -558,7 +559,8 @@ class WatchedKinds(Built):
 
     def test_a_round_walks_the_folder_only_when_something_may_have_to_be_built(self):
         """For as long as the server runs a round comes every second: while the files of the pages are as they were it
-        lists no folder, however many files there are. An edit, and a failed build, have it look at all of them."""
+        lists no folder, however many files there are. An edit, and a failed build, have it look at all of them: whose
+        folder stayed as it was is asked for the times of its files, and not listed again."""
 
         def listed() -> int:
             """The folders one round lists; no build is started."""
@@ -572,7 +574,15 @@ class WatchedKinds(Built):
         self.assertGreater(listed(), 0)
         self.assertEqual(self.round_builds(), 1)
         self.assertTrue(document_store.last_build_failed(self.typst))
+        at_rest = mock.patch.object(source_list_queries, "FOLDER_SETTLED_NS", 0)  # as if nothing came or went lately
+        at_rest.start()
+        self.addCleanup(at_rest.stop)
         self.assertGreater(listed(), 0)
+        self.assertEqual(listed(), 0)
+        self.write("data/new.json", "xy\n", ago=0)  # no name in the folder comes or goes
+        self.assertEqual((listed(), self.round_builds(), self.round_builds()), (0, 1, 0))
+        self.write("data/newer.json", "x\n", ago=0)
+        self.assertEqual((self.round_builds(), self.round_builds()), (1, 0))
 
     def test_a_file_that_became_a_link_is_gone(self):
         """A build takes no file through a link, so the same bytes behind one are not the file it read."""

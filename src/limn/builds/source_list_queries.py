@@ -195,17 +195,11 @@ class KeptFolders:
         return kept
 
 
-def list_sources(
-    root: Path,
-    state_dir: Path,
-    began: float,
-    extensions: tuple[str, ...] = SRC_MTIME_EXTS,
-    kept: KeptFolders | None = None,
-) -> SourceListing:
-    """Walk root once for all the documents built from it whose files have these extensions (SRC_MTIME_EXTS for LaTeX,
-    TYPST_EXTS for Typst): the files iter_sources has for any of them. kept holds what earlier walks read."""
-    kept = KeptFolders() if kept is None else kept
-    files: list[tuple[float, tuple[str, ...]]] = []
+def _kept_walk(
+    root: Path, state_dir: Path, extensions: tuple[str, ...], kept: KeptFolders
+) -> Iterator[tuple[tuple[str, ...], os.stat_result]]:
+    """The files with these extensions below root that iter_sources has for some document, by their path in parts, each
+    with its times now. The names in the folders are the kept ones."""
     state_in_root = state_in_source(root, state_dir)
     folders: list[tuple[str, tuple[str, ...]]] = [(str(root), ())]
     while folders:
@@ -222,7 +216,29 @@ def list_sources(
         for name in names.files:
             if os.path.splitext(name)[1].lower() in extensions and not is_lock_file(name):
                 with contextlib.suppress(OSError):
-                    at = os.stat(os.path.join(folder, name), follow_symlinks=False).st_mtime
-                    files.append((at, (*above, name)))
-    files.sort(reverse=True)
-    return SourceListing(root, tuple(files), began)
+                    yield (*above, name), os.stat(os.path.join(folder, name), follow_symlinks=False)
+
+
+def list_sources(
+    root: Path,
+    state_dir: Path,
+    began: float,
+    extensions: tuple[str, ...] = SRC_MTIME_EXTS,
+    kept: KeptFolders | None = None,
+) -> SourceListing:
+    """Walk root once for all the documents built from it whose files have these extensions (SRC_MTIME_EXTS for LaTeX,
+    TYPST_EXTS for Typst): the files iter_sources has for any of them. kept holds what earlier walks read."""
+    walk = _kept_walk(root, state_dir, extensions, KeptFolders() if kept is None else kept)
+    return SourceListing(root, tuple(sorted(((st.st_mtime, parts) for parts, st in walk), reverse=True)), began)
+
+
+def snapshot_stats(D: BuildDoc, state_dir: Path, kept: KeptFolders | None = None) -> dict[str, os.stat_result]:
+    """The files a snapshot of D, a document with a line map, would take now, by path ('a/b.typ'), with their stats.
+    With kept the names in the folders of a Typst document come from there, so that a watch which asks every second
+    lists no folder that stayed as it was."""
+    if kept is None or D.numbers_paragraphs:
+        entries = iter_sources(D, D.src, state_dir, keep_apart=True)
+        return {name: entry.stat(follow_symlinks=False) for name, entry in entries}
+    main_pdf = (*D.main_rel.parent.parts, D.pdf_name)
+    found = {"/".join(parts): st for parts, st in _kept_walk(D.src, state_dir, TYPST_EXTS, kept) if parts != main_pdf}
+    return {name: st for name, st in found.items() if typst_parse.valid_name(name)}

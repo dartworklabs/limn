@@ -396,7 +396,7 @@ class BuildRequests:
                 return
             try:
                 if doc.has_line_map and not doc.lock.locked() and self._may_need_building(doc):
-                    seen = mapped_build.mapped_signature(doc, state)
+                    seen = mapped_build.mapped_signature(doc, state, watch.folders)
                     changed = self.watched_attempts.setdefault(doc.key, seen) != seen
                     if changed and not self._reaches_the_pages(doc):
                         self.watched_attempts[doc.key], changed = seen, False
