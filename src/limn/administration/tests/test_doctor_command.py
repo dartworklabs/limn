@@ -4,8 +4,8 @@
 machine but the programs in SYSTEM. Every run of the command is checked to leave the home and the manuscript as they were.
 """
 
-import fcntl
 import http.server
+import inspect
 import json
 import os
 import re
@@ -15,7 +15,6 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.request
@@ -27,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from limn.administration import doctor_service
+from limn.runtime import startup
 
 from helpers_docker import refusing_docker
 
@@ -40,12 +40,16 @@ SYSTEM = (
 )
 TEX = ("latexmk", "synctex", "pdfinfo", "pdftoppm", "pdftotext")
 HOST = "laptop.tail0000.ts.net"
-# `limn` with one port to look at instead of those where `limn serve` chooses. The port goes before limn's own words.
-LOOKING_AT = """
+# `limn` with a few ports of its own in place of 18300 to 18399, where `limn serve` chooses and `limn doctor` looks. Another
+# test run on this machine would take a port there that doctor has just named, and its doctor would ask the servers here.
+OWN_PORTS = """
 import sys
 from limn.administration import doctor_service
 from limn.cli import main
-doctor_service.SERVE_PORTS = range(int(sys.argv[1]), int(sys.argv.pop(1)) + 1)
+from limn.runtime import startup
+first, last = int(sys.argv.pop(1)), int(sys.argv.pop(1))
+doctor_service.SERVE_PORTS = range(first, last + 1)
+startup.free_port.__defaults__ = (first, last + 1)
 sys.exit(main())
 """
 ADDRESS = re.compile(r"^address +(http://127\.0\.0\.1:(\d+)/)", re.MULTILINE)
@@ -85,9 +89,7 @@ class Account:
     programs: Path
     servers: list[subprocess.Popen[bytes]] = field(default_factory=list)
     settings: dict[str, str] = field(default_factory=dict)
-    looked_at: int | None = (
-        None  # the one port to look at instead of 18300 to 18399, which every run on the machine asks
-    )
+    first_port: int = field(default_factory=lambda: min(free_port(), 65500))  # of the twenty this account's limn knows
 
     def program(self, name: str, script: str = "exit 0") -> None:
         """Put a shell script on this account's PATH."""
@@ -119,11 +121,14 @@ class Account:
             **self.settings,
         }
 
+    def words(self, *args: str) -> list[str]:
+        """The command line of `limn` with this account's ports."""
+        return [sys.executable, "-u", "-c", OWN_PORTS, str(self.first_port), str(self.first_port + 19), *args]
+
     def limn(self, *args: str) -> subprocess.CompletedProcess[str]:
         """Run `limn` to its end."""
-        limn = ["-m", "limn"] if self.looked_at is None else ["-c", LOOKING_AT, str(self.looked_at)]
         return subprocess.run(
-            [sys.executable, *limn, *args],
+            self.words(*args),
             capture_output=True,
             text=True,
             timeout=60,
@@ -160,9 +165,7 @@ class Account:
         log = self.home / "server.log"
         with log.open("wb") as out:
             self.servers.append(
-                subprocess.Popen(
-                    [sys.executable, "-u", "-m", "limn", *words[1:]], stdout=out, stderr=out, env=self.environment()
-                )
+                subprocess.Popen(self.words(*words[1:]), stdout=out, stderr=out, env=self.environment())
             )
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and self.servers[-1].poll() is None:
@@ -210,23 +213,14 @@ def account(tmp_path) -> Iterator[Account]:
     made.stop()
 
 
-@pytest.fixture(scope="module", autouse=True)
-def ports_to_itself() -> Iterator[None]:
-    """Let another checkout's run of this module on the same machine end first, for up to a minute. Both look for free
-    ports in one range, so one takes the port the other has just been told, and each `limn doctor` asks the servers of both."""
-    with (Path(tempfile.gettempdir()) / f"limn-tests-{os.getuid()}-18300.lock").open("w") as lock:
-        for _ in range(120):
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                time.sleep(0.5)
-        yield
+def test_doctor_looks_where_serve_chooses():
+    """The other tests here give both the same few ports, so they would not see the two part."""
+    chosen = inspect.signature(startup.free_port).parameters
+    assert range(chosen["start"].default, chosen["end"].default) == doctor_service.SERVE_PORTS
 
 
 def free_port() -> int:
-    """A port that the system gives and nothing listens on right now. It is none of 18300 to 18399, so no `limn doctor` of
-    another test run on this machine asks what listens on it, and no `limn serve` takes it."""
+    """A port that the system gives and nothing listens on right now."""
     with socket.create_server(("127.0.0.1", 0)) as server:
         return server.getsockname()[1]
 
@@ -555,7 +549,7 @@ def test_a_main_file_that_is_a_link_is_known_by_the_file_behind_it(tmp_path):
 
 def test_a_server_of_another_account_is_neither_given_nor_asked(account):
     """What listens on a port of another account may say anything about this account's documents."""
-    account.looked_at = port = free_port()
+    port = account.first_port
     table = account.home / "net"
     table.mkdir()
     row = "0: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000 %d 0 1" % (port, os.getuid() + 1)
@@ -653,7 +647,7 @@ def another_server(port: int) -> Iterator[list[dict[str, str]]]:
 
 def test_no_token_goes_to_a_server_that_asks_for_one(account):
     """The look at a port tells an unknown server nothing about this account."""
-    account.looked_at = port = free_port()
+    port = account.first_port
     (account.home / ".config/limn").mkdir(parents=True)
     (account.home / ".config/limn/paper.token").write_text("limn_" + "a" * 43)
     with another_server(port) as asked:
