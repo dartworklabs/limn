@@ -1226,3 +1226,26 @@ class RealMacros(Base):
                     self.assertEqual((answer["lo"], answer["hi"], answer["warn"]), (line, line, ""), answer)
         answer = on_page.pick("Heron", "saw", (1.0, 0.5), 6)
         self.assertEqual((answer["lo"], answer["hi"], answer["warn"]), (20, 20, ""), answer)
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_an_entry_of_the_contents_is_picked_at_its_heading_where_the_manuscript_holds_a_contents_file(self):
+        """Who compiles the manuscript in its own folder too leaves main.toc there, which every build writes anew: it is
+        no text of the manuscript, and the answer is the one of a folder without it."""
+        self.main.write_text(
+            "\\documentclass{article}\n\\begin{document}\n\\tableofcontents\n\\section{Copper pipes}\nThe brine.\n"
+            "\\section{Heron marsh}\nThe well is deep.\n\\end{document}\n",
+            encoding="utf-8",
+        )
+        entries = (("Copper", "Copper pipes", 4), ("Heron", "Heron marsh", 6))
+        (self.src / "main.toc").write_text(
+            "".join(
+                "\\contentsline {section}{\\numberline {%d}%s}{1}{}%%\n" % (at, title)
+                for at, (_, title, _) in enumerate(entries, 1)
+            ),
+            encoding="utf-8",
+        )
+        on_page = built_page(self, ps.APP.docs[0])
+        for word, title, line in entries:
+            with self.subTest(entry=title):
+                answer = on_page.pick(word, title.split()[1], (1.0, 0.5))
+                self.assertEqual((answer["name"], answer["lo"], answer["hi"]), ("main.tex", line, line), answer)
