@@ -91,6 +91,20 @@ function captionRows(rows: readonly PageRow[], target: PageTarget, starts: Reado
   );
   const bare = !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '');
   if (title && bare) block.push(title);
+  // A fraction or a sum in a caption's first line can break it into pieces that nearly touch.
+  for (let end = first.right; !bare;) {
+    const piece = rows.find(
+      (row) =>
+        !block.includes(row) &&
+        row.right > end &&
+        onOneLine(first, row) &&
+        Math.abs(row.left - end) <= first.size &&
+        Math.abs(row.size - first.size) <= 0.4,
+    );
+    if (!piece) break;
+    block.push(piece);
+    end = piece.right;
+  }
   let last = areaAround(block.map(rowArea)),
     base = first.base;
   for (let count = 0; count < 12; count++) {

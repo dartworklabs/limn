@@ -218,6 +218,26 @@ test('a table without rules goes on past a line that only one of its columns has
   near(page.extent('table', '1').area, [200, 120, 410, 247]);
 });
 
+test('a table that fills its page is one table, however wide its columns of text are', () => {
+  const page = new Page().text('Table 1: The packages this document uses', 200, 90).fill(60, 100, 540, 101);
+  for (let index = 0; index < 20; index++) {
+    const base = 120 + 28 * index;
+    page.text('defines the commands that it is asked for', 60, base, 215).text('and a few words on it', 60, base + 12);
+    page.text('has to be loaded before all the others', 365, base, 540).text('and a few words', 365, base + 12);
+  }
+  for (const top of [106, 245, 385, 525, 675]) page.fill(60, top, 540, top + 1);
+  near(page.extent('table', '1').area, [60, 80, 540, 676]);
+});
+
+test('a caption whose first line a fraction breaks into pieces is whole', () => {
+  const page = new Page().body(60).box(150, 120, 330, 260);
+  page
+    .text('Figure 1: The curve of the sine of 1', 150, 280, 330)
+    .text('x and the segment that it nears', 328, 282, 470);
+  page.body(320);
+  near(page.extent('figure', '1').area, [150, 120, 470, 285]);
+});
+
 test('the title of a table set flush under its label is the caption, and not the text that ends its room', () => {
   const page = new Page().body(60).text('Table 1', 150, 130);
   page.text('A title long enough to look like a line of the text around the table,', 150, 142, 470);

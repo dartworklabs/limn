@@ -13122,8 +13122,9 @@ function pageColumns(rows, pageWidth) {
           }
         : null;
     const mirror = (column) => ({ left: pageWidth - column.right, right: pageWidth - column.left });
-    if (left) return [left, right ?? mirror(left)];
-    if (right) return [mirror(right), right];
+    const pair = left ? [left, right ?? mirror(left)] : right && [mirror(right), right];
+    if (pair && pair[1].left - pair[0].right > 0.12 * pageWidth) return [{ left: pair[0].left, right: pair[1].right }];
+    if (pair) return pair;
   }
   return [
     {
@@ -14280,6 +14281,19 @@ function captionRows(rows, target, starts, pitch) {
   );
   const bare = !first.text.slice(target.end).replace(/[^\p{L}\p{N}]/gu, '');
   if (title && bare) block.push(title);
+  for (let end = first.right; !bare;) {
+    const piece = rows.find(
+      (row) =>
+        !block.includes(row) &&
+        row.right > end &&
+        onOneLine(first, row) &&
+        Math.abs(row.left - end) <= first.size &&
+        Math.abs(row.size - first.size) <= 0.4,
+    );
+    if (!piece) break;
+    block.push(piece);
+    end = piece.right;
+  }
   let last = areaAround(block.map(rowArea)),
     base = first.base;
   for (let count = 0; count < 12; count++) {

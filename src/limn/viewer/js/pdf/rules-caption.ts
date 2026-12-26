@@ -130,8 +130,10 @@ function pageColumns(rows: readonly PageRow[], pageWidth: number): Column[] {
           }
         : null;
     const mirror = (column: Column) => ({ left: pageWidth - column.right, right: pageWidth - column.left });
-    if (left) return [left, right ?? mirror(left)];
-    if (right) return [mirror(right), right];
+    const pair = left ? [left, right ?? mirror(left)] : right && [mirror(right), right];
+    // The columns of a table that fills the page stand further apart than two columns of text.
+    if (pair && pair[1].left - pair[0].right > 0.12 * pageWidth) return [{ left: pair[0].left, right: pair[1].right }];
+    if (pair) return pair;
   }
   return [
     {
