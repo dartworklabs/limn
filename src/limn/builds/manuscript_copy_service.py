@@ -50,7 +50,6 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
     (a partial transfer exits 23 and skips --delete, leaving removed files behind), times out, the copy hits
     an OS error, or files of the manuscript go on vanishing. The caller must not compile dest after that.
     """
-    _own_copy(dest)
     gone = _copy_once(src, dest, state, keep)
     for _ in range(COPY_ATTEMPTS - 1):
         if not gone:
@@ -104,6 +103,7 @@ def _run_rsync(command: list[str]) -> tuple[int, str]:
 def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> list[str]:
     """One pass of copy_manuscript: the files, below src, that were listed and gone when their turn came. The rest of
     the copy is whole then, and what src no longer has is out of dest."""
+    _own_copy(dest)  # the last copy's modes, or those of a pass that broke off, must not close it to this one
     rs = shutil.which("rsync")
     held = state_in_source(src, state)
     try:

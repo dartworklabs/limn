@@ -387,6 +387,36 @@ class LinkedSourceCopy(unittest.TestCase):
                         (paper / "parts").chmod(0o755)
                         (paper / "parts" / "two.tex").unlink(missing_ok=True)
 
+    def test_a_read_only_manuscript_is_copied_again_when_a_file_vanished_meanwhile(self):
+        """The first pass breaks off with folders as closed as the manuscript's; the next one takes them out all the same."""
+        with tempfile.TemporaryDirectory() as tmp:
+            paper, dest = Path(tmp).resolve() / "paper", Path(tmp) / "state" / "build"
+            (paper / "parts").mkdir(parents=True)
+            dest.mkdir(parents=True)
+            (paper / "parts" / "one.tex").write_text("one", encoding="utf-8")
+            (paper / "parts").chmod(0o555)
+            passes: list[Path] = []
+            whole = shutil.copytree
+
+            def copytree(src: Path, *rest: object, **options: object) -> object:
+                """shutil.copytree, which calls itself for each folder; its first pass says of one file that it is gone."""
+                done = whole(src, *rest, **options)
+                if src == paper:
+                    passes.append(src)
+                if src == paper and len(passes) == 1:
+                    error = (str(paper / "gone.tex"), str(dest / "gone.tex"), "[Errno 2] No such file or directory")
+                    raise shutil.Error([error])
+                return done
+
+            with mock.patch.object(shutil, "which", return_value=None), mock.patch.object(shutil, "copytree", copytree):
+                try:
+                    manuscript_copy_service.copy_manuscript(paper, dest, Path(tmp) / "state")
+                finally:
+                    for folder in (paper / "parts", dest / "parts"):
+                        folder.chmod(0o755)
+            self.assertEqual(len(passes), 2)
+            self.assertEqual((dest / "parts" / "one.tex").read_text(encoding="utf-8"), "one")
+
     def test_a_link_inside_the_manuscript_stays_a_link_with_and_without_rsync(self):
         """A file read by two names is one file in the copy too, so a place on its page is found by either name. A folder's
         link to the folder it stands in is no endless copy. What a link outside leads to is still copied without rsync."""
