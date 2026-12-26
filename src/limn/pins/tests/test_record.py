@@ -127,6 +127,7 @@ class OptionalFields(unittest.TestCase):
             {"kind_req": "Q"},
             {"mentions": "bob"},
             {"mentions": [1]},
+            {"mentions": ["bob@example.com", 1]},
             {"assignee": ""},
             {"assignee": 1},
             {"anchor": "x"},

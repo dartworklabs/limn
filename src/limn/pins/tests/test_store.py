@@ -267,26 +267,40 @@ class CorruptLineTest(StoreBase):
         self.put(self.CORRUPT)
         self.assertEqual(self.read(), ([{"id": 1}, {"id": 3}], [2, 3]))
 
+    def test_the_warning_counts_every_bad_line_and_names_the_first_ten(self):
+        """A file with twelve bad lines is told in one short sentence."""
+        self.put('{"id": 1}\n' + "junk\n" * 12)
+        said = io.StringIO()
+        with redirect_stderr(said):
+            self.read()
+        self.assertIn(
+            "failed to read 12 line(s) of pins.jsonl (line [2, 3, 4, 5, 6, 7, 8, 9, 10, 11])", said.getvalue()
+        )
+
     def test_rewrite_backs_up_the_original_bytes(self):
         """The first write after a corrupt read copies the original file to pins.jsonl.corrupt-<time>.bak, byte for
-        byte, and then writes only the readable rows (plus the change)."""
+        byte and with its time, and then writes only the readable rows (plus the change)."""
         self.put(self.CORRUPT)
+        os.utime(self.store.files.pins_jsonl, (1_700_000_000, 1_700_000_000))
         with mock.patch("time.strftime", return_value="20260926-100000"):
             self.store.transact(self.add(4))
         bak = self.state / "pins.jsonl.corrupt-20260926-100000.bak"
         self.assertEqual(bak.read_text(encoding="utf-8"), self.CORRUPT)
+        self.assertEqual(bak.stat().st_mtime, 1_700_000_000)
         self.assertEqual(self.store.files.pins_jsonl.read_text(encoding="utf-8"), '{"id": 1}\n{"id": 3}\n{"id": 4}\n')
 
     def test_second_backup_in_the_same_second_gets_a_new_name(self):
-        """Two corrupt rewrites in one second keep both originals (-1 suffix), never overwriting the first."""
+        """Three corrupt rewrites in one second keep every original (-1, -2), never overwriting an earlier one."""
         self.put(self.CORRUPT)
         with mock.patch("time.strftime", return_value="20260926-100000"):
             self.store.transact(self.add(4))
             self.put("junk\n")
             self.store.transact(self.add(5))
+            self.put("more junk\n")
+            self.store.transact(self.add(6))
         self.assertEqual(
             sorted(p.name for p in self.state.glob("*.bak")),
-            ["pins.jsonl.corrupt-20260926-100000-1.bak", "pins.jsonl.corrupt-20260926-100000.bak"],
+            ["pins.jsonl.corrupt-20260926-100000%s.bak" % n for n in ("-1", "-2", "")],
         )
         self.assertEqual((self.state / "pins.jsonl.corrupt-20260926-100000-1.bak").read_text(), "junk\n")
 

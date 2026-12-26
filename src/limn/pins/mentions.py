@@ -84,7 +84,7 @@ def mention_hits(
             if not rest.startswith(tok):
                 continue
             nxt = rest[len(tok) : len(tok) + 1]
-            if nxt and tok[-1].isascii() and tok[-1].isalnum() and nxt.isascii() and (nxt.isalnum() or nxt == "_"):
+            if tok[-1].isascii() and tok[-1].isalnum() and nxt.isascii() and (nxt.isalnum() or nxt == "_"):
                 continue
             pick = logins if len(logins) == 1 else logins & hint_set
             for lg in sorted(pick):

@@ -203,7 +203,7 @@
   },
   "pins/record.py": {
     "role-unknown": 1,
-    "isinstance": 22
+    "isinstance": 21
   },
   "pins/retention.py": {
     "role-unknown": 1

@@ -87,7 +87,7 @@ def fits_record(
         if r.get("lo") is not None or r.get("hi") is not None:
             return False
         fr = r.get("frac")
-        if not (isinstance(fr, list) and len(fr) == 4 and all(is_num(x) for x in fr)):
+        if fr is None:  # its shape is checked below, for every pin that has one
             return False
     else:
         if not isinstance(r.get("file"), str) or not r["file"]:

@@ -156,6 +156,7 @@ class Supersession(unittest.TestCase):
     def test_the_order_is_the_number_not_the_listing_order(self):
         """Pins handed in any order give the same answer: the largest number is current."""
         self.assertEqual(self.figures(figure(3), figure(1), figure(2)), {1: 3, 2: 3})
+        self.assertEqual(placed([latex(3), latex(1), latex(2)]), {1: 3, 2: 3})
 
     def test_state_does_not_matter_and_a_closed_newer_verdict_supersedes(self):
         """A verdict awaiting review or done is still the target's current verdict (ADR-0021 D4): an open older one

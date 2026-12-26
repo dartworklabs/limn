@@ -4,13 +4,13 @@ import io
 from contextlib import redirect_stderr
 
 from limn.pins import retention as trash_rules
-from limn.pins.model import OpenPin, TrashedPin
-from limn.pins.trash.rules import AlreadyLive, NotInTrash
+from limn.pins.model import OpenPin, PinNotFound, TrashedPin, parse_pin
+from limn.pins.trash.rules import AlreadyLive, NotInTrash, VerdictByAgent
 from limn.pins.trash.service import PinTrash
 
 from helpers_access import ALICE_ACTOR, BOB_ACTOR
 from helpers_authority import post_authority
-from helpers_pin_service import STAMP, ServiceBase, T
+from helpers_pin_service import AGENT, STAMP, ServiceBase, T
 
 
 class Trash(ServiceBase):
@@ -104,6 +104,38 @@ class Trash(ServiceBase):
         )
         self.assertEqual(self.pins_bytes(), pins)
         self.assertEqual(self.store.read_dropped()[0], [])
+
+    def test_a_refused_drop_or_restore_writes_nothing(self):
+        """No pin of that number, an agent and a verdict pin in the list and in the Trash, and a number the Trash does
+        not hold: every state file stays the file it was."""
+        verdict, entry = self.add(), self.add()
+        pins = [dict(p.record, verdict="채택") for p in self.store.read_pins()[0]]
+        self.store.write_pins([parse_pin(r) for r in pins if r["id"] == verdict])
+        self.store.write_dropped([TrashedPin.from_record(dict(r, dropped_at=STAMP)) for r in pins if r["id"] == entry])
+        trash = PinTrash(lambda: self.ctx)
+        for name, operation, pid, actor, refusal in (
+            ("drop", trash.drop_pin, 900, ALICE_ACTOR, PinNotFound),
+            ("drop", trash.drop_pin, verdict, AGENT, VerdictByAgent),
+            ("restore", trash.restore_pin, 900, ALICE_ACTOR, NotInTrash),
+            ("restore", trash.restore_pin, entry, AGENT, VerdictByAgent),
+            ("restore", trash.restore_pin, verdict, ALICE_ACTOR, NotInTrash),
+        ):
+            with self.subTest(operation=name, refusal=refusal.__name__):
+                before = self.written()
+                self.assertIsInstance(operation(pid, post_authority(self.store, actor, name, pid)), refusal)
+                self.assertEqual(self.written(), before)
+
+    def test_a_live_pins_shadow_goes_from_among_other_entries(self):
+        """A restore refused because the pin is live takes that pin's old copy out of a Trash that holds others too, and
+        does not write the live list."""
+        pid = self.add()
+        copies = [self.old_entry(900, 1), dict(self.pin(pid), dropped_at=STAMP)]
+        self.store.write_dropped([TrashedPin.from_record(r) for r in copies])
+        live = self.written()["pins.jsonl"]
+        answer = PinTrash(lambda: self.ctx).restore_pin(pid, post_authority(self.store, ALICE_ACTOR, "restore", pid))
+        self.assertEqual(answer, AlreadyLive(pid))
+        self.assertEqual([entry.pin.core.id for entry in self.store.read_dropped()[0]], [900])
+        self.assertEqual(self.written()["pins.jsonl"], live)
 
     def test_purge_pin_is_audited_outside_the_pin_lock(self):
         """A permanent delete removes the entry, emits `purged` and appends the audit line after releasing the lock;

@@ -308,6 +308,14 @@ class Trash(IdemBase):
         self.assertEqual(self.post(self.body(idem=KEY), BOB)[1], {"id": pid, "replay": True})
         self.assertEqual([r["idem"] for r in self.stored()], [KEY])
 
+    def test_each_dropped_pin_answers_for_its_own_key(self):
+        """With two pins in the Trash a key finds the one that holds it, whichever was dropped first."""
+        keys = {self.post(self.body(idem=key), BOB)[1]["id"]: key for key in (KEY, OTHER)}
+        for pid in keys:
+            self.call("POST", "/api/pins/%d/drop" % pid, None, BOB)
+        for pid, key in keys.items():
+            self.assertEqual(self.post(self.body(idem=key), BOB)[1], {"id": pid, "replay": True})
+
     def test_a_purged_pins_key_makes_a_new_pin(self):
         """After the owner's permanent delete the key is free: the same key makes a new pin with a new id, holding it."""
         pid = self.post(self.body(idem=KEY), BOB)[1]["id"]
