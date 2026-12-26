@@ -371,7 +371,7 @@ class UnsentReply(BrowserBase):
         with page.expect_request("**/api/pins?all=1"):
             self.press_send(page, card)
         page.evaluate("Array.from(DEFERRED).forEach(send=>send.run())")
-        page.wait_for_timeout(300)
+        until(page, lambda: self.said(self.other))
         self.assertEqual(self.said(self.other), [self.TEXT])
         held[0].abort("connectionreset")
         page.wait_for_selector(card + " .r-err:not([hidden])")

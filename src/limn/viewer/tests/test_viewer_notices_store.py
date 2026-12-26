@@ -21,7 +21,7 @@ import json
 import unittest
 
 from helpers import extract_js_fn, js_const, js_i18n, js_seam_wired, run_node
-from helpers_browser import BrowserBase, settle
+from helpers_browser import BrowserBase, settle, until
 from helpers_notices import COUNT_CONFIRMS, SEEN, WATCH_ALERTS, NoticePage, node_or_skip
 
 # The store's functions, pulled from the served page as written, and the constants they read.
@@ -393,10 +393,7 @@ class StoreFlows(NoticePage, BrowserBase):
                 settle(page)
                 page.evaluate("NOTICE_ACT_WAIT=150")
                 page.locator('[data-act="notice-act"][data-n="%d"]' % page.evaluate(retry)).first.click()
-                for _ in range(100):
-                    if len(drops) == 2:
-                        break
-                    page.wait_for_timeout(20)
+                until(page, lambda: len(drops) > 1)
                 self.assertEqual(len(drops), 2)
                 if moved:
                     page.focus("#btn-zoom-in")
@@ -629,6 +626,7 @@ class TrashRestore(NoticePage, BrowserBase):
         page.route(lambda url: "/api/pins?" in url or url.endswith("/api/pins"), lambda route: reloads.append(route))
         self.press(page, a)
         page.wait_for_function("()=>[...NOTICES.values()].some(n=>n.kind===NOTICE_KIND.ERR)")
+        until(page, lambda: reloads)
         page.wait_for_timeout(500)  # past the bound, the reload still held
         self.assertTrue(reloads)
         self.assertIsNone(page.evaluate(RESTORE_LATE, a))

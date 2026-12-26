@@ -152,6 +152,7 @@ class PairPollUnpaired(BrowserBase):
         page = self.open(0)
         page.evaluate("pollLight()")
         page.wait_for_timeout(5000)
+        until(page, lambda: sum("light=1" in url for url in self.requests) > 1)
         settle(page)
         self.assertGreaterEqual(sum("light=1" in url for url in self.requests), 2, self.requests)
         self.assertEqual([url for url in self.requests if PAIR_PATH in url], [])
