@@ -13,6 +13,7 @@ import ast
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -146,6 +147,27 @@ class SyncAll(unittest.TestCase):
         self.assertFalse(locate.sync_all(pins, self.locator))
         self.assertFalse(locate.sync_all([parse_pin(dict(pin, synced_at=0))], lambda r: None))
         self.assertIs(pins[0], kept)
+
+    def calls_for_an_unchanged_file(self, lines):
+        """How many functions run when a pin on the second of that many lines is matched on the file it was synced at."""
+        text = ["word %d" % n for n in range(lines)]
+        self.tex.write_text("\n".join(text) + "\n", encoding="utf-8")
+        mtime = os.stat(self.tex).st_mtime
+        place = {"file": str(self.tex), "lo": 2, "hi": 2, "anchor": anchor_of(text, 2, 2), "synced_at": mtime}
+        pins, calls = [parse_pin({"id": 1, **place})], []
+        sys.setprofile(lambda frame, event, arg: calls.append(event) if event in ("call", "c_call") else None)
+        try:
+            changed = locate.sync_all(pins, self.locator)
+        finally:
+            sys.setprofile(None)
+        self.assertFalse(changed)
+        return len(calls)
+
+    def test_the_lines_of_an_unchanged_file_are_not_taken_one_by_one(self):
+        """Every write reads every pinned file again under the pin lock: for a file that is as it was, a hundred times
+        the lines are no more work than their reading, so one large file does not hold up every write."""
+        few = self.calls_for_an_unchanged_file(50)
+        self.assertLess(self.calls_for_an_unchanged_file(5000), few + 50)
 
 
 def figure(tag):

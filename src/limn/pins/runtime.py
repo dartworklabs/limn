@@ -17,7 +17,7 @@ from limn.pins.editing.http import EditingRequests
 from limn.pins.editing.service import EditScope, PinEditing
 from limn.pins.lifecycle.service import PinLifecycle
 from limn.pins.listing.markdown import PinMarkdown
-from limn.pins.listing.projection import pin_state, public_record as view_public_record, suggest_view
+from limn.pins.listing.projection import Shown, pin_state, public_record as view_public_record, suggest_view
 from limn.pins.listing.service import PinListing
 from limn.pins.location import mapping
 from limn.pins.location.copies_store import SyncedCopies
@@ -66,7 +66,7 @@ from limn.pins.pairing.reading_service import LatexParser
 from limn.pins.pairing.service import LinkWriter, PairPlacing, PairService, pair_docs
 from limn.pins.record import Broken, parse_record as record_parse_record, parse_trashed as record_parse_trashed
 from limn.pins.retention import TRASH_DAYS
-from limn.pins.store import KeptPinReader, PinFiles, PinLines, PinReader, PinStore, Row
+from limn.pins.store import KeptPinReader, OwnWrite, PinFiles, PinLines, PinReader, PinStore, Row
 from limn.pins.suggestion import suggestion_of
 from limn.pins.trash.service import PinTrash
 from limn.pins.verdict import (
@@ -177,11 +177,16 @@ class PinPlaces:
         the manuscript root now: `file` the absolute path on this machine, `rel_path` relative to the root (ADR-0006).
         A pin with a suggested edit also gets its `suggest_state` (limn.pins.listing.projection.suggest_view): only
         then is its file read, through the checked handle the location gives. Never changes r."""
+        shown = self.shown(r)
+        return view_public_record(r, shown.place, shown.suggest)
+
+    def shown(self, r: Record) -> Shown:
+        """What public() finds out about r now: its file's place, and its suggested edit's state when it has one."""
         loc = self.pin_location(r)
         place = None if loc is None else (str(loc.path), loc.rel)
         if suggestion_of(r.get("suggest")) is None:
-            return view_public_record(r, place)
-        return view_public_record(r, place, suggest_view(r, None if loc is None else tex_lines(loc.source)))
+            return Shown(place, None)
+        return Shown(place, suggest_view(r, None if loc is None else tex_lines(loc.source)))
 
     def public_trashed(self, r: Record) -> Json:
         """A Trash entry as GET /api/pins/dropped returns it: public_record placed like public(), without the computed
@@ -267,6 +272,8 @@ class PinCommands:
     pin_listing: PinListing = field(init=False)
     # GET /api/pins answers given to the requests that waited for them together (limn.pins.listing.http.pins).
     shared_lists: SharedAnswers[bytes] = field(init=False, default_factory=SharedAnswers)
+    # The last write of the pins that was this run's own (limn.pins.store.OwnWrite).
+    own_write: OwnWrite = field(init=False, default_factory=OwnWrite)
     pin_markdown: PinMarkdown = field(init=False)
     geometry: PageGeometryCache = field(default_factory=PageGeometryCache, init=False)
     page_words: PageWordsCache = field(default_factory=PageWordsCache, init=False)
@@ -530,6 +537,7 @@ class PinCommands:
             self.sync_all,
             self.pin_markdown.pins_md_text,
             self.RT.pin_numbers,
+            self.own_write,
         )
 
     def read_pins(self) -> tuple[list[Pin], list[int]]:

@@ -85,6 +85,26 @@ class PinMaintenance:
         finally:
             self._running.release()
 
+    def _own_write_alone(self, moved: Set[Path]) -> bool:
+        """Whether nothing but the run's own last pin write moved, which left no work: it matched the pins against the
+        same files and wrote pins.md. Without this every write would be done twice, the second time by a pass that
+        reads and draws every pin again under the lock the next write waits for. The stamps are then brought up to the
+        file, unless a pin points into a file not watched yet, whose stamp only a pass can take in time."""
+        store = self.store()
+        if moved != {store.files.pins_jsonl} or not self._running.acquire(blocking=False):
+            return False
+        try:
+            with store.lock:
+                stamp, sources = store.own_write.stamp, set(self.sources())
+                if stamp is None or signature(store.files.pins_jsonl) != stamp or not sources <= self._observed.keys():
+                    return False
+                self._observed = {path: self._observed[path] for path in sources} | {store.files.pins_jsonl: stamp}
+                return True
+        except OSError:  # a pass meets the same error and says so
+            return False
+        finally:
+            self._running.release()
+
     def _report(self, pruned: TrashPruned) -> None:
         """Log what a pass took out of the Trash: the entries deleted for good for their age - nothing else records that
         they are gone - and, on a line of their own, the stale copies of live pins; and the entries it will delete, with
@@ -122,14 +142,16 @@ class PinMaintenance:
         """Check cached source/registry stamps without requests; stop promptly while waiting.
 
         A changed signature retries at the next tick until a pass completes. Periodic upkeep also refreshes
-        time-derived Markdown and Trash when the manuscript is unchanged. Work due (due) runs a pass at the next tick
+        time-derived Markdown and Trash when the manuscript is unchanged. A pin write of this run alone needs no pass
+        (_own_write_alone). Work due (due) runs a pass at the next tick
         too.
         """
         while not stop.wait(min(CHECK_INTERVAL, every)):
+            moved = {path for path, stamp in self._observed.items() if signature(path) != stamp}
             if (
                 not self._observed
                 or time.monotonic() - self._completed >= every
-                or any(signature(path) != stamp for path, stamp in self._observed.items())
+                or (moved and not self._own_write_alone(moved))
                 or self.due()
             ):
                 self.run()

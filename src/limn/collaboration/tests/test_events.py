@@ -211,6 +211,33 @@ class Log(unittest.TestCase):
         rows, _ = self.log.read()
         self.assertEqual([(e["seq"], e["by"]["name"]) for e in rows], list(enumerate(names, 1)))
 
+    def test_a_notice_leaves_the_lines_before_it_as_they_are(self):
+        """The file is appended to: what stands in it keeps its bytes, also a line another program wrote with its own
+        spacing. Writing five thousand records anew for each notice kept every other pin write waiting."""
+        before = '{"seq":7,"type":"x","excerpt":"\\ud55c"}\n{"type": "y", "seq": 8}\n'
+        self.log.path.write_text(before, encoding="utf-8")
+        self.log.emit([{"type": "z"}])
+        text = self.log.path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(before), text)
+        self.assertEqual([e["seq"] for e in self.log.read()[0]], [7, 8, 9])
+        self.log.emit([{"type": "a"}, {"type": "b"}], keep=3)
+        kept = self.log.path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(line)["seq"] for line in kept], [9, 10, 11])
+        self.log.emit([{"type": "c"}, {"type": "d"}], keep=1)
+        self.assertEqual([e["seq"] for e in self.log.read()[0]], [13])
+        self.log.cache.clear()
+        self.assertEqual([e["seq"] for e in self.log.read()[0]], [13])
+
+    def test_the_notice_just_written_is_not_parsed_again(self):
+        """Every open viewer polls the notices, and the first poll after each one parsed the whole file again."""
+        self.log.emit([{"type": "t%d" % i} for i in range(50)])
+        with mock.patch("limn.collaboration.events.json.loads", side_effect=json.loads) as parsed:
+            self.log.emit([{"type": "new", "excerpt": "한글"}])
+            rows, _ = self.log.read()
+        self.assertEqual(parsed.call_count, 0)
+        self.log.cache.clear()
+        self.assertEqual(self.log.read()[0], rows)
+
     def test_an_empty_batch_writes_nothing(self):
         """No notice, no file."""
         self.log.emit([None])

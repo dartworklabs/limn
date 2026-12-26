@@ -21,7 +21,7 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeAlias, get_args
@@ -129,14 +129,18 @@ class EventLog:
     now: Callable[[], float]
     stamp: Callable[[], str]
 
+    def _signature(self) -> Signature:
+        """The file as it is now, as the read cache knows it. OSError when it is not there."""
+        st = self.path.stat()
+        return str(self.path), st.st_mtime_ns, st.st_size
+
     def read(self) -> tuple[list[Row], Signature | None]:
         """(event list, file signature); ([], None) when the file is missing or cannot be read. Since polling reads
         this often, the cache is used when mtime/size are unchanged. Lines end at LF only: emit() writes U+0085, U+2028 and U+2029
         in a notice's text as they are. Lines that are not JSON objects with an integer seq are skipped. Returns a new
         list each time (the records themselves are shared with the cache)."""
         try:
-            st = self.path.stat()
-            sig = (str(self.path), st.st_mtime_ns, st.st_size)
+            sig = self._signature()
             c = self.cache.get("v")
             if c and c[0] == sig:
                 return list(c[1]), sig
@@ -153,6 +157,18 @@ class EventLog:
                 rows.append(e)
         self.cache["v"] = (sig, rows)
         return list(rows), sig
+
+    def _stored(self, rows: Sequence[Row], keep: int) -> str:
+        """The lines of the newest `keep` of rows, the records just read, as the file holds them: writing thousands of
+        records again for each notice would keep every other pin write waiting. A file with a line that is no record is
+        written again from the records, without it. OSError when it cannot be read."""
+        try:
+            lines = self.path.read_bytes().decode("utf-8").split("\n")
+        except UnicodeDecodeError:
+            lines = []
+        if len(lines) != len(rows) + 1 or lines[-1]:
+            lines = [json.dumps(e, ensure_ascii=False) for e in rows] + [""]
+        return "\n".join(lines[max(0, len(rows) - max(0, keep)) :])
 
     def emit(self, events: Iterable[Row | None], keep: int = EVENTS_KEEP) -> None:
         """Appends events (Nones skipped) to the end of events.jsonl (lock + full atomic replace, leaving the earlier
@@ -174,9 +190,12 @@ class EventLog:
             for e in batch:
                 seq += 1
                 e.update(seq=seq, at=self.stamp(), ts=round(now, 3))
-            rows = (rows + batch)[-keep:]
+            added = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in batch[-keep:])
             try:
+                stored = self._stored(rows, keep - len(batch)) if signature is not None else ""
                 # Nobody is told that a notice is saved, so a loss of power may take the newest ones back.
-                atomic_write(self.path, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in rows), settled=False)
+                atomic_write(self.path, stored + added, settled=False)
+                rows = (rows + batch)[-keep:]
+                self.cache["v"] = (self._signature(), rows)  # the next poll need not parse what was just written
             except OSError as e:
                 print("warning: failed to write events.jsonl: %s" % e, file=sys.stderr)

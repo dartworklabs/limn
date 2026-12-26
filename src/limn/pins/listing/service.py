@@ -1,8 +1,9 @@
 """Run-bound reads behind the pin JSON routes."""
 
+import json
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from limn.pins.listing import projection as view
@@ -23,12 +24,20 @@ class Places(Protocol):
         """One record with its current file path exposed to the API, and its suggestion's state when it has one."""
         ...
 
+    def shown(self, record: Record) -> view.Shown:
+        """What public() finds out about one record now, without making its copy."""
+        ...
+
     def public_trashed(self, record: Record) -> Json:
         """One Trash entry's record with its current file path exposed to the API: no computed pin field."""
         ...
 
     def overlaps_by_id(self, pins: Sequence[Pin]) -> dict[int, list[Json]]:
         """Overlap relationships computed over all live pins."""
+        ...
+
+    def est_context(self, key: str, /) -> EstContext | None:
+        """Current build facts for one document."""
         ...
 
     def superseded_by_id(self, pins: Sequence[Pin]) -> dict[int, int]:
@@ -72,12 +81,49 @@ class ListingDeps(Protocol):
         ...
 
 
+# The most characters of JSON text one KeptTexts keeps: about seven thousand pins. The pins past it are written anew for
+# every list, as all were before anything was kept.
+KEPT_TEXT_CHARS = 8 * 1024 * 1024
+
+
+class KeptTexts:
+    """The JSON text of each pin as the run's latest list gave it, for limn.pins.listing.projection.listed_text(),
+    which says when one may be used again. Holds the pins of the latest read alone, up to `limit` characters of text,
+    in memory. Threads share it without waiting: a generation is never changed after it is published."""
+
+    def __init__(self, limit: int = KEPT_TEXT_CHARS) -> None:
+        """Nothing kept yet."""
+        self._limit: int = limit
+        self._held: Mapping[int, view.KeptText] = {}
+
+    def held(self) -> Mapping[int, view.KeptText]:
+        """The texts kept now by id() of their pin, which each of them keeps alive. Not to be changed."""
+        return self._held
+
+    def keep(self, pins: Sequence[Pin], made: Sequence[view.KeptText]) -> None:
+        """Keep the texts just made and, of those kept before, the ones of the other pins of this read: a list of one
+        document or of the open pins leaves the rest for the next whole one."""
+        old, new = self._held, {id(kept.pin): kept for kept in made}
+        chosen: dict[int, view.KeptText] = {}
+        chars = 0
+        for pin in pins:
+            kept = new.get(id(pin)) or old.get(id(pin))
+            if kept is None:
+                continue
+            chars += len(kept.text)
+            if chars > self._limit:
+                break
+            chosen[id(pin)] = kept
+        self._held = chosen
+
+
 @dataclass(frozen=True)
 class PinListing:
-    """JSON pin and Trash reads bound to one server run."""
+    """JSON pin and Trash reads bound to one server run, with the run's kept list texts."""
 
     deps: ListingDeps
     trash_days: int
+    kept: KeptTexts = field(default_factory=KeptTexts)
 
     def pins_payload(self, pins: Sequence[Pin], allp: bool) -> list[Json]:
         """The list with overlap, estimation, figure element positions, line marks and translation pair places (each
@@ -113,8 +159,33 @@ class PinListing:
         """Read live pins and list them, the pins of one document alone when doc_key names it. The overlaps and
         supersessions are still those over every live pin; only the listed document's records are computed."""
         pins = self.deps.snapshot_pins()
-        asked = pins if doc_key is None else [pin for pin in pins if self.deps.pin_doc_key(pin.record) == doc_key]
-        return self._views(pins, asked, allp)
+        return self._views(pins, self._of_document(pins, doc_key), allp)
+
+    def _of_document(self, pins: Sequence[Pin], doc_key: str | None) -> Sequence[Pin]:
+        """The pins of one document, or all of them for None."""
+        return pins if doc_key is None else [pin for pin in pins if self.deps.pin_doc_key(pin.record) == doc_key]
+
+    def list_body(self, allp: bool, doc_key: str | None = None) -> bytes:
+        """list_payload() as the JSON body json_reply() makes of it, byte for byte, without writing again the records
+        that would be the same (limn.pins.listing.projection.listed_text)."""
+        pins, places = self.deps.snapshot_pins(), self.deps.places()
+        made = view.listed_text(
+            self._of_document(pins, doc_key),
+            allp,
+            places.overlaps_by_id(pins),
+            places.shown,
+            self.deps.pin_doc_key,
+            places.est_context,
+            time.time(),
+            self.deps.element_follower,
+            places.superseded_by_id(pins),
+            self.deps.line_boxes,
+            self.deps.pair_placer,
+            self.kept.held(),
+            lambda record: json.dumps(record, ensure_ascii=False),
+        )
+        self.kept.keep(pins, made)
+        return ("[" + ", ".join([kept.text for kept in made]) + "]").encode()
 
     def pin_payload(self, pid: int) -> Json | PinNotFound:
         """One pin as the full list renders it, or its named miss: the first listed record whose shown id is pid.

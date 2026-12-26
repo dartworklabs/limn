@@ -9,7 +9,6 @@ from limn.pins.listing.service import PinListing
 from limn.pins.model import PinNotFound
 from limn.platform.sharing import SharedAnswers
 from limn.web.errors import HTTPError
-from limn.web.reply import json_reply
 from limn.web.routes import GetRequest
 
 
@@ -29,7 +28,7 @@ def pins(app: ListingApp, q: Mapping[str, list[str]], doc_key: str, arrived: int
     the principal nor any other part of the request is handed to it. Who may read was decided before the route."""
     parsed = listing_input.parse_pins_query(q)
     asked = (parsed.all, doc_key if parsed.doc_scoped else None)
-    return app.shared_lists.answer(asked, arrived, lambda: json_reply(app.pin_listing.list_payload(*asked)).body)
+    return app.shared_lists.answer(asked, arrived, lambda: app.pin_listing.list_body(*asked))
 
 
 def one(app: ListingApp, pid: int) -> dict[str, object]:

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property
 from itertools import accumulate
-from typing import Any, Literal, TypeAlias, final
+from typing import Any, Literal, TypeAlias, final, overload
 
 from limn.pins.location.mapping import (
     STRETCH_CELLS,
@@ -557,6 +557,41 @@ class Previous:
         return " ".join(norm(line) for line in self._now)
 
 
+# What ended a line for str.splitlines() and is a character of its line for split_lines.
+_ENDS_NO_MORE = "\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+
+
+@final
+class NormedLines(Sequence[str]):
+    """The lines of a file as read now, each norm()-ed, worked out when one of them is first asked for: a write re-reads
+    every file with an open pin, and a pin of a file that has not changed asks for none."""
+
+    def __init__(self, now: Sequence[str]) -> None:
+        """The file as read now, one entry per line."""
+        self._now: Sequence[str] = now
+
+    @cached_property
+    def _all(self) -> list[str]:
+        """Every line norm()-ed."""
+        return [norm(line) for line in self._now]
+
+    def __len__(self) -> int:
+        """How many lines the file has."""
+        return len(self._now)
+
+    @overload
+    def __getitem__(self, index: int) -> str: ...
+    @overload
+    def __getitem__(self, index: slice) -> list[str]: ...
+    def __getitem__(self, index: int | slice) -> str | list[str]:
+        """The norm()-ed line at index, or a list of those in a slice, as a list gives them."""
+        return self._all[index]
+
+    def __iter__(self) -> Iterator[str]:
+        """The norm()-ed lines in order."""
+        return iter(self._all)
+
+
 @final
 class EarlierCount:
     """The lines of a file as Limn numbered them through 0.6.0: a form feed, a vertical tab, U+001C-U+001E, U+0085,
@@ -570,7 +605,11 @@ class EarlierCount:
 
     @cached_property
     def _pieces(self) -> list[tuple[int, str]]:
-        """Each line of the earlier count with today's number of the line it stands in; none when the two agree."""
+        """Each line of the earlier count with today's number of the line it stands in; none when the two agree. They
+        do in nearly every file, which its text as a whole tells without taking each line apart."""
+        text = "\n".join(self._now)
+        if text.count("\n") < len(self._now) and "\r" not in text and not any(end in text for end in _ENDS_NO_MORE):
+            return []
         found = [(n, piece) for n, line in enumerate(self._now, 1) for piece in (line + "\n").splitlines()]
         return found if len(found) != len(self._now) else []
 
