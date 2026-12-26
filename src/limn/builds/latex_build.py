@@ -127,7 +127,7 @@ def compile_tex(
     not track (warm.cold_digest: rc files, toolchain, side tools' styles) before latexmk runs. Every outcome but BuildOk
     and BuildUnchanged, and a build that raises, clears them afterwards. What the good build before it left is held for
     the next build (limn.builds.good_byproducts_service); without it that one is cold (docs/handbook/build-sync.md
-    §따뜻한 LaTeX와 변경 없는 재빌드).
+    §따뜻한 LaTeX와 변경 없는 재빌드). A run that failed over a byproduct of the build before is made once more from nothing.
 
     A mistake can keep TeX busy for ever, and until its time is up nobody could build the corrected manuscript. So a
     latexmk that stands still for STILL_S makes way once the manuscript has been edited: the same build starts over with
@@ -309,13 +309,8 @@ class _RunSaid(NamedTuple):
     entries: str | None
 
 
-def _errors_of_run(
-    D: BuildDoc, scan: Mapping[str, source_scan_queries.ScannedSource], said: _RunSaid
-) -> list[LatexError]:
-    """The errors of TeX and of the bibliography's tool in a latexmk run, each at its place in the manuscript.
-
-    A bibliography that failed leaves a PDF whose citations are question marks, and latexmk stops at it, so it is an
-    error of the build as TeX's own are. scan: the manuscript's files as the run found them."""
+def _tex_errors(D: BuildDoc, said: _RunSaid) -> list[tex_log_parse.LoggedError]:
+    """TeX's own errors in a latexmk run, as its log tells them, or what latexmk printed when there is no log."""
     read = {
         os.path.normpath(D.out / name)
         for line in (said.recorder or "").splitlines()
@@ -328,11 +323,35 @@ def _errors_of_run(
         return path in read or os.path.isfile(path)
 
     try:
-        tex = tex_log_parse.tex_errors(
+        return tex_log_parse.tex_errors(
             said.printed.splitlines() if said.log is None else error_lines(said.log, is_read), is_read
         )
     except OSError:
-        tex = tex_log_parse.tex_errors(said.printed.splitlines(), is_read)
+        return tex_log_parse.tex_errors(said.printed.splitlines(), is_read)
+
+
+def _over_byproducts(D: BuildDoc, kept: Iterable[str], errors: Iterable[tex_log_parse.LoggedError]) -> bool:
+    """Whether TeX met one of errors in a byproduct among kept (paths below the build copy), or names one in it: "File
+    'main.bbl' not created by biblatex"."""
+    paths = {os.path.normpath(D.build / rel) for rel in kept}
+    names = {os.path.basename(path) for path in paths}
+    return any(
+        (error.file is not None and os.path.normpath(D.out / error.file) in paths)
+        or any(name in error.message for name in names)
+        for error in errors
+    )
+
+
+def _errors_of_run(
+    D: BuildDoc,
+    scan: Mapping[str, source_scan_queries.ScannedSource],
+    said: _RunSaid,
+    tex: list[tex_log_parse.LoggedError],
+) -> list[LatexError]:
+    """The errors of TeX (`tex`) and of the bibliography's tool in a latexmk run, each at its place in the manuscript.
+
+    A bibliography that failed leaves a PDF whose citations are question marks, and latexmk stops at it, so it is an
+    error of the build as TeX's own are. scan: the manuscript's files as the run found them."""
     bibliography = tex_log_parse.bibliography_errors(said.bibliography or "")
     if said.entries is None:
         bibliography += tex_log_parse.missing_databases(said.printed)
@@ -452,7 +471,7 @@ def _compile(
     # Only a copy that kept byproducts holds any: without them (the manuscript ships a file of a byproduct's name, a
     # main.bbl or main.dvi), the copy step removed every file the manuscript lacks, and that file is the manuscript's.
     # The same when the text prints a picture of the PDF's name: TeX would find the last build's PDF before it.
-    good = D.good.take()
+    good, given_back = D.good.take(), False
     if not force and keep:
         if warm.goes_cold(stored, cold_now) or prints_its_own_name(D, stored_reads):
             clear_byproducts(D)
@@ -463,6 +482,7 @@ def _compile(
         ):
             give_back(D, good.files, keep)
             give_back(D, good.files, _kept(D))  # its chapters, which the main file's .aux names
+            given_back = True
 
     names = [D.main.stem + suffix for suffix in (".pdf", ".synctex.gz", ".log", ".aux", ".fls", ".bbl", ".ilg", ".blg")]
     # What the outputs were before latexmk: the copy can hold the last build's (warm), so "written by this run" is a
@@ -507,31 +527,46 @@ def _compile(
         rc, out, timed_out = latexmk("-g")
     if waiting.ended:
         return _MadeWay()
-    with contextlib.suppress(OSError):
-        atomic_write(D.dir / "build.log", out)
-    tail = "\n".join(out.splitlines()[-40:])[-4000:]
-    if (advice := lacking_advice(out)) is not None:
-        tail = "%s\n%s" % (tail, advice)
-    # From here on every output is read where the manuscript's code cannot put a link in its place.
-    outputs = _take_outputs(D, names)
-    pdf, syn, texlog, aux, fls, bbl, ilg, blg = (outputs.folder / name for name in names)
 
     def written(f: Path) -> bool:
         """f is a plain file this latexmk run wrote (it is new or changed since before the run)."""
         now = outputs.signatures.get(f.name)
         return now is not None and now != before[f.name]
 
-    errors = _errors_of_run(
-        D,
-        scan or {},
-        _RunSaid(
+    def told() -> _RunSaid:
+        """What the latexmk that just ended says of itself, read from what was taken of it."""
+        return _RunSaid(
             printed=out,
             log=texlog if written(texlog) else None,
             recorder=build_inputs_queries.read_recorder(fls) if written(fls) else None,
             bibliography=read_text(blg) if written(blg) else None,
             entries=read_text(bbl) if bbl.name in outputs.signatures else None,
-        ),
-    )
+        )
+
+    # From here on every output is read where the manuscript's code cannot put a link in its place.
+    outputs = _take_outputs(D, names)
+    pdf, syn, texlog, aux, fls, bbl, ilg, blg = (outputs.folder / name for name in names)
+    said = told()
+    tex = _tex_errors(D, said)
+    # The kept byproducts are another manuscript's: the .aux of a package that is gone, or a table of contents with a
+    # command of its headings, is an error in one that is right. So a run that failed over them, or that failed from
+    # those given back, is made once more from nothing, and only what is then wrong is told.
+    started_warm = before[D.main.stem + ".aux"] is not None
+    if started_warm and not timed_out and ((given_back and rc != 0) or _over_byproducts(D, keep, tex)):
+        clear_byproducts(D)
+        D.good.take()
+        rc, out, timed_out = latexmk()
+        if waiting.ended:
+            return _MadeWay()
+        outputs = _take_outputs(D, names)
+        said = told()
+        tex = _tex_errors(D, said)
+    with contextlib.suppress(OSError):
+        atomic_write(D.dir / "build.log", out)
+    tail = "\n".join(out.splitlines()[-40:])[-4000:]
+    if (advice := lacking_advice(out)) is not None:
+        tail = "%s\n%s" % (tail, advice)
+    errors = _errors_of_run(D, scan or {}, said, tex)
 
     # A warm copy where latexmk compiled nothing: the PDF, SyncTeX and .aux it left are the last run's, which matched the
     # manuscript then and still do. latexmk prints its up-to-date line after every successful run, so the line alone

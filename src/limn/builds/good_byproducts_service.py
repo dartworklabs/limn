@@ -5,8 +5,9 @@ build of the corrected manuscript would then start without a single cross-refere
 where the edit before the mistake took one. So the byproducts are read before latexmk runs, and those a good build left
 come back once the manuscript is another one: the copy is then as if the failed build had never run.
 
-They come back once. If that build fails too, or the same manuscript is built again, it starts cold as ever: what made
-the first one fail may have been a byproduct itself, as the .aux of a package that the manuscript no longer loads. They
+They come back once. What made the first build fail may have been a byproduct itself, as the .aux of a package that the
+manuscript no longer loads: if a build that has them back fails too it is made once more from nothing
+(limn.builds.latex_build), and the same manuscript built again starts cold as ever. They
 are held in memory only (limn.runtime.documents.GoodMemo)."""
 
 import contextlib
