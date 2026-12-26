@@ -1,4 +1,4 @@
-"""Which of a file's committed versions its pins were last matched on: the decision, over texts already read
+"""Which of a file's earlier versions its pins were last matched on: the decision, over texts already read
 (docs/handbook/domain.md §줄 번호 재동기화).
 
 A pin keeps the first and last line of its text and their numbers. The version it was matched on has both lines at those
@@ -33,11 +33,16 @@ class Stood:
     tail_at: SourceLine
 
 
+def stands_on(pins: Sequence[Stood], text: Text) -> bool:
+    """Whether every pin stands at its lines of text: what a version that was read at the pins' own moment must show."""
+    return all(_stands(pin, text) for pin in pins)
+
+
 def version_matched(versions: Sequence[Text], pins: Sequence[Stood]) -> Text | None:
     """The first of versions on which every pin stands at its lines, or None when there is none, when two of them hold
     different text at a pin's lines, or when no pin's first or last line tells one place of the file: lines that every
     figure has would stand in many versions."""
-    found = [text for text in versions if all(_stands(pin, text) for pin in pins)]
+    found = [text for text in versions if stands_on(pins, text)]
     if not pins or not found:
         return None
     first = found[0]

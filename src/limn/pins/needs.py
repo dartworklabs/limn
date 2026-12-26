@@ -18,7 +18,7 @@ from limn.pins.element import ElementFrac
 from limn.runtime.documents import Doc
 
 if TYPE_CHECKING:
-    from limn.platform.text import BibliographyText, PageNumber, SourceLine, SyncTeXInputName
+    from limn.platform.text import BibliographyText, FreeText, PageNumber, SourceLine, SyncTeXInputName
 
     # Named only in an annotation: importing it at run time would load the HTTP parser and the file module with every
     # pure pin module that names a build fact.
@@ -334,8 +334,22 @@ BoxesFor: TypeAlias = Callable[[str, int, int, LinesHold], MarkPieces]
 DocumentBoxes: TypeAlias = Callable[[Doc], BoxesFor | None]
 
 
+class VersionBuilt(Protocol):
+    """A version of a manuscript file that a build read."""
+
+    @property
+    def lines(self) -> Sequence[FreeText]:
+        """The file's lines then; of a document whose lines are paragraphs, its paragraphs."""
+        ...
+
+    @property
+    def src_mtime(self) -> float | None:
+        """The newest mtime of the manuscript when that build started, in epoch seconds; None when unknown."""
+        ...
+
+
 class BuildAnswers(Protocol):
-    """The seven questions pins asks the owner of builds. Each answers a completed fact; none hands out a map, a
+    """The eight questions pins asks the owner of builds. Each answers a completed fact; none hands out a map, a
     history entry or a marker path, and none writes."""
 
     @property
@@ -375,4 +389,10 @@ class BuildAnswers(Protocol):
         """Whether an element id is the root - the figure - of a page on a build's map, given the figure document,
         the build's name, the page (1-based) and the id; False when that build's map cannot say so (none, unreadable,
         no such page). What a whole-figure verdict pin is checked against."""
+        ...
+
+    @property
+    def built_versions(self) -> Callable[[Doc, Path], Sequence[VersionBuilt]]:
+        """A document's manuscript file (its checkout path) as the builds whose pages are kept read it, the one on
+        screen first; a build that kept no record of the file is left out."""
         ...

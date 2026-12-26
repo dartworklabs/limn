@@ -44,6 +44,7 @@ PURE_IMPORTS = {
     "limn.pins.suggestion",
     "limn.pins.location.rows_rules",
     "limn.pins.location.words_rules",
+    "limn.platform.paragraph_parts",  # which files have paragraphs for lines; test_lifecycle holds it to the same rule
     "limn.platform.tex_code",  # how a manuscript writes an option
     "limn.platform.text",
     "limn.platform.values",
@@ -1351,6 +1352,76 @@ class DiffFollow(unittest.TestCase):
             FILLER[1],
         ]
         self.assertEqual(position.follow_by_diff(prev, now, 2, 6), (2, 4))
+
+    def test_a_range_holds_all_of_its_lines_after_an_edit_inside_it(self):
+        """A pinned table of a Word document, a line for each cell: two rows change places, a row is put in that repeats
+        a cell, a copy of a paragraph is put behind it. No line of the range leaves it, so none is left outside."""
+        head, rows = ["Before the table.", ""], ["Name", "Amount", "Pump oil", "12 l", "Filter", "3 pcs"]
+        tail = ["", "After the table."]
+        for name, now in (
+            ("swapped", [*rows[2:4], *rows[:2], *rows[4:]]),
+            ("last swapped with first", [*rows[4:], *rows[2:4], *rows[:2]]),
+            ("row above", [*rows[:4], "Gasket", "12 l", *rows[4:]]),
+            ("row above the last cells", [*rows[:4], "Filter", "4 pcs", *rows[4:]]),
+            ("copy", [*rows[:5], rows[4], *rows[5:]]),
+        ):
+            with self.subTest(name=name):
+                place = position.follow_by_diff([*head, *rows, *tail], [*head, *now, *tail], 3, 8)
+                self.assertEqual(place, (3, 2 + len(now)))
+
+    def test_a_range_takes_in_no_line_of_another_to_hold_its_own(self):
+        """A line of the range that another paragraph stands before now is left where it is, a lost range of which that
+        is true stays lost, and a copy of the whole range behind it stays outside."""
+        rows, end = ["Pump oil", "12 l", "Filter", "3 pcs"], ["After the table.", "The end."]
+        prev = ["Before the table.", *rows, *end]
+        for now, place in (
+            (["Before the table.", rows[1], end[0], rows[0], *rows[2:], end[1]], (4, 6)),
+            (["Before the table.", rows[3], end[0], *rows[:3], end[1]], None),
+            (["Before the table.", *rows, *rows, *end], (2, 5)),
+        ):
+            with self.subTest(now=now):
+                self.assertEqual(position.follow_by_diff(prev, now, 2, 5), place)
+
+    def test_a_line_that_reads_as_its_neighbours_keeps_its_pin_when_another_is_filled_in(self):
+        """A form whose fields all read alike: one is filled in, and the others are the ones they were. When one was taken
+        out as well, or the filled one changed places with an empty one, nothing tells which is which: the pins far from
+        a line known by itself are lost."""
+        prev = ["Form", *["xxx"] * 9, "Signed"]
+        filled = [*prev[:5], "Alice", *prev[6:]]
+        for i in (2, 3, 4, 5, 7, 8, 10):
+            with self.subTest(i=i):
+                self.assertEqual(position.follow_by_diff(prev, filled, i, i), (i, i))
+        fewer = [*filled[:7], *filled[8:]]
+        moved = [*prev[:3], "Alice", *prev[4:]]
+        for before, now in ((prev, fewer), (filled, moved)):
+            for i in (5, 7):
+                with self.subTest(i=i, now=now):
+                    self.assertIsNone(position.follow_by_diff(before, now, i, i))
+
+    def test_a_paragraph_written_anew_in_place_keeps_its_pin(self):
+        """One paragraph of a Word document says something else now, and all around it stayed: it is the pinned one. In a
+        text file the same line is lost, since a line there may be a piece of a figure that another one replaced."""
+        prev = ["Heat pumps", "10", "The plant runs at night.", "10", "Costs", "10"]
+        for i, new in ((3, "Betrieb nur tagsüber"), (4, "25"), (1, "Compressors"), (6, "Total")):
+            now = [*prev[: i - 1], new, *prev[i:]]
+            with self.subTest(i=i):
+                self.assertEqual(position.follow_by_diff(prev, now, i, i, paragraphs=True), (i, i))
+                self.assertIsNone(position.follow_by_diff(prev, now, i, i))
+
+    def test_a_paragraph_replaced_by_one_of_another_place_is_lost(self):
+        """What stands between the unchanged neighbours is no new wording of the pinned paragraph: it was moved there, or
+        moved and reworded, or the pinned one is found elsewhere, or more than one line came."""
+        prev = ["Heat pumps", "The plant runs at night.", "Costs", "Every zone has a valve of its own.", "The end"]
+        moved = [prev[0], prev[3], prev[2], prev[4]]
+        reworded = [prev[0], "Every zone has a valve and a meter of its own.", prev[2], prev[4]]
+        two = [prev[0], "New words.", "And more of them.", *prev[2:]]
+        gone = [prev[0], *prev[2:]]
+        blank = [prev[0], "", *prev[2:]]
+        for now in (moved, reworded, two, gone, blank):
+            with self.subTest(now=now):
+                self.assertIsNone(position.follow_by_diff(prev, now, 2, 2, paragraphs=True))
+        away = [prev[0], "New words.", *prev[2:], prev[1]]
+        self.assertNotEqual(position.follow_by_diff(prev, away, 2, 2, paragraphs=True), (2, 2))
 
     def test_settling_two_copies_is_bounded(self):
         """Every line of a long range but its first now stands twice, each pair at its own shift: settling which copy

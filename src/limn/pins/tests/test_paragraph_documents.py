@@ -10,9 +10,13 @@ Run: uv run pytest -q src/limn/pins/tests/test_paragraph_documents.py
 import contextlib
 import json
 import os
+import subprocess
 import unittest
 import urllib.parse
 
+from limn.builds import built_source
+from limn.pins.location.copies_store import SyncedCopies
+from limn.platform.paragraphs import paragraph_lines
 from limn.runtime.documents import PARAGRAPH_KINDS, Doc
 
 from helpers import Base, jreq, ps, req, split_resp
@@ -150,6 +154,95 @@ class ParagraphPins(Base):
         text = ps.APP.C.pins_md.read_text(encoding="utf-8")
         self.assertNotIn("문단 번호", text)
         self.assertNotIn("limn para", text)
+
+    def test_the_pin_of_a_paragraph_an_agent_writes_anew_stays_on_it(self):
+        """`limn para set` with other words throughout is what a pin asks for: the pin stays, through this edit and the
+        next, and is still told lost once the paragraph is deleted."""
+        for name in MAKERS:
+            with self.subTest(name=name):
+                self.serve(name, *TEXTS)
+                pin = self.make(3, 3)
+                for text in ("전혀 새로 쓴 문장이다", "Written in another language"):
+                    self.write(*TEXTS[:2], text, TEXTS[3])
+                    self.assertEqual(self.placed(pin), (3, 3, False))
+                    self.assertEqual(self.pin(pin)["anchor"]["head"], text)
+                self.write(*TEXTS[:2], TEXTS[3])
+                self.assertEqual(self.placed(pin)[2], True)
+
+    # ---- the version a pin was matched on, after the server started again
+
+    ROWS = ("표", "12.5", "온도", "12.5", "압력", "12.5", "끝")
+
+    def publish(self, name):
+        """The pages of a build `name` of the document as it is now, as a build leaves them: what it read, and when that
+        was saved."""
+        doc = ps.APP.docs[0]
+        pages = doc.dir / name
+        pages.mkdir(parents=True, exist_ok=True)
+        lines = paragraph_lines(self.file.name, self.file.read_bytes())
+        (pages / built_source.SOURCE_NAME).write_text(built_source.encode({self.file.name: lines}), encoding="utf-8")
+        (doc.dir / "pages.cur").write_text(name, encoding="utf-8")
+        entry = {"build": name, "src_mtime": self.file.stat().st_mtime, "seq": self.saves}
+        self.builds = [*getattr(self, "builds", ()), entry]
+        history = {"seq": self.saves, "last": None, "builds": self.builds}
+        (doc.dir / "builds.json").write_text(json.dumps(history), encoding="utf-8")
+
+    def restart(self):
+        """What the run remembers of the files is gone, as after a restart of the server."""
+        SyncedCopies.__init__(ps.APP.assembly.pins.commands.RT.pin_copies)
+
+    def test_a_pin_follows_an_edit_made_while_no_server_ran(self):
+        """The build of the version the pin is on says what it held: a reworded paragraph is found, and of cells that
+        read alike the pinned one, though no paragraph of the pins is known by itself."""
+        for name in MAKERS:
+            with self.subTest(name=name):
+                self.builds = []
+                self.serve(name, *self.ROWS)
+                self.publish("pages-20260101000001-1")
+                pin = self.make(4, 4)
+                self.restart()
+                self.write("새 문단", *self.ROWS)
+                self.assertEqual(self.placed(pin), (5, 5, False))
+
+    def test_a_build_made_after_the_edit_does_not_hide_the_one_before(self):
+        """The server builds the edited document as it starts: the pages before those on screen still tell."""
+        for name in MAKERS:
+            with self.subTest(name=name):
+                self.builds = []
+                self.serve(name, *self.ROWS)
+                self.publish("pages-20260101000001-1")
+                pin = self.make(4, 4)
+                self.restart()
+                self.write("새 문단", *self.ROWS)
+                self.publish("pages-20260101000002-1")
+                self.assertEqual(self.placed(pin), (5, 5, False))
+
+    def test_a_build_of_another_version_moves_no_pin(self):
+        """No kept build read the version the pin is on: the pages hold other text at its paragraph, and it is lost."""
+        for name in MAKERS:
+            with self.subTest(name=name):
+                self.builds = []
+                self.serve(name, "앞", *self.ROWS)
+                self.publish("pages-20260101000001-1")
+                self.write(*self.ROWS)
+                pin = self.make(4, 4)
+                self.restart()
+                self.write("새 문단", *self.ROWS)
+                self.assertEqual(self.placed(pin)[2], True)
+
+    def test_a_pin_on_a_committed_document_follows_an_edit_made_while_no_server_ran(self):
+        """Without a build git has the version, as it has a text file's."""
+        long = "압축기의 등엔트로피 효율은 부분 부하에서 떨어진다."
+        for name in MAKERS:
+            with self.subTest(name=name):
+                self.serve(name, "제목", long, "끝")
+                who = ["-c", "user.name=Alice", "-c", "user.email=alice@example.com"]
+                for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+                    subprocess.run(["git", "-C", str(self.src), *who, *args], check=True, capture_output=True)
+                pin = self.make(2, 2)
+                self.restart()
+                self.write("새 문단", "제목", long.replace("떨어진다", "낮아진다"), "끝")
+                self.assertEqual(self.placed(pin), (3, 3, False))
 
 
 if __name__ == "__main__":

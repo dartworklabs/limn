@@ -7,6 +7,7 @@ import traceback
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +58,7 @@ from limn.pins.location.synced_rules import Stood
 from limn.pins.location.synced_service import MatchedPin, recall
 from limn.pins.mentions import note_tags as pin_note_tags
 from limn.pins.model import DonePin, EventType, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin, TrashedPin
-from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys
+from limn.pins.needs import BoxesFor, BuildAnswers, DocumentBoxes, FollowElement, VerdictKeys, VersionBuilt
 from limn.pins.notice import PinNotice
 from limn.pins.pairing import model as pair_model
 from limn.pins.pairing.block_rules import FLOAT_ENVS
@@ -113,6 +114,7 @@ class PinPlaces:
     doc_by_key: Callable[[object], Doc | None]
     est_context: Callable[[str], EstContext | None]
     missing: MissingFiles
+    built_versions: Callable[[Doc, Path], Sequence[VersionBuilt]]
 
     def pin_location(self, r: Record) -> PinLocation | None:
         """Where line pin r's file is under the manuscript root on this machine now (Locations.record, the tail guess
@@ -145,14 +147,17 @@ class PinPlaces:
 
     def matched_pin(self, pin: Pin, file: PinnedFile) -> MatchedPin | None:
         """Where the text of pin, whose file is file (missing_file), stood when the pin was last matched. None when the
-        re-sync could not follow it from there: a lost pin, or one without an anchor or never matched."""
+        re-sync could not follow it from there: a lost pin, or one without an anchor or never matched, or one of a
+        document this run does not serve."""
+        doc = self.doc_by_key(self.doc_key(pin.record))
         match pin.core:
             case PinCore(place=LineSpan(lo=lo, hi=hi), anchor={"head": str(head), "tail": str(tail)} as anchor) as core:
                 head_at = SourceLine(lo + mapping.anchor_offset(anchor.get("head_off")))
                 tail_at = SourceLine(hi - mapping.anchor_offset(anchor.get("tail_off")))
-                if not core.stale and core.synced_at is not None and min(lo, tail_at) >= 1:
+                if doc is not None and not core.stale and core.synced_at is not None and min(lo, tail_at) >= 1:
                     stood = Stood(SourceLine(lo), SourceLine(hi), head, head_at, tail, tail_at)
-                    return MatchedPin(file.path, file.root, core.synced_at, stood)
+                    built = partial(self.built_versions, doc, file.path)
+                    return MatchedPin(file.path, file.root, core.synced_at, stood, built)
             case PinCore():
                 pass
         return None
@@ -436,7 +441,9 @@ class PinCommands:
         drops it when that computation ends - a listing, a rendering, a re-sync, a maintenance pass - so the next
         one judges the tree as it is then."""
         at = Locations(self.C.src, self.C.state)
-        return PinPlaces(at, self.pin_doc_key, self.doc_by_key, self._doc_est_context, self.missing)
+        return PinPlaces(
+            at, self.pin_doc_key, self.doc_by_key, self._doc_est_context, self.missing, self.build_view.built_versions
+        )
 
     def pin_locator(self) -> locate_Locator:
         """Where a stored pin's file is, bound to this instance's manuscript root and state folder read now, for one

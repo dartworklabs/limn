@@ -14,6 +14,7 @@ import subprocess
 import unittest
 from unittest import mock
 
+from limn.builds import built_source
 from limn.pins.location import synced_service
 from limn.pins.location.copies_store import SyncedCopies
 from limn.pins.location.synced_rules import Stood, version_matched
@@ -182,6 +183,16 @@ class AfterRestart(Versions):
         self.restart()
         self.reword()
         self.assert_lost()
+
+    def test_a_pin_on_a_version_a_build_read_follows_an_edit_made_while_no_server_ran(self):
+        """Without git the pages of the last build tell what the file held, when a line of the pin is known by itself."""
+        self.pin_on(6, 6)
+        pages = ps.APP.docs[0].dir / "pages"
+        pages.mkdir(parents=True, exist_ok=True)
+        (pages / built_source.SOURCE_NAME).write_text(built_source.encode({"intro.tex": LINES}), encoding="utf-8")
+        self.restart()
+        self.reword()
+        self.assert_at(7, 7)
 
     def test_git_is_not_asked_about_a_version_that_is_kept_or_did_not_change(self):
         """The upkeep runs every minute: a file that stands as its pins were matched, or whose version this run has,
