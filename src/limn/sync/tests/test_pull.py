@@ -99,6 +99,7 @@ class ReadingGit(unittest.TestCase):
         self.assertEqual(head_of(0, A + "\n"), A)
         self.assertIsNone(head_of(0, "\n"))
         self.assertIsNone(head_of(128, ""))
+        self.assertIsNone(head_of(128, "HEAD\n"))  # what git prints beside its error in a repository with no commit
         self.assertIsNone(head_of(None, ""))
 
     def test_fetch_failure_tells_timeout_from_error(self):

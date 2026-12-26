@@ -259,7 +259,7 @@ def actor_of(headers: Message) -> tuple[Json, bool]:
     login = _identity_login(raw_login)
     a: Json = {
         "login": login,
-        "name": (hdr_text(headers.get("Tailscale-User-Name")) or login.split("@")[0])[:100],
+        "name": (hdr_text(headers.get("Tailscale-User-Name")) or login.split("@")[0])[:NAME_MAX],
     }
     pic = hdr_text(headers.get("Tailscale-User-Profile-Pic"))
     if pic.startswith("https://") and len(pic) <= 1000:
