@@ -545,8 +545,10 @@ def _pages(file: _File, catalog: Mapping[bytes, PdfValue]) -> list[dict[bytes, P
         if not isinstance(node, dict):
             raise Unsure("no page")
         # A value that is none, as null or a box of three numbers, leaves the one from above: so both are told.
-        own = {name: node[name] for name in _INHERITED if name in node}
-        handed = {**above, **{name: [value, above[name]] if name in above else value for name, value in own.items()}}
+        handed = dict(above)
+        for name in _INHERITED:
+            if name in node:
+                handed[name] = [node[name], above[name]] if name in above else node[name]
         kind, kids = node.get(b"/Type"), file.follow(node.get(b"/Kids"))
         if kind == b"/Page" and kids is None:
             pages.append({**node, **handed})
