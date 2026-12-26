@@ -442,15 +442,19 @@ class WindowCache:
             hit = self._rows.get(key)
         if hit is not None and hit[0] == head:
             return hit[1]
-        rows = _log_rows(repo, paths, REVISION_HISTORY_MAX, head)
-        if isinstance(rows, HistoryUnread):
-            return rows
+        match _log_rows(repo, paths, REVISION_HISTORY_MAX, head):
+            case HistoryUnread() as why:
+                return why
+            case list() as rows:
+                pass
         if images is not None:
             source = {_row_id(row) for row in rows}
             recent = images.recent(repo, head, paths, source)
-            pictures = _commit_rows(repo, [sha for sha, referenced in recent if referenced and sha not in source])
-            if isinstance(pictures, HistoryUnread):
-                images.limited, pictures = True, []
+            match _commit_rows(repo, [sha for sha, referenced in recent if referenced and sha not in source]):
+                case HistoryUnread():
+                    images.limited, pictures = True, []
+                case list() as pictures:
+                    pass
             rows = _with_pictures(rows, recent, {_row_id(row): row for row in pictures})
             if images.limited:
                 return rows
@@ -509,9 +513,13 @@ class ImageWindow:
 
     def rows(self, repo: Path, paths: Sequence[str]) -> list[Json] | HistoryUnread:
         """Remember the current window for range counts without issuing another discovery scan."""
-        found = self.cache.rows(repo, paths, self.images)
-        self.listed = [] if isinstance(found, HistoryUnread) else found
-        return found
+        match self.cache.rows(repo, paths, self.images):
+            case HistoryUnread() as why:
+                self.listed = []
+                return why
+            case list() as rows:
+                self.listed = rows
+                return rows
 
     def answer(self, rows: Sequence[Json], question: tuple[str, ...], read: Callable[[str], str | None]) -> str | None:
         """The shared cache's answer about these rows (WindowCache.answer)."""
@@ -977,8 +985,11 @@ def revision_window(
     if isinstance(found, NoHistory):
         return found
     repo, paths = found
-    rows = WindowCache().rows(repo, paths) if windows is None else windows.rows(repo, paths)
-    return rows if isinstance(rows, HistoryUnread) else (repo, paths, rows)
+    match (windows or WindowCache()).rows(repo, paths):
+        case HistoryUnread() as why:
+            return why
+        case list() as rows:
+            return repo, paths, rows
 
 
 def in_history(
@@ -1191,13 +1202,17 @@ def revision_history(
     and the last ones here show every line as new. files are a figure or Markdown document's history files (revision_scope); None for a LaTeX
     document, whose history leaves out apart (revision_scope). windows keeps the window per HEAD."""
     window = revision_window(D, files, windows, apart)
-    if isinstance(window, TooManyFiles):
-        return {"available": False, "revisions": [], "reason": "too_many_files", "limit": HISTORY_PATHS_MAX}
-    if isinstance(window, HistoryUnread):
-        return {"available": False, "revisions": [], "reason": UNREAD_REASONS[type(window)]}
-    if isinstance(window, NoHistory) or not window[2] and not _has_history(window[0], window[1]):
-        return {"available": False, "revisions": []}
-    repo, _, rows = window
+    none: Json = {"available": False, "revisions": []}
+    match window:
+        case TooManyFiles():
+            return {**none, "reason": "too_many_files", "limit": HISTORY_PATHS_MAX}
+        case HistoryUnread():
+            return {**none, "reason": UNREAD_REASONS[type(window)]}
+        case NoHistory():
+            return none
+        case (repo, paths, rows):
+            if not rows and not _has_history(repo, paths):
+                return none
     cut: Json = {"shallow": True} if len(rows) < REVISION_HISTORY_MAX and _is_shallow(repo) else {}
     if page is None:
         return {"available": True, "revisions": rows[:REVISION_RECENT], **cut}
@@ -2277,12 +2292,13 @@ def revision_spec(
     the files that are another LaTeX document's alone (apart: RevisionContext.history_apart of the document)."""
     if not D.builds_from_source or D.numbers_paragraphs:
         return CommitNotRecent()
-    window = revision_window(D, None, ctx.windows, apart)
-    if isinstance(window, HistoryUnread):
-        return DiffFailed()  # whether the commit is the document's is not known
-    if isinstance(window, NoHistory):
-        return CommitNotRecent()
-    repo, paths, rows = window[0], tuple(window[1]), window[2]
+    match revision_window(D, None, ctx.windows, apart):
+        case HistoryUnread():
+            return DiffFailed()  # whether the commit is the document's is not known
+        case NoHistory():
+            return CommitNotRecent()
+        case (repo, listing, rows):
+            paths = tuple(listing)
     listed = any(row["id"] == commit for row in rows)
     if not listed and (base is not None or not merged_source(repo, paths, rows, commit, ctx.windows)):
         return CommitNotRecent()
