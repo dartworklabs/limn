@@ -139,14 +139,14 @@ class PinMarkdown:
         sources: dict[Path, list[str]] = {}
         maps: dict[str, FollowElement | None] = {}
         facts: dict[int, PinFacts] = {}
-        for pin in pins:
+        for row, pin in enumerate(pins):
             r = pin.record
             if state_of(r) is DonePin:
                 continue
             location, line_len = self._location_and_line_len(pin, sources, places)
             doc_key = self.deps.pin_doc_key(r)
             el_sync, impl_scope = self._element_facts(r, doc_key, maps)
-            facts[r["id"]] = PinFacts(
+            facts[row] = PinFacts(
                 doc_key=doc_key,
                 location=location,
                 line_len=line_len,
