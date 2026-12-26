@@ -13,6 +13,7 @@ from limn.pins.lifecycle.rules import (
     AgentCannotConfirm,
     AlreadyClosed,
     AlreadyDone,
+    AlreadyOpen,
     CloseId,
     CloseRequest,
     PinReopened,
@@ -26,9 +27,9 @@ from limn.pins.lifecycle.rules import (
     decide_reopen,
     decide_reply,
     evolve_close,
+    evolve_reopen,
     evolve_reply,
     refreshes_before_close,
-    reopen_request,
     reopens_on_reply,
 )
 from limn.pins.mentions import pin_mentions_all, resolve_mentions
@@ -139,8 +140,8 @@ class PinLifecycle:
     ) -> ReopenResult:
         """Reopen under the pin lock only if the optional revision still matches after resync.
 
-        A successful reopen bumps the revision even for an open pin. Only a closed pin records the reason
-        and notifies. A stale request returns the current pin without applying either change.
+        Only a closed pin is reopened, records the reason and notifies. An open pin comes back as it is, written for
+        nothing but its resync; a stale request returns the current pin without applying any change.
         """
         ctx = self.context()
         require_authority(actor, ctx.authority_scope, "reopen", pid)
@@ -155,8 +156,13 @@ class PinLifecycle:
             conflict = revision_conflict(pin, base_rev)
             if conflict is not None:
                 return conflict, False
-            opened = _reopen(ctx, pin, pins, actor, reason, hints, evs)
+            ment = resolve_mentions(reason or "", ctx.known_people(pins), hints, exclude=actor.get("login"))
+            event = decide_reopen(pin, typed_actor(actor), ctx.now(), reason, tuple(ment))
+            if isinstance(event, AlreadyOpen):
+                return event.pin, False
+            opened = _reopened(ctx, pin, event)
             pins[i] = opened
+            _reopen_notices(ctx, opened.record, actor, ment, opened.record["thread"][-1], evs)
             return opened, True
 
         with ctx.store.lock:
@@ -247,7 +253,7 @@ class PinLifecycle:
                 case ThreadFull():
                     return event, False
                 case PinReopened():
-                    replied = keep_pages(reopen_request(pin, event), pages)
+                    replied = _reopened(ctx, pin, event)
                     pins[i] = replied
                     r = replied.record
                     msg = r["thread"][-1]
@@ -284,31 +290,12 @@ class PinLifecycle:
         return out
 
 
-def _reopen(
-    ctx: PinContext,
-    pin: Pin,
-    pins: list[Pin],
-    actor: Mapping[str, Any],
-    reason: str | None,
-    hints: Iterable[str] | None,
-    evs: list[Event | None],
-) -> OpenPin:
-    """POST /reopen's step (inside transact): the pin reopened by limn.pins.lifecycle.rules.reopen_request, rev bumped, and
-    - if it was closed - a mention queued for everyone the reason @-tags and reopened for the author (the @-tags are
-    resolved against the people on pins). A reopening reply calls reopen_request itself in reply_pin. Returns the
-    reopened pin - without page fields on a document without pages (limn.pins.pages.keep_pages); the caller puts it in
-    pin's place."""
-    ment = (
-        resolve_mentions(reason or "", ctx.known_people(pins), hints, exclude=actor.get("login"))
-        if not isinstance(pin, OpenPin)
-        else []
-    )
-    event = decide_reopen(pin, typed_actor(actor), ctx.now(), reason, tuple(ment))
-    opened = keep_pages(reopen_request(pin, event), ctx.has_pages(pin.record))
-    if event.was_closed:
-        r = opened.record
-        _reopen_notices(ctx, r, actor, ment, r["thread"][-1], evs)
-    return opened
+def _reopened(ctx: PinContext, pin: Pin, event: PinReopened) -> OpenPin:
+    """evolve_reopen() on the closed pin that event was decided for - without page fields on a document without pages
+    (limn.pins.pages.keep_pages); the caller puts it in pin's place and queues its notices (_reopen_notices)."""
+    if isinstance(pin, OpenPin):
+        raise AssertionError("a reopening was decided for a pin that is open")
+    return keep_pages(evolve_reopen(pin, event), ctx.has_pages(pin.record))
 
 
 def _reopen_notices(

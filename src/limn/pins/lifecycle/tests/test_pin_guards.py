@@ -147,6 +147,18 @@ class ReopenRevision(AccessBase):
         assert "reopened_at" not in stored and not stored.get("thread")
         assert not ps.APP.notices.read()[0]
 
+    def test_reopening_twice_is_one_reopening(self):
+        """A second reopen, of a retry or of somebody else, finds the pin open: it is answered with the pin and leaves
+        the one who reopened it, its revision, its thread and the notices as they are."""
+        path = f"/api/pins/{self.pin_id(ALICE)}"
+        self.call("POST", path + "/close", {"reply": "first"})
+        opened = self.call("POST", path + "/reopen", {"reason": "redo"}, BOB)[1]
+        before = ps.APP.C.pins_jsonl.read_bytes(), ps.APP.notices.read()[0]
+        for hand in (BOB, ALICE, None):
+            status, again = self.call("POST", path + "/reopen", {"reason": "redo"}, hand)
+            assert (status, again) == (200, opened)
+        assert (ps.APP.C.pins_jsonl.read_bytes(), ps.APP.notices.read()[0]) == before
+
     def test_bad_revision_is_not_an_unguarded_reopen(self):
         """A malformed revision leaves the result untouched. A request without a body remains valid."""
         path = f"/api/pins/{self.pin_id(ALICE)}"

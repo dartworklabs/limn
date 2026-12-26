@@ -8,6 +8,7 @@ from limn.pins.lifecycle.rules import (
     AgentCannotConfirm,
     AlreadyClosed,
     AlreadyDone,
+    AlreadyOpen,
     CloseRequest,
     PinClosed,
     PinReopened,
@@ -24,7 +25,6 @@ from limn.pins.lifecycle.rules import (
     evolve_reopen,
     evolve_reply,
     refreshes_before_close,
-    reopen_request,
     reopens_on_reply,
 )
 from limn.pins.model import Agent, DonePin, OpenPin, ReviewPin, parse_pin
@@ -311,23 +311,20 @@ class Reopen(unittest.TestCase):
             }
         )
         event = decide_reopen(pin, ALICE_PERSON, AT, "still wrong @Bob", ("bob@example.com",))
-        self.assertEqual(
-            event, PinReopened(ALICE_PERSON, AT, "still wrong @Bob", ("bob@example.com",), was_closed=True)
-        )
+        self.assertEqual(event, PinReopened(ALICE_PERSON, AT, "still wrong @Bob", ("bob@example.com",)))
         r = evolve_reopen(pin, event).record
         for key in ("close_reply", "close_ref", "changes", "changes_at", "review", "confirmed_by", "confirmed_at"):
             self.assertNotIn(key, r)
         self.assertEqual((r["done"], r["reopened_at"], r["reopened_by"]["login"]), (False, AT, "alice@example.com"))
         self.assertEqual((r["thread"][-1]["ev"], r["thread"][-1]["mentions"]), ("reopen", ["bob@example.com"]))
-        self.assertEqual(r["rev"], 2)  # evolve_reopen leaves rev to the caller
+        self.assertEqual(r["rev"], 3)
 
-    def test_reopening_an_open_pin_adds_no_entry_but_the_request_bumps_rev(self):
-        """An open pin gets who/when but no thread entry; POST /reopen still bumps rev, as before."""
+    def test_reopening_an_open_pin_leaves_it_as_it_is(self):
+        """An open pin has nothing to reopen: it comes back as AlreadyOpen, and no reopening can be applied to it."""
         pin = OpenPin.from_record(open_record())
-        event = decide_reopen(pin, ALICE_PERSON, AT, "why", ())
-        self.assertFalse(event.was_closed)
-        self.assertEqual(len(evolve_reopen(pin, event).record["thread"]), 1)
-        self.assertEqual(reopen_request(pin, event).record["rev"], 6)
+        self.assertEqual(decide_reopen(pin, ALICE_PERSON, AT, "why", ()), AlreadyOpen(pin))
+        with self.assertRaises(ValueError):
+            evolve_reopen(pin, PinReopened(ALICE_PERSON, AT, "why", ()))
 
 
 class Reply(unittest.TestCase):
@@ -356,7 +353,7 @@ class Reply(unittest.TestCase):
         pin = ReviewPin.from_record(review_record())
         self.assertEqual(
             decide_reply(pin, ALICE_PERSON, AT, "redo", ("b",), True, 0),
-            PinReopened(ALICE_PERSON, AT, "redo", ("b",), was_closed=True),
+            PinReopened(ALICE_PERSON, AT, "redo", ("b",)),
         )
         self.assertEqual(decide_reply(pin, ALICE_PERSON, AT, "hi", (), False, 0), ThreadFull(0))
         self.assertEqual(decide_reply(pin, ALICE_PERSON, AT, "hi", (), False, 5), Replied(ALICE_PERSON, AT, "hi", ()))
