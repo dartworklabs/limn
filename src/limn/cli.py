@@ -101,6 +101,16 @@ def own_listener(port: int) -> bool:
     return asked.returncode == 0
 
 
+def own_listener_for_token(port: int) -> bool:
+    """own_listener for a command that has a token to send. Without bash nobody can tell whose the port is: a CliError says
+    so, since "not this account's" would send a person after another account."""
+    from limn.administration import CliError
+
+    if shutil.which("bash") is None:
+        raise CliError("bash is required to see whose server listens on port %d, so the token was not sent" % port)
+    return own_listener(port)
+
+
 def state_check(state: Path) -> list[str]:
     """What is wrong with a state folder, as lines for a person; none when nothing is. `limn status` prints them
     (instance_inspection.sh)."""
@@ -184,7 +194,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from limn.administration import CliError, cmd_wait
 
         try:
-            return cmd_wait(args[1:], own_listener)
+            return cmd_wait(args[1:], own_listener_for_token)
         except (CliError, ValueError, OSError) as e:
             print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1
