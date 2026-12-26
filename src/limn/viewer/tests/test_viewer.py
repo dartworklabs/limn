@@ -1224,6 +1224,18 @@ class FrontendZoomLogic(unittest.TestCase):
             json.loads(run_node(js)), ["in", "in", "out", "out", "fit", "in", "in", "out", "fit", None, None, None]
         )
 
+    def test_zoom_keys_are_the_characters_and_not_another_layouts_places(self):
+        """On Dvorak the places of '-' and '=' type '[' and ']' - ⌘[ is the browser's Back - and the characters are
+        elsewhere; a French 0 place types 'à' and still fits the width."""
+        js = "\n".join(
+            [
+                extract_js_fn("zoomKey"),
+                "const ks=[['[','Minus'],[']','Equal'],['-','Quote'],['=','BracketRight'],['à','Digit0']];",
+                "console.log(JSON.stringify(ks.map(([key,code])=>zoomKey({key,code}))));",
+            ]
+        )
+        self.assertEqual(json.loads(run_node(js)), [None, None, "out", "in", "fit"])
+
     def test_wheel_factor_mouse_notch_vs_trackpad_pinch(self):
         js = "\n".join(
             [

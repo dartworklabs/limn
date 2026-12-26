@@ -38529,9 +38529,13 @@ function listenToScrollKeys(handOnPages) {
 function zoomKey(event) {
   const key = event.key,
     code = event.code;
-  if (key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd') return 'in';
-  if (key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract') return 'out';
-  if (key === '0' || code === 'Digit0' || code === 'Numpad0') return 'fit';
+  if (key === '=' || key === '+') return 'in';
+  if (key === '-' || key === '_') return 'out';
+  if (key === '0') return 'fit';
+  if (/^[ -~]$/.test(key)) return null;
+  if (code === 'Equal' || code === 'NumpadAdd') return 'in';
+  if (code === 'Minus' || code === 'NumpadSubtract') return 'out';
+  if (code === 'Digit0' || code === 'Numpad0') return 'fit';
   return null;
 }
 (function () {
