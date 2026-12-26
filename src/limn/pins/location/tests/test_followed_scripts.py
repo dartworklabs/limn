@@ -7,6 +7,7 @@ Run: uv run pytest -q src/limn/pins/location/tests/test_followed_scripts.py
 import pytest
 
 from limn.pins.location.anchor_resync import resync
+from limn.pins.location.likeness import Likeness
 from limn.pins.location.line_anchors import anchor_of
 from limn.pins.location.line_diff import Previous
 from limn.pins.location.tex_lines import norm
@@ -87,3 +88,25 @@ def test_a_pin_whose_sentence_gave_way_to_another_is_lost(script):
     """Another sentence of the same script says other words."""
     pinned, _, first, other = SENTENCES[script]
     assert followed([first, "", pinned, "", "End."], [first, "", other, "", "End."], 3, seen=True) is None
+
+
+@pytest.mark.parametrize(
+    ("pinned", "another"),
+    [
+        ("우리는 人工知能技術을 거부한다.", "저자는 人工知能技術을 채택한다."),
+        ("We reject 人工知能技術研究 completely.", "They adopt 人工知能技術研究 today."),
+    ],
+    ids=["Korean", "English"],
+)
+def test_a_name_in_chinese_letters_does_not_make_two_sentences_one(pinned, another):
+    """The name stands in as many pairs of letters as it has letters, and says no more than one written in the letters of
+    the sentence."""
+    assert followed(["First.", "", pinned, "", "End."], ["First.", "", another, "", "End."], 3, seen=True) is None
+
+
+@pytest.mark.parametrize("script", SENTENCES)
+def test_two_sentences_of_one_alphabet_are_not_half_alike(script):
+    """Those of a script without spaces hold much the same letters."""
+    pinned, reworded, *others = SENTENCES[script]
+    likeness = Likeness([pinned], {0}, dict(enumerate([reworded, *others])))
+    assert [likeness.half(0, j) for j in range(3)] == [True, False, False]

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import final
 
 from limn.pins.location.words_rules import CUT_LEAST, CUT_WORDS
-from limn.platform.script_words import script_pieces, script_words
+from limn.platform.script_words import is_unspaced, script_pieces, script_words, words_say
 from limn.platform.tex_code import OPTION
 
 #
@@ -37,8 +37,8 @@ def starts_comment(line: str) -> bool:
 
 @dataclass(frozen=True)
 class _Said:
-    """What a line says (Likeness): pieces, its start and every word and number; and runs, what it is told by - its words
-    and its runs of two and three neighbouring pieces."""
+    """What a line says (Likeness): pieces, its start and every word and number, where a script has no spaces each two
+    neighbouring letters; and runs, what it is told by - its words and its runs of two and three neighbouring pieces."""
 
     pieces: Set[str]
     runs: Set[tuple[str, ...]]
@@ -92,7 +92,7 @@ class Likeness:
             runs.update(zip(part, part[1:], part[2:], strict=False))
         runs = {run for run in runs if not words.isdisjoint(run)}
         runs.update((word,) for word in words - {_LINE_START})
-        return _Said(pieces, runs)
+        return _Said(_paired(row), runs)
 
     def _said(self, j: int) -> _Said:
         """What new line j says, read when first asked."""
@@ -117,8 +117,8 @@ class Likeness:
         """Whether replaced line k and new line j share SIMILAR_WORDS of the pieces they hold. A number that only one of
         them holds is not counted: a value that was measured again makes no other line of a short row."""
         old, new = self._old[k].pieces, self._said(j).pieces
-        both = len(old & new)
-        words_apart = sum(1 for piece in old ^ new if not piece[0].isdigit())
+        both = words_say(old & new)
+        words_apart = words_say(piece for piece in old ^ new if not piece[0].isdigit())
         return both >= SIMILAR_WORDS * (both + words_apart)
 
     def keeps(self, mine: int, k: int, j: int) -> bool:
@@ -126,6 +126,20 @@ class Likeness:
         own = {run: self._weight[run] for run in self._old[mine].runs - self._old[k].runs}
         kept = [weight for run, weight in own.items() if run in self._said(j).runs]
         return bool(kept) and sum(kept) >= SIMILAR_WORDS * sum(own.values())
+
+
+def _paired(row: Sequence[str]) -> set[str]:
+    """The pieces of a line with the mark for its start, and for the letters of a script without spaces each two that
+    stand beside each other: two sentences of one alphabet hold much the same letters."""
+    pieces = {_LINE_START}
+    for before, piece, after in zip((_LINE_START, *row), row, (*row[1:], _LINE_START), strict=False):
+        if not is_unspaced(piece):
+            pieces.add(piece)
+        elif is_unspaced(after):
+            pieces.add(piece + after)
+        elif not is_unspaced(before):
+            pieces.add(piece)
+    return pieces
 
 
 def _kinds(row: Sequence[str]) -> Iterator[tuple[str, tuple[str, int] | None]]:
@@ -172,12 +186,12 @@ def text_kept(old: Sequence[str], new: Sequence[str]) -> tuple[int, int] | None:
     }
     if not words:
         return None
-    alike = {j: len(found & said) / len(found | said) for j, found in words.items()}
+    alike = {j: words_say(found & said) / words_say(found | said) for j, found in words.items()}
     best, *others = sorted(words, key=lambda j: (-alike[j], j))
     held, taken = set(words[best]), [best]
     for j in others:
         beyond = words[j] - held
-        if 2 * len(beyond & said) > len(beyond):
+        if 2 * words_say(beyond & said) > words_say(beyond):
             taken.append(j)
             held |= words[j]
     if not _alike(said, held):
@@ -199,12 +213,13 @@ def is_similar(old: str, new: str) -> bool:
 
 
 def _alike(old: Set[str], new: Set[str]) -> bool:
-    """Whether the words new are the words old reworded, for an old line of SIMILAR_MIN_WORDS words or more: at least
-    SIMILAR_WORDS of the words either holds are in both; or, when one of the two is much shorter, CUT_WORDS of the
-    shorter one's words are in the longer and it is at least CUT_LEAST of its size - a paragraph asked to be shorter
-    says a third of what it said, in its own words, while another paragraph of the document has words of its own."""
+    """Whether the words new are the words old reworded, for an old line of SIMILAR_MIN_WORDS words or more, each word
+    counted by what it says (words_say): at least SIMILAR_WORDS of the words either holds are in both; or, when one of
+    the two is much shorter, CUT_WORDS of the shorter one's words are in the longer and it is at least CUT_LEAST of its
+    size - a paragraph asked to be shorter says a third of what it said, in its own words, while another paragraph of the
+    document has words of its own."""
     if len(old) < SIMILAR_MIN_WORDS:
         return False
-    both, (short, long) = len(old & new), sorted((len(old), len(new)))
-    cut = short >= SIMILAR_MIN_WORDS and short >= CUT_LEAST * long and both >= CUT_WORDS * short
-    return cut or both >= SIMILAR_WORDS * len(old | new)
+    both, (short, long) = words_say(old & new), sorted((words_say(old), words_say(new)))
+    cut = len(new) >= SIMILAR_MIN_WORDS and short >= CUT_LEAST * long and both >= CUT_WORDS * short
+    return cut or both >= SIMILAR_WORDS * words_say(old | new)
