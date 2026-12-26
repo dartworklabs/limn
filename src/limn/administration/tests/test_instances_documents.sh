@@ -336,6 +336,24 @@ if command -v flock > /dev/null 2>&1; then
     chk "a config folder that takes no locks does not keep add from working, and is not taken for one another command holds" \
         "[[ $rc -eq 0 && -f '$T/src/lock-t.env' ]] && grep -q 'warning: .*cannot be locked' <<< \"\$out\" && ! grep -q 'another limn' <<< \"\$out\""
     "$PV" remove lock-t > /dev/null 2>&1
+    # The flock of BusyBox (Alpine Linux), which has no -w and says so with the status of a lock that is held.
+    mkdir -p "$T/busybox"
+    cat > "$T/busybox/flock" << STUB
+#!/bin/sh
+case "\$1" in -[sxun]) exec $(command -v flock) "\$@" ;; esac
+echo "flock: unrecognized option: \${1#-}" >&2
+exit 1
+STUB
+    chmod +x "$T/busybox/flock"
+    out=$(PATH="$T/busybox:$PATH" ends_in 20 "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
+    rc=$?
+    chk "add works with a flock that knows no -w" "[[ $rc -eq 0 && -f '$T/src/lock-t.env' ]] && ! grep -q 'lock' <<< \"\${out//lock-t/}\""
+    (flock 8; sleep 1; : > "$T/lock-freed") 8> "$T/config/.lock" &
+    sleep 0.3
+    PATH="$T/busybox:$PATH" ends_in 20 "$PV" remove lock-t > /dev/null 2>&1
+    rc=$?
+    chk "...and waits there for the command that holds the lock" "[[ $rc -eq 0 && -e '$T/lock-freed' && ! -e '$T/src/lock-t.env' ]]"
+    wait
     mkdir -p "$T/badlock/.lock"
     out=$(LIMN_CONFIG_DIR="$T/badlock" LIMN_SOURCE_DIR="$T/badlock" "$PV" add lock-t --manuscript "$ms" --main main.tex --no-start 2>&1)
     rc=$?

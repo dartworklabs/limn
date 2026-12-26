@@ -1325,7 +1325,15 @@ with_lock() {
     mkdir -p "$CONFIG_DIR" || die "could not create dir: $CONFIG_DIR"
     command -v flock > /dev/null 2>&1 || return 0
     { exec 9> "$f"; } 2> /dev/null || die "could not open the lock file: $f (no permission, or no room on the disk)"
-    flock -w 30 9 || rc=$?
+    # Asked again and again, not with -w, which the flock of BusyBox does not have.
+    local left=150
+    while :; do
+        rc=0
+        flock -n 9 || rc=$?
+        [[ $rc -eq 1 && $left -gt 0 ]] || break
+        left=$((left - 1))
+        sleep 0.2
+    done
     case $rc in
         0) ;;
         1) die "another limn holds the lock: $f" ;;
