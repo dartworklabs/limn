@@ -325,6 +325,7 @@ class OpenRows(unittest.TestCase):
         """An expired claim (claim_until <= now) shows no marker; a passed estimate shows '예상 초과'."""
         r = line_pin(1, claimed_by={"name": "Kim"}, claim_until=T + 60, eta_ts=T + 30)
         self.assertIn("처리 중(Kim, 약 5분)", pins_md_text(page([r])))
+        self.assertIn("처리 중(Kim, 예상 초과)", pins_md_text(page([r], now=T + 30)))
         self.assertIn("처리 중(Kim, 예상 초과)", pins_md_text(page([r], now=T + 31)))
         self.assertNotIn("처리 중", pins_md_text(page([r], now=T + 60)).split("표시:")[0].split("| # |")[-1])
 
@@ -662,6 +663,7 @@ class LagListInPinsMd(unittest.TestCase):
         self.assertTrue(listed[-1].startswith("- manuscript/1st/paper_kr.tex L50-L50 "))
         after = lines[lines.index(listed[-1]) + 1]
         self.assertEqual(after, "외 3곳 — GET http://127.0.0.1:18999/api/pair?doc=ms")
+        self.assertNotIn("\n외 ", pins_md_text(lagged(rows[:50])))
         remote = pins_md_text(lagged(rows, base="https://paper.example.ts.net"))
         self.assertIn("\n외 3곳 — GET https://paper.example.ts.net/api/pair?doc=ms\n", remote)
 
@@ -907,6 +909,29 @@ class BadgeWords(unittest.TestCase):
             md_render.rel_badge([{"id": 2, "rel": "partial"}], by_id, {"id": 9, "lo": 8, "hi": 12}), "#2와 일부 겹침"
         )
         self.assertEqual(md_render.rel_badge([{"id": 3, "rel": "contains"}], by_id, {"id": 1, "lo": 4, "hi": 9}), "")
+
+    def test_rel_badge_names_one_pin_of_several(self):
+        """Of pins on the same lines and of those that overlap in part it is the one with the smallest number, and of
+        those around the pin the one with the fewest lines, wherever in the file they are."""
+        by_id = {
+            1: {"lo": 4, "hi": 9},
+            2: {"lo": 4, "hi": 9},
+            3: {"lo": 1, "hi": 60},
+            4: {"lo": 40, "hi": 60},
+            5: {"lo": 45, "hi": 70},
+            6: {"lo": 48, "hi": 80},
+        }
+        for rel, me, badge in (
+            ([{"id": 2, "rel": "inside"}, {"id": 1, "rel": "inside"}], {"id": 9, "lo": 4, "hi": 9}, "#1과 같은 범위"),
+            ([{"id": 3, "rel": "inside"}, {"id": 4, "rel": "inside"}], {"id": 9, "lo": 41, "hi": 50}, "#4 범위 안"),
+            (
+                [{"id": 6, "rel": "partial"}, {"id": 5, "rel": "partial"}],
+                {"id": 9, "lo": 41, "hi": 50},
+                "#5와 일부 겹침",
+            ),
+        ):
+            with self.subTest(badge=badge):
+                self.assertEqual(md_render.rel_badge(rel, by_id, me), badge)
 
     def test_skill_symbol_table_uses_words(self):
         """pins.md markers are a language-stable contract: the skill quotes them verbatim and uses no older symbol."""
