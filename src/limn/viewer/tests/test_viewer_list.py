@@ -356,7 +356,7 @@ class PinListLoading(unittest.TestCase):
                       : Promise.reject(Error('offline'));
                   }
                   if(url==='/api/pins/dropped')return new Promise(resolve=>{firstTrash=resolve;});
-                  if(url==='/api/meta?light=1')return Promise.resolve({data:{pins_rev:'new',src_sig:'new-src',build_seq:0}});
+                  if(url==='/api/meta?light=1&nopages=1')return Promise.resolve({data:{pins_rev:'new',src_sig:'new-src',build_seq:0}});
                   throw Error(url);
                 }
                 function withDocQuery(url){return url;} function notifyQuery(){return '';}
@@ -402,7 +402,7 @@ class PinListLoading(unittest.TestCase):
                 const SECTION_SEEN={open:new Set(),review:new Set(),done:new Set()},drawn=[];
                 const document={hidden:false};let pinReads=0,trashReads=0;
                 function api(endpoint,o){const url=endpointUrl(endpoint,o.id,o.query);
-                  if(url==='/api/meta?light=1')return Promise.resolve({data:{pins_rev:'new',src_sig:'new-src',build_seq:0}});
+                  if(url==='/api/meta?light=1&nopages=1')return Promise.resolve({data:{pins_rev:'new',src_sig:'new-src',build_seq:0}});
                   if(url==='/api/pins?all=1'){pinReads++;return Promise.resolve({data:[{id:2}]});}
                   if(url==='/api/pins/dropped'){
                     trashReads++;
@@ -470,7 +470,7 @@ class PinListLoading(unittest.TestCase):
                 function isMarkdownDoc(){return false;}   // the document has pages (documents/state.ts)
                 let pinReads=0;
                 function api(endpoint,o){const url=endpointUrl(endpoint,o.id,o.query);
-                  if(url==='/api/meta'||url==='/api/meta?light=1')
+                  if(url==='/api/meta'||url==='/api/meta?light=1&nopages=1')
                     return Promise.resolve({data:{doc:'main',pins_rev:'r1',src_sig:'s1',build_seq:0,docs:[]}});
                   if(url==='/api/pins?all=1'){
                     pinReads++;
