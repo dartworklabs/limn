@@ -19,7 +19,7 @@ from limn.administration import serve_documents
 from limn.builds import artifacts
 from limn.builds.figure_map import FigureMap, map_source_files, parse_map
 from limn.platform.git import run_git
-from limn.revisions.core import HISTORY_PATHS_MAX, files_pathspec, repo_files
+from limn.revisions.pathspec_service import HISTORY_PATHS_MAX, files_pathspec, repo_files
 from limn.runtime.documents import Doc
 
 from helpers import map_bytes, ps
@@ -239,7 +239,7 @@ class MapSourceFiles(AccessBase):
 
 
 class FilesPathspec(AccessBase):
-    """core.repo_files and core.files_pathspec: the history files relative to the repository, then as pathspecs that
+    """pathspec_service.repo_files and files_pathspec: the history files relative to the repository, then as pathspecs that
     match exactly those files (pure)."""
 
     def test_files_inside_the_repository_are_named_once(self):

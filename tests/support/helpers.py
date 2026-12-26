@@ -41,7 +41,7 @@ from limn.pins.location import http as location_http
 from limn.pins.model import parse_pin
 from limn.pins.record import Broken
 from limn.pins.store import KeptLines, PinLines, find_pin, line_value
-from limn.revisions import core as revisions
+from limn.revisions import comparison_spec
 from limn.runtime import config
 from limn.runtime.config import AccessOptions, RunConfig
 from limn.security.access import LOCAL_ACTOR
@@ -671,10 +671,11 @@ def pick(d: dict, mod=None, doc=None):
 
 
 def revision_spec(commit: str, pin: int | None = None, mod=None, doc=None):
-    """What a comparison request of document doc (default the first) compares (limn.revisions.core.revision_spec with the
+    """What a comparison request of document doc (default the first) compares (limn.revisions.comparison_spec.revision_spec with
+    the
     server copy's context), or its refusal value."""
     mod = (mod or ps).APP
-    return revisions.revision_spec(doc or mod.docs[0], commit, pin, mod.revision_context())
+    return comparison_spec.revision_spec(doc or mod.docs[0], commit, pin, mod.revision_context())
 
 
 def record_of(outcome) -> dict:

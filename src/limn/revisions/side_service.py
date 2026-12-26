@@ -10,6 +10,10 @@ from limn.platform.text import same_name
 from limn.revisions.image_service import GitRead
 
 TREE_ENTRY_MAX = 64 * 1024  # bytes of `git ls-tree` read for one path
+# The most bytes of one side GET /api/revision-source reads and sends: GET /api/source's limit
+# (limn.documents.source.SOURCE_MAX_BYTES, ADR-0025 D7), so a side the viewer could not draw as the current source is never
+# read either. tests/contracts keep the two equal.
+REVISION_SOURCE_MAX = 1_048_576
 # A regular file. A symlink (120000), a submodule (160000) and a folder have no content of their own.
 _FILE_RE = re.compile(rb"(100(?:644|755)) blob ([0-9a-f]{40,64})")
 

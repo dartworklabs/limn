@@ -239,7 +239,7 @@ class OwnWrite:
 
 
 def find_pin(rows: list[Row], pid: int) -> Row | None:
-    """The first record whose id is pid, or None - a lookup over records as the API shows them (limn.revisions.core)."""
+    """The first record whose id is pid, or None - a lookup over records as the API shows them (limn.revisions.commit_scope)."""
     return next((r for r in rows if r.get("id") == pid), None)
 
 

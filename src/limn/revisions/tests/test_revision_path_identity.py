@@ -14,7 +14,7 @@ import shutil
 
 from limn.administration.serve_documents import make_docs
 from limn.platform.git import run_git
-from limn.revisions import core as revisions
+from limn.revisions import comparison, comparison_spec, pathspec_service
 from limn.runtime.documents import Doc
 
 from helpers import ps
@@ -62,7 +62,7 @@ class RegisteredPath(AccessBase):
         for name in ("thesis", "thesis "):
             (self.src / name).mkdir()
             self.git("init", "--quiet", cwd=self.src / name)
-        self.assertEqual(revisions.registered_repo(self.src / "thesis "), (self.src / "thesis ").resolve())
+        self.assertEqual(pathspec_service.registered_repo(self.src / "thesis "), (self.src / "thesis ").resolve())
 
     def write(self, folder, md, txt, tex):
         """plan.md, plan.txt and main.tex in folder (an empty text leaves that file out)."""
@@ -156,8 +156,8 @@ class RegisteredPath(AccessBase):
         self.git("add", "--all", "paper")
         self.git("commit", "--quiet", "-m", "links")
         head = self.git("rev-parse", "HEAD")
-        spec = revisions.revision_spec(self.docs["pp"], head, None, ps.APP.revision_requests.context())
-        self.assertIsInstance(spec, revisions.RevisionSpec, spec)
+        spec = comparison_spec.revision_spec(self.docs["pp"], head, None, ps.APP.revision_requests.context())
+        self.assertIsInstance(spec, comparison.RevisionSpec, spec)
         self.assertEqual((spec.source, spec.main.as_posix()), ("paper", "main.tex"))
 
     def test_a_document_registered_through_a_linked_folder_keeps_its_history(self):
@@ -168,9 +168,13 @@ class RegisteredPath(AccessBase):
         doc = Doc("ln", "링크", "markdown", linked / "notes", linked / "notes" / "plan.md", paths=ps.APP.C.paths)
         self.assertEqual(doc.registered_main, self.src.resolve() / "notes" / "plan.md")
         files = (doc.main,)
-        found = revisions.revision_scope(doc, files)
+        found = pathspec_service.revision_scope(doc, files)
         self.assertIsNotNone(found)
-        expected = [":(literal)notes/plan.md", ":(exclude,literal)notes/plan.md/", *revisions.dot_excludes("notes/")]
+        expected = [
+            ":(literal)notes/plan.md",
+            ":(exclude,literal)notes/plan.md/",
+            *pathspec_service.dot_excludes("notes/"),
+        ]
         self.assertEqual(found[1], expected)
 
 

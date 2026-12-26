@@ -13,7 +13,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from limn.revisions import core as revisions, execution as revision_execution
+from limn.revisions import comparison, execution as revision_execution, refusal_values, window_service
 from limn.security.access import LOCAL_ACTOR
 
 from helpers import add_pin, extract_js_fn, jreq, ps, run_node
@@ -35,7 +35,7 @@ def fake_compile(spec, jobdir, timeout):
         b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
     )
     (jobdir / "revision.pdf").write_bytes(pdf)
-    return revisions.ComparisonBuilt([])
+    return comparison.ComparisonBuilt([])
 
 
 class RangeRules(unittest.TestCase):
@@ -506,7 +506,7 @@ class RangePicker(PickerBase):
     def test_a_record_older_than_the_window_says_so_and_is_kept(self):
         """With a window of 5, the last-seen c1 is this document's commit but older than the window: the segment says
         so (not "not found") and cannot be pressed, and leaving keeps the record."""
-        with mock.patch.object(revisions, "REVISION_HISTORY_MAX", 5):
+        with mock.patch.object(window_service, "REVISION_HISTORY_MAX", 5):
             page = self.changes(self.open(0, init=self.seen_script(self.commits[1])))
             page.wait_for_function("REVISION_VIEW.seenState==='old'", timeout=15000)
             last = self.segment(page, "last")
@@ -605,7 +605,7 @@ class RangePicker(PickerBase):
         page = self.open(0, init=self.seen_script(self.commits[4]))
         self.changes(page)
         page.wait_for_function("REVISION_VIEW.seenState==='ok'", timeout=15000)
-        failed = revisions.StepFailed("compile_failed")
+        failed = refusal_values.StepFailed("compile_failed")
         with mock.patch.object(revision_execution, "revision_compile", return_value=failed):
             page.click("#revision-pdf-tab")
             page.wait_for_function("()=>/^비교 PDF: /.test($('#revision-status').textContent)", timeout=15000)

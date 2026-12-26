@@ -31,7 +31,7 @@ from limn.pins.pairing.place_answer import lag_row_wire, place_answer, place_wir
 from limn.platform import files
 from limn.platform.git import run_git
 from limn.platform.tailnet import TailnetDirectory, TailnetUser, unavailable
-from limn.revisions import core as revisions_core, execution as revision_execution, paragraph_service
+from limn.revisions import comparison, execution as revision_execution, paragraph_service, source_service
 from limn.runtime.documents import Doc, PairDecl
 from limn.sync import rules as sync_rules
 
@@ -503,7 +503,7 @@ def type_names(type_text: str) -> set[str]:
 def fake_compile(spec, jobdir, timeout):
     """A comparison build that writes a PDF naming its two sides, instead of latexdiff and latexmk."""
     (jobdir / "revision.pdf").write_bytes(b"%PDF-1.4\n" + spec.base.encode() + b".." + spec.head.encode())
-    return revisions_core.ComparisonBuilt(["fake build"])
+    return comparison.ComparisonBuilt(["fake build"])
 
 
 SECTION_AUX = "\\@writefile{toc}{\\contentsline {section}{\\numberline {1}Intro}{1}{section.1}}\n"
@@ -511,7 +511,7 @@ PLAN = "# Plan\n\nIntro.\rAfter a lone CR.\n\nAlpha line.\nBeta line.\n"
 # Declared fields of the endpoint answers that DeclaredEndpointAnswers' flows never answer, each with where the server
 # adds it.
 ENDPOINT_UNSEEN = {
-    "RevisionsAnswer.reason": "a document with more history files than HISTORY_PATHS_MAX (limn.revisions.core)",
+    "RevisionsAnswer.reason": "a document with more history files than HISTORY_PATHS_MAX (limn.revisions.pathspec_service)",
     "RevisionsAnswer.limit": "the same: too_many_files names HISTORY_PATHS_MAX",
     "RevisionsAnswer.shallow": "a clone made with --depth, whose history ends where it was cut off (revision_history)",
     "RevisionsAnswer.overlay": "a figure document's history, whose two builds the viewer lays one over the other",
@@ -680,7 +680,7 @@ class DeclaredEndpointAnswers(AccessBase):
         self.answer("RevisionDiff", "GET", "/api/revision-diff?doc=ms&%s&base=%s" % (commit, self.first))
         self.answer("RevisionSources", "GET", "/api/revision-source?doc=nt&" + commit)
         self.answer("RevisionSources", "GET", "/api/revision-source?doc=nt&%s&base=%s" % (commit, self.first))
-        with mock.patch.object(revisions_core, "REVISION_SOURCE_MAX", 8):
+        with mock.patch.object(source_service, "REVISION_SOURCE_MAX", 8):
             self.answer("RevisionSources", "GET", "/api/revision-source?doc=nt&" + commit)
         self.answer("RevisionBuildStatus", "GET", "/api/revision-build?doc=ms&" + commit)
         with mock.patch.object(revision_execution, "revision_compile", side_effect=fake_compile):

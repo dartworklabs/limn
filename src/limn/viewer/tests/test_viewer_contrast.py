@@ -40,7 +40,7 @@ from limn.administration import serve_documents as startup_documents
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.location import source as pick_source
 from limn.platform.tailnet import TailnetDirectory, TailnetUser
-from limn.revisions import core as revisions, execution as revision_execution
+from limn.revisions import comparison, execution as revision_execution
 from limn.security.access import LOCAL_ACTOR
 
 import helpers_figure
@@ -481,7 +481,7 @@ UNPAINTED: dict[str, str] = {}  # none today: the walk found no text over one
 def fake_compile(spec, jobdir, timeout):
     """A comparison build that writes a one-page PDF instead of running latexdiff and latexmk."""
     (jobdir / "revision.pdf").write_bytes(minimal_pdf("diff"))
-    return revisions.ComparisonBuilt([])
+    return comparison.ComparisonBuilt([])
 
 
 def put_cases(page, cases: str) -> None:

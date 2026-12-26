@@ -5,12 +5,13 @@ from collections.abc import Mapping
 from typing import Any, NoReturn
 
 from limn.platform.images import ASSET_CACHE, ASSET_TYPES, AssetTooLarge, asset_suffix, image_error
-from limn.revisions.core import (
-    HISTORY_PATHS_MAX,
+from limn.revisions.comparison import BuildFailure, FontsMissing
+from limn.revisions.image_service import Image, ImageRead, MissingImage
+from limn.revisions.pathspec_service import HISTORY_PATHS_MAX
+from limn.revisions.refusal_values import (
     AllSlotsBusy,
     BaseAfterHead,
     BaseTooOld,
-    BuildFailure,
     CommitNotRecent,
     DiffFailed,
     DiffRefusal,
@@ -18,7 +19,6 @@ from limn.revisions.core import (
     DocumentBusy,
     EmptyRange,
     FailureKind,
-    FontsMissing,
     HistoryDamaged,
     HistoryNotFetched,
     HistoryTooSlow,
@@ -28,6 +28,7 @@ from limn.revisions.core import (
     NoMergeBase,
     NoParent,
     NotInRepo,
+    PinNotInDoc,
     RangeRefusal,
     RepositoryUnreadable,
     RevisionNotReady,
@@ -37,14 +38,14 @@ from limn.revisions.core import (
     TooManyFiles,
     UnsafeCache,
 )
-from limn.revisions.image_service import Image, ImageRead, MissingImage
-from limn.revisions.scope import PinNotInDoc, ScopeMismatch, ScopeRefusal, ScopeUnreadable, ScopeUnwritable, UnsafePath
+from limn.revisions.scope import ScopeMismatch, ScopeRefusal, ScopeUnreadable, ScopeUnwritable, UnsafePath
 from limn.web.asset import asset_refusal
 from limn.web.errors import HTTPError
 from limn.web.reply import Reply
 
-# Why git did not list the history a commit was asked for in (limn.revisions.core.HistoryUnread) -> Korean text. The
-# request is refused as diff_unreadable, like any read git could not answer; the reason of its own is GET /api/revisions'.
+# Why git did not list the history a commit was asked for in (limn.revisions.refusal_values.HistoryUnread) -> Korean
+# text. The request is refused as diff_unreadable, like any read git could not answer; the reason of its own is GET
+# /api/revisions'.
 UNREAD_TEXTS: Mapping[type[HistoryUnread], str] = {
     RepositoryUnreadable: "Git이 원고 저장소를 열지 못해 변경사항을 볼 수 없습니다.",
     HistoryDamaged: "원고 저장소의 Git 이력이 손상되어 변경사항을 볼 수 없습니다.",
@@ -92,8 +93,8 @@ def revision_refused(result: RevisionRefusal) -> NoReturn:
             raise scope_http_error(result)
 
 
-# A range's own refusals (issue #188, limn.revisions.core.RangeRefusal) -> (HTTP status, Korean text, API reason). A
-# table beside SCOPE_REJECTIONS, read by range_http_error; the text is contract like every error text.
+# A range's own refusals (issue #188, limn.revisions.refusal_values.RangeRefusal) -> (HTTP status, Korean text, API
+# reason). A table beside SCOPE_REJECTIONS, read by range_http_error; the text is contract like every error text.
 RANGE_REJECTIONS: dict[type[RangeRefusal], tuple[int, str, str]] = {
     BaseAfterHead: (422, "비교 기준 커밋이 대상 커밋보다 새롭습니다.", "base_after_head"),
     NoMergeBase: (422, "두 커밋에 공통 조상이 없어 비교할 수 없습니다.", "no_merge_base"),
@@ -135,8 +136,8 @@ def revision_pdf_answer(result: bytes | RevisionRefusal | RangeRefusal) -> bytes
     revision_refused(result)
 
 
-# A failed step of a comparison build (limn.revisions.core.StepFailed.kind) -> (message, API reason) its "error" status
-# carries (api.md §변경 보기와 비교 PDF). These never become an HTTP status of their own: the build runs in the
+# A failed step of a comparison build (limn.revisions.refusal_values.StepFailed.kind) -> (message, API reason) its
+# "error" status carries (api.md §변경 보기와 비교 PDF). These never become an HTTP status of their own: the build runs in the
 # background and GET /api/revision-build reports the stored status. tests check that every kind has its row.
 REVISION_FAILURES: dict[FailureKind, tuple[str, str]] = {
     "tool_start": ("비교 PDF 실행 도구를 시작하지 못했습니다.", "tool_unavailable"),

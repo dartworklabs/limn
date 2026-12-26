@@ -28,7 +28,7 @@ from limn.administration import serve_documents as startup_documents
 from limn.pins.lifecycle import input as lifecycle_input
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.listing.projection import pin_state
-from limn.revisions import core as revisions, execution as revision_execution
+from limn.revisions import comparison, execution as revision_execution, refusal_values
 from limn.security.access import LOCAL_ACTOR
 
 import helpers_figure
@@ -1287,9 +1287,9 @@ class RevisionPins(BrowserBase):
     def fake_compile(self, spec, jobdir, timeout):
         self.builds.append((spec.head, spec.scope))
         if spec.scope and self.fail_scoped:
-            return revisions.StepFailed("compile_failed")
+            return refusal_values.StepFailed("compile_failed")
         (jobdir / "revision.pdf").write_bytes(minimal_pdf("pin" if spec.scope else "whole"))
-        return revisions.ComparisonBuilt([])
+        return comparison.ComparisonBuilt([])
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout

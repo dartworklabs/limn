@@ -1,6 +1,7 @@
 """A HWP or Word document as a commit holds it: its paragraphs, one line each, so that line N is paragraph N.
 
-Git sees a binary file. Its two versions are compared through these lines (limn.revisions.core.paragraph_change).
+Git sees a binary file. Its two versions are compared through these lines
+(limn.revisions.paragraph_compare.paragraph_change).
 """
 
 from dataclasses import dataclass, field

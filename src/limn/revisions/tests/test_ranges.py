@@ -21,7 +21,13 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
-from limn.revisions import core as revisions, execution as revision_execution
+from limn.revisions import (
+    comparison,
+    execution as revision_execution,
+    git_service,
+    history_access_service,
+    window_service,
+)
 
 from helpers import extract_js_fn, ps, run_node
 from helpers_access import REPO_OLD, AccessBase, join_revision_workers
@@ -147,7 +153,7 @@ class RangeRepo(AccessBase):
 def fake_compile(spec, jobdir, timeout):
     """A comparison build that writes a PDF naming its two sides, instead of latexdiff and latexmk."""
     (jobdir / "revision.pdf").write_bytes(b"%PDF-1.4\n" + spec.base.encode() + b".." + spec.head.encode())
-    return revisions.ComparisonBuilt(["fake build"])
+    return comparison.ComparisonBuilt(["fake build"])
 
 
 class RangeSnapshot(RangeRepo):
@@ -429,7 +435,7 @@ class RangePdf(RangeRepo):
         code, _ = self.call("GET", "/api/revision-pdf?" + self.range_query("alpha", "after"))
         self.assertEqual(code, 200)
         self.assertEqual(self.last_body_text, "%PDF-1.4\n" + self.sha["alpha"] + ".." + self.sha["after"])
-        self.assertTrue((self.cache_dir(status) / revisions.RANGED_MARK).is_file())
+        self.assertTrue((self.cache_dir(status) / comparison.RANGED_MARK).is_file())
 
     def test_a_side_branch_range_builds_from_the_merge_base(self):
         """base=beta (on the branch), commit=gamma: the comparison starts at their merge base, named in base and in
@@ -450,7 +456,7 @@ class RangePdf(RangeRepo):
             single = self.wait_build("commit=" + self.sha["after"])
         code, ranged = self.call("GET", "/api/revision-build?" + self.range_query("merge", "after"))
         self.assertEqual((code, ranged["state"], ranged["job_id"]), (200, "ready", single["job_id"]))
-        self.assertFalse((self.cache_dir(single) / revisions.RANGED_MARK).exists())
+        self.assertFalse((self.cache_dir(single) / comparison.RANGED_MARK).exists())
 
     def test_the_range_refusals_of_the_build_routes(self):
         """base == commit is 422 empty_range (no comparison to build), base after commit 422 base_after_head, a base
@@ -493,19 +499,19 @@ class RangePdf(RangeRepo):
         root = revision_jobs.revision_cache_root(ps.APP.docs[0], create=True)
         whole = [root / ("%064x" % i) for i in range(3)]
         scoped = [root / ("%064x" % (50 + i)) for i in range(2)]
-        ranged = [root / ("%064x" % (100 + i)) for i in range(revisions.REVISION_RANGED_KEEP + 3)]
+        ranged = [root / ("%064x" % (100 + i)) for i in range(comparison.REVISION_RANGED_KEEP + 3)]
         for i, d in enumerate(whole + scoped + ranged):
             d.mkdir()
             if d in scoped:
-                (d / revisions.SCOPED_MARK).write_text("")
+                (d / comparison.SCOPED_MARK).write_text("")
             if d in ranged:
-                (d / revisions.RANGED_MARK).write_text("")
+                (d / comparison.RANGED_MARK).write_text("")
             t = time.time() - 1000 + (500 + i if d in ranged else i)  # every ranged entry is newer
             os.utime(d, (t, t))
         revision_jobs.revision_prune(root, "f" * 64, ps.APP.RT.revision_jobs.active)
         self.assertTrue(all(d.exists() for d in whole + scoped))
-        self.assertEqual([d.exists() for d in ranged], [False] * 3 + [True] * revisions.REVISION_RANGED_KEEP)
-        self.assertEqual(revisions.REVISION_RANGED_KEEP, 4)
+        self.assertEqual([d.exists() for d in ranged], [False] * 3 + [True] * comparison.REVISION_RANGED_KEEP)
+        self.assertEqual(comparison.REVISION_RANGED_KEEP, 4)
 
 
 class DatedRepo(AccessBase):
@@ -597,7 +603,7 @@ class OneWindow(DatedRepo):
     def test_every_listed_commit_may_be_named(self):
         """With a window of 10, every commit the pages list is accepted and nothing else: the validation window and the
         list are one set."""
-        with mock.patch.object(revisions, "REVISION_HISTORY_MAX", 10):
+        with mock.patch.object(window_service, "REVISION_HISTORY_MAX", 10):
             listed, before = [], ""
             while True:
                 _, page = self.call("GET", "/api/revisions?limit=4" + before)
@@ -617,14 +623,14 @@ class OneWindow(DatedRepo):
         """Repeated requests at the same HEAD (a comparison's status poll) read the history once; a new commit reads it
         again."""
         calls = []
-        real = revisions._log_rows
+        real = window_service._log_rows
 
         def counted(*args, **kwargs):
             """_log_rows, recording each call."""
             calls.append(args)
             return real(*args, **kwargs)
 
-        with mock.patch.object(revisions, "_log_rows", side_effect=counted):
+        with mock.patch.object(window_service, "_log_rows", side_effect=counted):
             for _ in range(3):
                 self.assertEqual(self.call("GET", "/api/revision-diff?commit=" + self.sha["B12"])[0], 200)
             self.assertEqual(len(calls), 1)
@@ -727,7 +733,7 @@ class BaseTooOld(RangeRepo):
     def test_an_older_document_commit_is_base_too_old(self):
         """With a window of 4, alpha (a manuscript commit, an ancestor of HEAD) is 404 base_too_old; a commit the
         document's history does not have stays 404 commit_not_recent, and so does notes (not a manuscript commit)."""
-        with mock.patch.object(revisions, "REVISION_HISTORY_MAX", 4):
+        with mock.patch.object(window_service, "REVISION_HISTORY_MAX", 4):
             query = "/api/revision-diff?commit=%s&base=" % self.sha["after"]
             code, body = self.call("GET", query + self.sha["alpha"])
             self.assertEqual((code, body["reason"]), (404, "base_too_old"), body)
@@ -785,9 +791,9 @@ class RangeOldSide(RangeRepo):
 
     def changes_unreadable(self):
         """While this is entered, git answers no question about what each commit of a history changed."""
-        real = revisions._read_git
+        real = git_service.read_git
         return mock.patch.object(
-            revisions, "_read_git", lambda args, *rest: None if "--raw" in args else real(args, *rest)
+            history_access_service, "read_git", lambda args, *rest: None if "--raw" in args else real(args, *rest)
         )
 
     def listed(self) -> list[str]:
@@ -894,8 +900,10 @@ class RangeOldSide(RangeRepo):
         for path in ("/api/revision-diff?", "/api/revision-build?"):
             self.assertEqual(self.call("GET", path + self.range())[0], 200)
         with (
-            mock.patch.object(revisions, "read_old_side_text", side_effect=AssertionError("read again")),
-            mock.patch.object(revisions, "_read_folder_in_history", side_effect=AssertionError("read again")),
+            mock.patch.object(history_access_service, "read_old_side_text", side_effect=AssertionError("read again")),
+            mock.patch.object(
+                history_access_service, "_read_folder_in_history", side_effect=AssertionError("read again")
+            ),
         ):
             for path in ("/api/revision-diff?", "/api/revision-build?"):
                 self.assertEqual(self.call("GET", path + self.range())[0], 200)
@@ -929,7 +937,7 @@ class RangeOldSide(RangeRepo):
                 self.git("merge", "--quiet", "--no-ff", "-m", "merge two", "two")
                 query = "commit=%s&base=%s" % (ends[1], ends[0])
                 listed = self.changes_unreadable() if paths == ("ms",) else contextlib.nullcontext()
-                with mock.patch.object(revisions, "REVISION_HISTORY_MAX", 7), listed:
+                with mock.patch.object(window_service, "REVISION_HISTORY_MAX", 7), listed:
                     code, body = self.call("GET", "/api/revision-diff?" + query)
                     self.assertEqual((code, body.get("merge_base")), (200, fork), body)
                     self.assertEqual(self.call("GET", "/api/revision-build?" + query)[0], 200)
@@ -942,7 +950,7 @@ class RangeOldSide(RangeRepo):
             for route in ("revision-diff", "revision-build"):
                 with self.subTest(bound=bound, route=route):
                     self.git("commit", "--quiet", "--allow-empty", "-m", "a new HEAD keeps no answer")
-                    with mock.patch.object(revisions, bound, 1):
+                    with mock.patch.object(history_access_service, bound, 1):
                         code, body = self.call("GET", "/api/%s?%s" % (route, self.range()))
                         self.assertEqual(body.get("reason"), "diff_unreadable", (code, body))
                     self.assertEqual(self.call("GET", "/api/%s?%s" % (route, self.range()))[0], 200)
@@ -953,7 +961,7 @@ class RangeOldSide(RangeRepo):
         self.lines_from_a_fork(self.edit_outside, "other")
         self.assertEqual(self.call("GET", "/api/revision-diff?" + self.range())[0], 200)
         for bound in ("READABLE_FILES_MAX", "FOLDER_FILES_MAX"):
-            with self.subTest(bound), mock.patch.object(revisions, bound, 1):
+            with self.subTest(bound), mock.patch.object(history_access_service, bound, 1):
                 code, body = self.call("GET", "/api/revision-build?" + self.range())
                 self.assertEqual(body.get("reason"), "diff_unreadable", (code, body))
         self.pdf_is(200)
@@ -980,7 +988,7 @@ class RangeOldSide(RangeRepo):
         and for as long as HEAD stays."""
         self.lines_from_a_fork(self.edit_text)
         self.listed()
-        head, real = self.head(), revisions._read_git
+        head, real = self.head(), git_service.read_git
 
         def moving(*args):
             """git, with HEAD on the fork."""
@@ -990,7 +998,7 @@ class RangeOldSide(RangeRepo):
             finally:
                 self.git("update-ref", "HEAD", head)
 
-        with mock.patch.object(revisions, "_read_git", moving):
+        with mock.patch.object(history_access_service, "read_git", moving):
             self.assertEqual(self.call("GET", "/api/revision-diff?" + self.range())[0], 404)
         self.assertEqual(self.call("GET", "/api/revision-diff?" + self.range())[0], 404)
 

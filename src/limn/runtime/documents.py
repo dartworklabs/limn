@@ -437,7 +437,7 @@ class Doc:
     Its src and main, and the manuscript root, are also kept as they were registered (registered_src, registered_main,
     registered_manuscript): resolved once, when the composition root makes the document at startup. The revision services name the document's files to Git from these
     and never resolve its folders again, so a folder replaced by a symlink after startup cannot change which file the
-    document is (limn.revisions.core.registered_repo)."""
+    document is (limn.revisions.pathspec_service.registered_repo)."""
 
     def __init__(
         self,
@@ -540,7 +540,7 @@ class Doc:
     def registered_manuscript(self) -> Path:
         """The manuscript root (--manuscript, paths.src) as it was when the document was made (startup), symlinks
         resolved then and never again: what the revision services judge the document's dot-named parts against
-        (limn.revisions.core.dot_named_document)."""
+        (limn.revisions.pathspec_service.dot_named_document)."""
         return self._registered_manuscript
 
     @property

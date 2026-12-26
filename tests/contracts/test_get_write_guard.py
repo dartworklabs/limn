@@ -482,7 +482,7 @@ class TestComparisonReads(ScopedRepo):
                     with gitrun.open_git(["blame", self.fix, "--", "ms/main.tex"], clone) as proc:
                         proc.communicate(timeout=10)
                         self.assertNotEqual(proc.returncode, 0)
-                    from limn.revisions.core import git_exec
+                    from limn.revisions.git_service import git_exec
 
                     self.assertNotEqual(git_exec(["show", self.fix + ":ms/main.tex"], clone, 10, 4096)[0], 0)
                 self.assertEqual(tree(clone / ".git"), before)

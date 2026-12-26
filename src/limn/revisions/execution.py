@@ -14,22 +14,20 @@ from pathlib import Path
 from typing import Literal
 
 from limn.platform.files import atomic_write
-from limn.revisions import core
+from limn.revisions import commit_scope, git_service, pathspec_service
 from limn.revisions.array_parse import array_setting
-from limn.revisions.core import (
+from limn.revisions.comparison import (
     REVISION_FILE_MAX,
     REVISION_FILES_MAX,
-    REVISION_NAMED_FILES,
     REVISION_PDF_MAX,
     REVISION_TREE_MAX,
     BuildFailure,
     ComparisonBuilt,
     ComparisonEngine,
     FontsMissing,
-    LuaNeeded,
     RevisionSpec,
-    StepFailed,
 )
+from limn.revisions.history_access_service import REVISION_NAMED_FILES
 from limn.revisions.listing_parse import (
     PREAMBLE_MAX,
     hide_inline_listings,
@@ -40,6 +38,7 @@ from limn.revisions.listing_parse import (
     verbatim_setting,
 )
 from limn.revisions.macros import text_macros
+from limn.revisions.refusal_values import LuaNeeded, StepFailed
 from limn.revisions.scope import ScopeRefusal, ScopeUnwritable, UnsafePath, plan_scope_writes
 from limn.revisions.tex_error_parse import MISSING_LETTER, missing_fonts, stopped_early, tex_errors, wanted_engine
 from limn.revisions.unmarked_parse import unmarked_text
@@ -151,7 +150,8 @@ class UnsafeTreeRow:
 @dataclass(frozen=True)
 class DotNamedRow:
     """An ls-tree row under a dot-named part of the build root (.private/notes.tex, a/.old/refs.bib, .draft.tex): never
-    the manuscript (limn.platform.files.tree_part, the history's pathspec, limn.revisions.core.dot_excludes), so a
+    the manuscript (limn.platform.files.tree_part, the history's pathspec, limn.revisions.pathspec_service.dot_excludes),
+    so a
     snapshot neither reads its blob nor writes it, whatever it is."""
 
 
@@ -182,7 +182,7 @@ def parse_ls_tree_row(row: bytes, prefix: str) -> TreeFile | UnsafeTreeRow | Dot
         or any(ord(c) < 32 for c in name)
     ):
         return UnsafeTreeRow()
-    if core.dot_named(name):
+    if pathspec_service.dot_named(name):
         return DotNamedRow()
     if mode not in (b"100644", b"100755") or kind != b"blob":
         return UnsafeTreeRow()
@@ -221,7 +221,7 @@ def side_sources(dest: Path) -> Iterator[bytes]:
 def scope_sources(spec: RevisionSpec) -> list[bytes]:
     """The text a pin's blocks write over the old side (revision_apply_scope), which may name what the old text does not."""
     writes = plan_scope_writes(
-        core.revision_changes(spec.repo, spec.base, spec.head, spec.paths), spec.scope, spec.source
+        commit_scope.revision_changes(spec.repo, spec.base, spec.head, spec.paths), spec.scope, spec.source
     )
     return [w.data for w in writes if w.data is not None] if isinstance(writes, list) else []
 
@@ -251,7 +251,7 @@ def write_tree_files(
             yield StepFailed("snapshot_timeout")
             return
         size = sum(entry.size for entry in group)
-        ran = core.git_exec(
+        ran = git_service.git_exec(
             ["show", "--no-textconv", *(entry.oid for entry in group)],
             spec.repo,
             max(0.01, deadline - time.monotonic()),
@@ -288,13 +288,13 @@ def revision_snapshot(spec: RevisionSpec, commit: str, dest: Path, also: Iterabl
     a blank file is sparse, the real one's size in zeros on no disk, so \\IfFileExists and \\pdffilesize answer as for the
     real one, and reading it fails the build (no reader of pictures takes zeros, and TeX refuses a NUL), so a picture named
     by a macro (fig\\thepage) ends in compile_failed, not in a wrong PDF."""
-    if core.dot_named(spec.tree_source) or core.dot_named(spec.main.as_posix()):
+    if pathspec_service.dot_named(spec.tree_source) or pathspec_service.dot_named(spec.main.as_posix()):
         return StepFailed("unsafe_snapshot")
     prefix = "" if spec.source == "." else spec.source + "/"
     cmd = ["ls-tree", "-r", "-l", "-z", commit]
     if prefix:
         cmd += ["--", ":(literal)" + spec.source]
-    ran = core.git_exec(cmd, spec.repo, 30, 2 * 1024 * 1024)
+    ran = git_service.git_exec(cmd, spec.repo, 30, 2 * 1024 * 1024)
     if isinstance(ran, StepFailed):
         return ran
     rc, tree, _ = ran
@@ -362,7 +362,7 @@ def revision_apply_scope(spec: RevisionSpec, dest: Path) -> None | ScopeRefusal:
     ScopeUnwritable (an OSError while writing); the build worker records it like any other failure, and a pin's
     scope_failed is answered from the cache next time."""
     writes = plan_scope_writes(
-        core.revision_changes(spec.repo, spec.base, spec.head, spec.paths), spec.scope, spec.source
+        commit_scope.revision_changes(spec.repo, spec.base, spec.head, spec.paths), spec.scope, spec.source
     )
     if not isinstance(writes, list):
         return writes
@@ -717,7 +717,7 @@ def _latexmk_ran(spec: RevisionSpec, work: Path, engine: ComparisonEngine, args:
         case StepFailed():
             return False
         case list() as cmd:
-            match core.revision_exec(cmd, work, max(0.01, left)):
+            match git_service.revision_exec(cmd, work, max(0.01, left)):
                 case StepFailed():
                     return False
                 case tuple():
@@ -810,7 +810,7 @@ def _typeset(
     )
     if isinstance(cmd, StepFailed):
         return _NotTypeset(cmd, "")
-    ran = core.revision_exec(cmd, work, max(1, math.ceil(deadline - time.monotonic())))
+    ran = git_service.revision_exec(cmd, work, max(1, math.ceil(deadline - time.monotonic())))
     if isinstance(ran, StepFailed):
         return _NotTypeset(ran, "")
     rc, stdout, stderr = ran
@@ -909,7 +909,7 @@ def _diff_and_build(
     short_verbs = short_verb_characters(tex_sources(work))
     before = spell_snapshot_for_latexdiff(work / "old", folders[0], short_verbs, encoding)
     before |= spell_snapshot_for_latexdiff(work / "new", folders[1], short_verbs, encoding)
-    ran = core.revision_exec(cmd, work, 60)
+    ran = git_service.revision_exec(cmd, work, 60)
     for path, data in before.items():
         path.write_bytes(data)
     if isinstance(ran, StepFailed):
