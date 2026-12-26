@@ -228,6 +228,7 @@ class Handler(BaseHTTPRequestHandler):
         csp: str | None = None,
         compress: bool = False,
         file: FileBody | None = None,
+        once: bool = False,
         reason: str | None = None,
     ) -> None:
         """Send one complete response: status, Content-Type/Length, Cache-Control (no-store unless given; page images
@@ -237,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
         with an ETag that the request's If-None-Match names is sent as 304 Not Modified without a body. The
         Content-Disposition value (a download's) goes out on a success only, never on an error or a 304. With
         compress, a client that takes gzip gets the body packed (limn.web.compression) under Content-Encoding, and
-        every form of the answer says Vary: Accept-Encoding. The body, as packed, goes out SEND_BYTES at a time, and a
+        every form of the answer says Vary: Accept-Encoding; with once it says Vary: *. The body, as packed, goes out SEND_BYTES at a time, and a
         file given in its place is read so too. A client that does not take one within `timeout`, or not all of them
         within `timeout` and the time slowest_rate gives the body's size, is cut off (TimeoutError)."""
         self._page_policy = csp
@@ -262,8 +263,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         if packed:
             self.send_header("Content-Encoding", "gzip")
-        if compress:
-            self.send_header("Vary", "Accept-Encoding")
+        if compress or once:
+            self.send_header("Vary", "*" if once else "Accept-Encoding")
         self.send_header("Content-Length", str(size))
         if cache is None or code >= 400:
             cache = "private, max-age=600" if ctype == "image/png" and code < 400 else "no-store"
