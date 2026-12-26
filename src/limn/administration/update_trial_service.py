@@ -7,6 +7,7 @@ the release none of them: a new server writes to the agent skills in its home fo
 
 import contextlib
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -22,15 +23,26 @@ from .update_artifacts_parse import metadata_object
 # The statuses of main besides 0. Not 1, which Python itself ends with when something in here goes wrong.
 FAULTY = 3  # the release does not serve
 UNTRIED = 4  # nothing is known of the release, because it could not be set up apart
-_SECONDS = 60  # how long a server with an empty manuscript may take to answer, on a machine that is busy
+_SECONDS = 60  # how long a server with one short document may take to answer, on a machine that is busy
 _MAX_ANSWER = 65536
-_SOURCE = "\\documentclass{article}\n\\begin{document}\nA trial.\n\\end{document}\n"
+# A Markdown document is drawn by the page. A LaTeX one is built before the server answers, with the TeX of the machine or
+# in Docker, where a new release first makes its image: that would try the machine and not the release.
+_DOCUMENT = "trial.md"
+_MARKDOWN_SERVED = (0, 4, 48)
+# All that a release is given of the account's environment. Tokens, agents and buses are not its business yet.
+_GIVEN = ("PATH", "LANG", "LC_ALL", "LC_CTYPE")
 
 
 def _environment(home: Path) -> dict[str, str]:
-    """This process's environment without what names a folder, a setting or a service of the account."""
-    kept = {k: v for k, v in os.environ.items() if not k.startswith(("LIMN_", "XDG_", "NOTIFY_", "GIT_", "PYTHON"))}
-    return {**kept, "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+    """What the release runs with: the programs and the language of the machine, and a home and temporary folder of its own."""
+    given = {key: os.environ[key] for key in _GIVEN if key in os.environ}
+    return {**given, "HOME": str(home), "TMPDIR": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def _serves_markdown(version: str) -> bool:
+    """Whether the release knows the trial's document. True for a version that is no release's number."""
+    number = re.match(r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})", version)
+    return number is None or tuple(map(int, number.groups())) >= _MARKDOWN_SERVED
 
 
 def _free_port() -> int:
@@ -77,12 +89,13 @@ def _end(server: subprocess.Popen[bytes]) -> None:
 
 
 def _serve_fault(command: Path, version: str, folder: Path, seconds: float) -> str | None:
-    """Start the server once on an empty manuscript: why it does not serve, or None as soon as it answers rightly."""
+    """Start the server once on a document of one line: why it does not serve, or None as soon as it answers rightly."""
     port, said = _free_port(), folder / "said"
     manuscript = folder / "manuscript"
     manuscript.mkdir(exist_ok=True)
-    (manuscript / "main.tex").write_text(_SOURCE, encoding="utf-8")
-    words = ["serve", "--manuscript", manuscript, "--state-dir", folder / "state", "--port", str(port), "--no-build"]
+    (manuscript / _DOCUMENT).write_text("# A trial\n", encoding="utf-8")
+    words = ["serve", "--manuscript", manuscript, "--doc", "trial=Trial:" + _DOCUMENT]
+    words += ["--state-dir", folder / "state", "--port", str(port)]
     with said.open("wb") as log:
         server = subprocess.Popen(
             [command, *words],
@@ -110,7 +123,8 @@ def _serve_fault(command: Path, version: str, folder: Path, seconds: float) -> s
 
 def release_fault(command: Path, within: Path, *, seconds: float = _SECONDS) -> str | None:
     """Why the release with this `limn` command cannot replace the installed one, or None when its server started and
-    answered. Its files go to a new folder in `within`; OSError when there is no room for them."""
+    answered. Its files go to a new folder in `within`; OSError when there is no room for them, or when nothing may be run
+    from there. Of a release that needs TeX to start, from before Markdown documents, only the command is tried."""
     with tempfile.TemporaryDirectory(dir=within, prefix="run-", ignore_cleanup_errors=True) as tmp:
         folder = Path(tmp)
         try:
@@ -124,9 +138,13 @@ def release_fault(command: Path, within: Path, *, seconds: float = _SECONDS) -> 
                 timeout=seconds,
                 check=True,
             )
+        except PermissionError:  # a folder on a file system without execution
+            raise
         except (OSError, ValueError, subprocess.SubprocessError):
             return "its limn command does not run"
         version = asked.stdout.strip().removeprefix("limn ")
+        if not _serves_markdown(version):
+            return None
         fault = _serve_fault(command, version, folder, seconds)
         if fault is not None and "ends at once" in fault:  # another program may have taken the port in between
             fault = _serve_fault(command, version, folder, seconds)

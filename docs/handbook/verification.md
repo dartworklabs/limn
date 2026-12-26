@@ -324,7 +324,7 @@ pytest는 `tests`와 `src/limn`을 수집하고 `tests/support`에서 공용 도
 
 | 항목 | 내용 |
 | --- | --- |
-| 측정 대상 | 패키지 빌드와 클린 가상환경 설치: `uv build`로 wheel/sdist가 생기는지, 깨끗한 환경에 설치해 `limn --help`와 `limn version`이 정상 실행되는지, `limn skill`이 내고 설치하는 파일이 저장소의 `skills/limn/`과 같은지, 런타임 의존성이 비어 있는지, 설치된 서버가 빈 원고로 떠서 `/api/version`에 이 체크아웃의 판을 답하는지 |
+| 측정 대상 | 패키지 빌드와 클린 가상환경 설치: `uv build`로 wheel/sdist가 생기는지, 깨끗한 환경에 설치해 `limn --help`와 `limn version`이 정상 실행되는지, `limn skill`이 내고 설치하는 파일이 저장소의 `skills/limn/`과 같은지, 런타임 의존성이 비어 있는지, 설치된 서버가 Markdown 문서 하나로 떠서 `/api/version`에 이 체크아웃의 판을 답하는지 |
 | 적용 조건 | `pyproject.toml`, 패키지 구조, 진입점을 바꿀 때. PR과 CI의 `install` 작업에서 돈다 |
 | 실행 | `uv tool install .` 뒤 `limn version`, `limn serve --help`, `limn help`를 실행하고, 설치된 패키지에 뷰어(지은 스크립트 `viewer/dist/viewer.js` 포함)·브랜드·번들 라이브러리(PDF.js, markdown-it, KaTeX, Pretendard)·인스턴스 셸·systemd 템플릿 파일이 있고, Pretendard 조각이 `SHA256SUMS`와 바이트까지 같으며, PATH에 아무것도 없는 환경(Node 없음)에서 시작 읽기가 지은 스크립트를 채우고 페이지가 그 내용 키로 가리키며 `GET /viewer.js` 처리기가 그것을 답하는지, 테스트 파일이 없는지 확인한다. 정확한 단계는 `ci.yml`의 `install` 작업이 정본이다. 로컬에서 빌드만 볼 때는 `uv build && uv run --isolated python -m limn --help` |
 | 합격 기준 | 설치가 성공하고, 설치된 명령이 오류 없이 출력하며, 빠진 패키지 파일과 새어 든 테스트 파일이 없어야 한다 |

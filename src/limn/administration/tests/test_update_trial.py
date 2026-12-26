@@ -1,5 +1,6 @@
 """A release is started in a folder of its own before it replaces the installed one."""
 
+import ast
 import os
 import signal
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from limn.administration import update_trial_service as trial
+from limn.administration.older_version_service import FIRST_SERVED
 
 SERVER = """
 import http.server, sys, time
@@ -63,11 +65,57 @@ def test_the_trial_sees_nothing_of_this_account(tmp_path, monkeypatch):
     monkeypatch.setenv("NOTIFY_SOCKET", "/run/user/1/notify")
     monkeypatch.setenv("LIMN_CONFIG_DIR", "/etc/limn")
     monkeypatch.setenv("XDG_STATE_HOME", "/var/lib/alice")
+    monkeypatch.setenv("FORGE_TOKEN", "secret")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/run/user/1/agent")
     serve = "import os; open(%r, 'w').write(repr(dict(os.environ)))" % str(seen)
     assert trial.release_fault(release(tmp_path, serve=serve), tmp_path, seconds=20) is None
-    env = seen.read_text(encoding="utf-8")
-    assert os.environ["HOME"] not in env.split("'HOME': ")[1].split(",")[0]
-    assert "NOTIFY_SOCKET" not in env and "LIMN_CONFIG_DIR" not in env and "XDG_STATE_HOME" not in env
+    env = ast.literal_eval(seen.read_text(encoding="utf-8"))
+    own = {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "PYTHONDONTWRITEBYTECODE"}
+    assert set(env) - {"__CF_USER_TEXT_ENCODING"} <= own  # macOS adds that one to every program
+    assert all(Path(env[name]).is_relative_to(tmp_path) for name in ("HOME", "TMPDIR"))
+
+
+def test_this_version_passes_on_a_machine_without_tex(tmp_path, monkeypatch):
+    """The real server, with nothing on PATH but a Docker that has no image. A LaTeX trial would have refused every release
+    to a person who reads Markdown or Word files, and made an image of 1.4 GB for one who builds with Docker."""
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    asked = tmp_path / "asked"
+    (programs / "docker").write_text('#!/bin/sh\necho "$*" >> "%s"\nexit 1\n' % asked, encoding="utf-8")
+    (programs / "docker").chmod(0o755)
+    (programs / "sh").symlink_to("/bin/sh")
+    command = tmp_path / "limn"
+    source = Path(trial.__file__).parents[2]
+    command.write_text(
+        "#!%s\nimport sys; sys.path.insert(0, %r)\nfrom limn.cli import main\nsys.exit(main())\n"
+        % (sys.executable, str(source)),
+        encoding="utf-8",
+    )
+    command.chmod(0o755)
+    monkeypatch.setenv("PATH", str(programs))
+    assert trial.release_fault(command, tmp_path, seconds=30) is None
+    assert not asked.exists() or "build" not in asked.read_text(encoding="utf-8")
+
+
+def test_a_release_from_before_markdown_is_asked_for_its_version_alone(tmp_path):
+    """Its server would build a LaTeX document first. The way back to it stays open."""
+    old = 'print("limn 0.4.47"); sys.exit()'
+    assert trial.release_fault(release(tmp_path, version=old, serve="sys.exit(1)"), tmp_path, seconds=3) is None
+    assert FIRST_SERVED[".md"] == (0, 4, 48)
+    known = 'print("limn 0.4.48"); sys.exit()'
+    assert trial.release_fault(release(tmp_path, version=known, serve="sys.exit(1)"), tmp_path, seconds=3)
+
+
+def test_a_folder_where_nothing_may_run_says_nothing_of_the_release(tmp_path, monkeypatch):
+    """A cache folder on a file system without execution. The installed release has a folder elsewhere and runs."""
+    uv = tmp_path / "uv"
+    uv.write_text(
+        '#!/bin/sh\ncase "$1" in venv) for d; do :; done; mkdir -p "$d/bin";; pip) : > "$(dirname "$4")/limn";; esac\n',
+        encoding="utf-8",
+    )
+    uv.chmod(0o755)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    assert trial.main([str(uv), "source"]) == trial.UNTRIED
 
 
 @pytest.mark.parametrize(("serve", "status"), [("", 0), ("sys.exit(1)", trial.FAULTY)])

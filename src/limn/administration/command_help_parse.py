@@ -79,7 +79,7 @@ What it does and does not do:
     and is named; use --force to reinstall and restart. --from has no such check.
   - When <ref> is an older release that does not know the kind of a registered document, or that saves no pin while a
     pin on a HWP or Word file is open, it installs nothing and says what to remove or close first.
-  - The new version is first installed apart and starts a server there on an empty manuscript. When that server does not
+  - The new version is first installed apart and starts a server there on a document of one line. When that server does not
     answer as that version, nothing is installed and the running servers go on.
   - Once the installation has begun, a closed terminal or a lost connection does not end it. Ctrl-C does.
   - Only instances that were active before the install are restarted. A stopped instance stays stopped and starts on

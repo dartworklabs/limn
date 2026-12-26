@@ -346,7 +346,7 @@ jobs:
       - name: Install as a uv tool from the checkout
         run: uv tool install .
       # The trial `limn update` makes of a release before it installs it, so that no release can stop the servers it replaces.
-      - name: Serve an empty manuscript with the version of the checkout
+      - name: Serve a document with the installed version
         run: |
           "$(uv tool dir)/dartwork-limn/bin/python" -I -c 'import sys
           from limn.administration.update_trial_service import main
