@@ -43,7 +43,7 @@ from limn.builds.values import BuildFailed, BuildOk, BuildUnchanged
 from limn.platform import tex_names
 from limn.runtime.documents import Doc, RunPaths
 
-from helpers import needs_tex, opened
+from helpers import fs_calls, needs_tex, opened
 
 LATEXMK = """#!/bin/sh
 for a; do main=$a; done
@@ -555,6 +555,24 @@ class WatchedKinds(Built):
         self.assertIs(self.outdated(self.typst), True)
         self.assertEqual((self.round_builds(), self.round_builds()), (1, 0))
         self.assertIs(self.outdated(self.typst), False)
+
+    def test_a_round_walks_the_folder_only_when_something_may_have_to_be_built(self):
+        """For as long as the server runs a round comes every second: while the files of the pages are as they were it
+        lists no folder, however many files there are. An edit, and a failed build, have it look at all of them."""
+
+        def listed() -> int:
+            """The folders one round lists; no build is started."""
+            with mock.patch.object(self.requests, "build_async"):
+                return fs_calls(lambda: self.requests.watch_sources_round(threading.Event()))[0]["scandir"]
+
+        self.assertEqual(listed(), 0)
+        self.write("data/new.json", "x\n", ago=0)
+        self.assertEqual(listed(), 0)
+        self.write("main.typ", "broken\n", ago=0)
+        self.assertGreater(listed(), 0)
+        self.assertEqual(self.round_builds(), 1)
+        self.assertTrue(document_store.last_build_failed(self.typst))
+        self.assertGreater(listed(), 0)
 
     def test_a_file_that_became_a_link_is_gone(self):
         """A build takes no file through a link, so the same bytes behind one are not the file it read."""
