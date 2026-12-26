@@ -522,6 +522,14 @@ class Admit(RefusalCase):
         ):
             self.admit(p, members_only=True, allow=frozenset({"x@example.com"}))
 
+    def test_a_token_is_admitted_over_the_tailnet_and_through_a_proxy_beside_a_list(self):
+        """The refusal of a request without an identity is about the loopback agent: a token names who asks, so a remote
+        agent keeps its way in when the instance has a list of people."""
+        token = Principal({"login": "agent:ci", "name": "ci"}, "agent", "token")
+        for host, hdrs in (("box.tail1.ts.net", {}), ("localhost", {"X-Forwarded-For": "1.2.3.4"})):
+            with self.subTest(host=host):
+                self.admit(token, host, hdrs, members_only=True, allow=frozenset({"x@example.com"}))
+
 
 class CheckRole(RefusalCase):
     """The role rule for a POST, before dispatch."""
