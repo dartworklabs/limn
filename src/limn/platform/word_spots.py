@@ -2,8 +2,8 @@
 them it stands between (docs/adr/0107-lines-by-reading-order.md)."""
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Collection, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from itertools import pairwise, product
 
 from limn.platform.page_nodes import Node, OnPage, PageRecord
@@ -97,7 +97,8 @@ class Spot:
     """Where a word stands in the record: a row, and the numbers of the kids of it that the word stands between, -1 and the
     number of kids where there is none. `gap`: how far, in points, those two are from the word's edges. `fits`: no space
     of the row stands within the word; one does when the row is another text's. `left`: where the word begins, as the
-    row's box is recorded."""
+    row's box is recorded; in a row read from right to left (Node.leftward) measured to the left, so that it grows as the
+    row is read."""
 
     row: Node
     before: int
@@ -115,8 +116,9 @@ class Spot:
     def behind(self) -> tuple[int, int] | None:
         """The row and the kid of it that the word begins right behind, -1 for where the row begins; None where it begins at
         none. XeTeX records no node where a word ends."""
-        kid = self.row.kids[self.before] if self.before >= 0 else None
-        ends = self.row.h if kid is None else kid.h + kid.w if kid.is_box else kid.h
+        ends = _reach(self.row, self.row.leftward)[0]
+        if self.before >= 0:
+            ends = _reach(self.row.kids[self.before], self.row.leftward)[1]
         return (self.row.at, self.before) if self.fits and abs(self.left - ends) <= EDGE else None
 
     @property
@@ -133,18 +135,27 @@ def _somewhere(box: Node, left: float) -> Spot:
     return Spot(box, -1, len(box.kids), 0.0, fits=False, left=left)
 
 
+def _reach(kid: Node, leftward: bool) -> tuple[float, float]:
+    """Where kid begins and ends, in the direction its row is read in."""
+    if leftward:
+        return (-kid.h - kid.w, -kid.h) if kid.is_box or kid.kind == "k" else (-kid.h, -kid.h)
+    if kid.kind == "k":
+        return kid.h - kid.w, kid.h
+    return kid.h, kid.h + kid.w if kid.is_box else kid.h
+
+
 def _spots(row: Node, left: float, right: float, end: float) -> Iterator[Spot]:
     """The places in row that a word from left to right can stand at: where the row passes the word's two edges. A row that
     goes back over itself passes them more than once. end: where what it holds ends, which may be past the width it was
     given. A wide kern may lie under a word's end, whose last letter leans out,
-    but not under half of it."""
-    before, gap = -1, abs(row.h - left)
+    but not under half of it. All are measured in the direction the row is read in."""
+    leftward = row.leftward
+    before, gap = -1, abs(_reach(row, leftward)[0] - left)
     passed, fits = False, True
     middle = (left + right) / 2
     for index, kid in enumerate(row.kids):
         kern = kid.kind == "k"
-        begins = kid.h - kid.w if kern else kid.h
-        ends = kid.h + kid.w if kid.is_box else kid.h
+        begins, ends = _reach(kid, leftward)
         if ends <= left + REACH or (kern and begins < left and ends <= middle):
             before, gap, passed, fits = index, max(left - ends, 0.0), False, True
         elif begins < right - REACH and not (kern and ends > right and begins >= middle):
@@ -156,12 +167,28 @@ def _spots(row: Node, left: float, right: float, end: float) -> Iterator[Spot]:
         yield Spot(row, before, len(row.kids), gap + max(end - right, 0.0), fits, left)
 
 
-def _spot_of(area: Area, page: _Sheet) -> Spot | None:
+def _spots_over(row: _Row, seen: Area, stretch: tuple[float, float] | None) -> Iterator[Spot]:
+    """The places in row that the word at seen can stand at (_spots). One that is read against the row stands somewhere
+    between the edges of its stretch (right_to_left.turned_stretches): what the row holds there is not in its order."""
+    left, right = stretch or (seen.left, seen.right)
+    if not row.box.leftward:
+        spots = _spots(row.box, left, right, row.right)
+        begins = left + right - seen.right
+    else:
+        spots = _spots(row.box, -right, -left, -row.left)
+        begins = seen.left - left - right
+    if stretch is None:
+        return spots
+    return (replace(spot, fits=True, left=begins) for spot in spots)
+
+
+def _spot_of(area: Area, page: _Sheet, stretch: tuple[float, float] | None = None) -> Spot | None:
     """Where the word at area stands: in a row whose baseline runs under it and that reaches over it, or over its middle
     where none reaches over the whole of it (a row too full for its width). Of several, one whose kids end at the word's
     edges, and of those the innermost: a row laid under another for its colour has none there. Where two rows beside each
     other hold it alike, they were moved after TeX set them and SyncTeX has them at one place: somewhere in the box around
-    both. What was put on the page with it, such as the word DRAFT across it, holds only what nothing else does."""
+    both. What was put on the page with it, such as the word DRAFT across it, holds only what nothing else does. stretch:
+    the edges of the words around it that are read against the row's direction as it is."""
     levels: tuple[list[tuple[Area, list[_Row]]], ...] = ([], [])
     for sheet, seen, _ in page.under(area):
         low = bisect_left(sheet.baselines, seen.top + 0.35 * (seen.bottom - seen.top))
@@ -174,7 +201,7 @@ def _spot_of(area: Area, page: _Sheet) -> Spot | None:
                 for number, (seen, rows) in enumerate(level)
                 for row in rows
                 if _is_over(row, seen, whole=whole)
-                for spot in _spots(row.box, seen.left, seen.right, row.right)
+                for spot in _spots_over(row, seen, stretch if seen is area else None)
             ),
             key=lambda found: found[0],
         )
@@ -258,16 +285,20 @@ def _moved(spots: Iterable[Spot | None]) -> set[int]:
     return {at for at, fits in held.items() if fits.count(False) >= DRAWING_MOVED_SHARE * len(fits)}
 
 
-def spotted(words: Sequence[OnPage], record: PageRecord) -> list[Spot | None]:
-    """Where each of words stands. A word that no row holds, or whose rows were moved after TeX set them (a coloured box,
+def spotted(
+    words: Sequence[OnPage], record: PageRecord, stretches: Mapping[int, tuple[float, float]] | None = None
+) -> list[Spot | None]:
+    """Where each of words stands. stretches: the edges of the stretch of those that are read against their row's
+    direction, by the word's number. A word that no row holds, or whose rows were moved after TeX set them (a coloured box,
     a drawing: SyncTeX does not see that move), stands somewhere in the box around it."""
     page = _page_sheet(record)
     areas = [Area(word.left, word.top, word.right, word.bottom) for word in words]
-    spots = recorded = [_spot_of(area, page) for area in areas]
+    against = stretches or {}
+    spots = recorded = [_spot_of(area, page, against.get(at)) for at, area in enumerate(areas)]
     drawn: set[int] = set()  # the words over a box that holds a moved drawing, by number, that fill nothing in it
     if drawings := _moved(spots):
         page = _page_sheet(record, drawings)
-        spots = [_spot_of(area, page) for area in areas]
+        spots = [_spot_of(area, page, against.get(at)) for at, area in enumerate(areas)]
         around = {box.at for at in drawings if (box := record.nodes[at].parent) is not None}
         for index, spot in enumerate(spots):
             if spot is not None and spot.row.at in around and not spot.is_exact:

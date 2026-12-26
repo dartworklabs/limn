@@ -36,6 +36,7 @@ from limn.pins.location.tex_lines import ENV_TOK_RE, strip_comment
 from limn.pins.location.tex_words import TOKEN_RE, TokenWeights, text_candidate_lines
 from limn.platform.files import ManuscriptFile
 from limn.platform.pdf import page_report, special_pages
+from limn.platform.right_to_left import as_read, has_leftward, in_reading_order, pieces_joined, plain
 from limn.platform.synctex import PageShipped, PagesRecord, read_pages
 from limn.platform.synctex_pieces import piece_of_line, piece_of_page
 from limn.platform.tool_route import run_text_tool, run_tool
@@ -782,11 +783,28 @@ class PageWord:
 def printed_words(report: str) -> tuple[PageWord, ...]:
     """The words of `pdftotext -bbox`'s report, in its order. A TeX without the outlines of its T1 fonts makes fonts of
     bitmaps, whose PDF names a letter by its place in the font alone, and pdftotext answers that place: "first" as U+001C
-    and "rst". No text on a page has such a character by right, so each is read as the letters that stand there."""
-    return tuple(
+    and "rst". No text on a page has such a character by right, so each is read as the letters that stand there. Words
+    read from right to left are answered as they are read, and in that order (right_to_left)."""
+    words = tuple(
         PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]).translate(_PLACED))
         for m in WORD_BOX_RE.finditer(report)
     )
+    return _read_leftwards(words) if has_leftward(report) else words
+
+
+def _read_leftwards(words: Sequence[PageWord]) -> tuple[PageWord, ...]:
+    """The words of a page that has some read from right to left, whole and in the order they are read."""
+    whole = [
+        PageWord(
+            words[pieces[0]].left,
+            min(words[at].top for at in pieces),
+            max(words[at].right for at in pieces),
+            max(words[at].bottom for at in pieces),
+            as_read("".join(words[at].text for at in pieces)),
+        )
+        for pieces in pieces_joined(words)
+    ]
+    return tuple(whole[at] for at in in_reading_order(whole))
 
 
 def shown_words(words: tuple[PageWord, ...], turned: TurnedPage | None) -> tuple[PageWord, ...]:
@@ -1045,10 +1063,16 @@ def region_text(
     a drag touches the words all the same, so it reads the words it touches (touched_text), from the page's words as
     words keeps them. A rectangle with no width and no height - a point, as GET /api/pair-place asks - is not cropped:
     the crop of its one-point square gives a letter at most, the one whose foot is in it, and the point reads the word
-    it lies in (#612)."""
+    it lies in (#612).
+
+    Where text is read from right to left the crop leaves out the space beside a Latin word and puts a full stop on the
+    other side of it, so the words the rectangle holds are answered as they are read (printed_words)."""
     if x1 > x0 or y1 > y0:
         left, top = (0, 0) if turned is None else turned.cut
         cropped = cropped_text(pdf, page, x0 + left, y0 + top, x1 + left, y1 + top).strip()
+        if has_leftward(cropped):
+            held = held_words(words.read(pdf, page, turned), x0, y0, x1, y1, turned)
+            return " ".join(word.text for word in held) or plain(cropped)
         if cropped:
             return cropped
     return touched_text(words.read(pdf, page, turned), x0, y0, x1, y1)

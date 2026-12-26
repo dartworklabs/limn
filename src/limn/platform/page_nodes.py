@@ -14,7 +14,8 @@ class Node:
     """A node of a page: its kind, the input (tag) and line TeX was reading when it made the node, and its place in points
     from the page's top left: `h` across, `v` down to the baseline, `w` wide, `up` above the baseline and `down` below. A
     kern's `h` is where it ends. `late`: its line says nothing of the text beside it, as it is the one TeX was reading when
-    it put the page out, and the node may have been made then, or as TeX never set it. `at`: its place in the record's order."""
+    it put the page out, and the node may have been made then, or as TeX never set it. `at`: its place in the record's order.
+    `leftward`: the text of this row is read from right to left, and what it holds is in that order (leftward_rows)."""
 
     kind: Kind
     tag: int
@@ -27,6 +28,7 @@ class Node:
     at: int
     parent: "Node | None"
     late: bool = False
+    leftward: bool = False
     kids: list["Node"] = field(default_factory=list)
 
     @property
