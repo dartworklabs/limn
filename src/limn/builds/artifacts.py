@@ -66,7 +66,7 @@ from limn.platform.files import (
 )
 from limn.platform.lock_files import is_lock_file
 from limn.platform.values import is_finite_num, is_int, is_num
-from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock, RunPaths
+from limn.runtime.documents import NO_APART, ApartPaths, FreshnessMemo, GivenVerdict, InputSetCache, MemoClock, RunPaths
 
 PAGES_DIR_RE = re.compile(r"pages(-\d{14}(-\d+)?)?")
 # Directories excluded from the build copy (rsync). The manuscript fingerprint and src_mtime use the same
@@ -184,6 +184,11 @@ class BuildDoc(BuildStateHolder, Protocol):
     @property
     def input_sets(self) -> InputSetCache:
         """The memo of the recorder files parsed for this document (limn.runtime.documents.Doc.input_sets)."""
+
+    @property
+    def freshness(self) -> FreshnessMemo:
+        """The memo of whether its PDF is outdated (limn.runtime.documents.Doc.freshness)."""
+        ...
 
     @property
     def watches_files(self) -> bool:
@@ -1676,7 +1681,11 @@ def _memo_hit(D: BuildDoc, key: tuple[str, str | None], watch_now: float | None 
 
 
 def _measure(
-    D: BuildDoc, state_dir: Path, key: tuple[str, str | None], build: str | None, by_watch: bool = False
+    D: BuildDoc,
+    state_dir: Path,
+    key: tuple[str, str | None],
+    build: str | None,
+    by_watch: bool = False,
 ) -> float:
     """Measure D's manuscript mtime now, as build `build` saw the manuscript (the one on screen when None), store it in
     the memo under `key` and return it. The caller holds D.mcache_measuring, so no other measurement of D is under
@@ -1778,6 +1787,66 @@ def watch_src_mtime(D: BuildDoc, state_dir: Path) -> bool:
     finally:
         D.mcache_measuring.release()
     return True
+
+
+Judge: TypeAlias = Callable[[BuildDoc, Path], bool | None]
+"""Does the manuscript differ from what the build of a page folder read (limn.builds.engine.outdated)? None when that
+build does not say what it read; times decide then."""
+
+
+def by_times_alone(_doc: BuildDoc, _pages: Path) -> bool | None:
+    """The Judge of queries that were given none."""
+    return None
+
+
+def is_outdated(D: BuildDoc, state_dir: Path, pages: Path, judge: Judge) -> bool:
+    """Is the PDF of page folder `pages` of D older than its manuscript? Measured now, for a pick."""
+    found = judge(D, pages)
+    return source_newer(D, state_dir, pages.name) > 0 if found is None else found
+
+
+def _verdict(D: BuildDoc, pages: Path) -> GivenVerdict | None:
+    """The kept verdict on `pages` while a summary may answer it: as long as a kept mtime (_memo_hit)."""
+    given = D.freshness.given(pages.name)
+    if given is None:
+        return None
+    trust = SRC_WATCH_TRUST_S if given.by_watch else SRC_MEMO_S
+    return given if D.mcache_clock.steady() - given.at < trust else None
+
+
+def _judge_shown(D: BuildDoc, pages: Path, judge: Judge, by_watch: bool) -> bool | None:
+    """Judge the build on screen and keep the answer for the summaries. The caller holds D.mcache_measuring. While a
+    build of D runs, the answer given before it stands: the build is about to replace it, and the copy is in motion."""
+    given = D.freshness.given(pages.name)
+    if given is not None and D.lock.locked():
+        return given.outdated
+    epoch = D.freshness.epoch
+    found = judge(D, pages)
+    D.freshness.give(pages.name, found, D.mcache_clock.steady(), by_watch, epoch)
+    return found
+
+
+def shown_outdated(D: BuildDoc, pages: Path, mtime: float, judge: Judge) -> bool:
+    """is_outdated for a summary, which has read which pages are on screen and the manuscript's mtime: the answer the
+    manuscript watch keeps or one given in the last seconds, else measured now."""
+    given = _verdict(D, pages)
+    if given is None:
+        with D.mcache_measuring:
+            given = _verdict(D, pages)  # whoever held the lock may just have judged it
+            found = _judge_shown(D, pages, judge, by_watch=False) if given is None else given.outdated
+    else:
+        found = given.outdated
+    return shown_source_newer(D, pages, mtime) > 0 if found is None else found
+
+
+def watch_outdated(D: BuildDoc, judge: Judge) -> None:
+    """The manuscript watch's turn for D once its mtime was measured (watch_src_mtime)."""
+    if not D.mcache_measuring.acquire(blocking=False):
+        return
+    try:
+        _judge_shown(D, cur_pages(D), judge, by_watch=True)
+    finally:
+        D.mcache_measuring.release()
 
 
 def read_built_src_mtime(D: BuildDoc) -> float | None:

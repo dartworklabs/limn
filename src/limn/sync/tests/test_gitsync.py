@@ -1417,8 +1417,9 @@ class GitPullBuildIntegration(Base):
         original_run_logged = build_engine.run_logged
 
         def bump_then_run(cmd, cwd, timeout, **how):
-            """Change source mtime at the compile boundary, then run the real command."""
-            # edit the source after copy finishes (during the latex phase)
+            """Edit the source at the compile boundary, then run the real command."""
+            # edit the source after copy finishes (during the latex phase): a new time alone is no edit
+            self.main.write_text(self.main.read_text(encoding="utf-8") + "% edited\n", encoding="utf-8")
             os.utime(self.main, (time.time() + 50, time.time() + 50))
             return original_run_logged(cmd, cwd, timeout, **how)
 

@@ -23,7 +23,7 @@ from unittest import mock
 from limn.builds import artifacts as build, engine as build_engine, engine_ask_parse, run as build_run, warm
 from limn.builds.answer import build_failure_log, finished_build_body, rebuild_answer
 from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
-from limn.runtime.documents import NO_APART, ApartPaths, InputSetCache, MemoClock
+from limn.runtime.documents import NO_APART, ApartPaths, FreshnessMemo, InputSetCache, MemoClock
 
 from helpers import Base, needs_tex, req, split_resp
 from helpers_cpu import cpu_budget
@@ -61,6 +61,7 @@ class WarmDoc:
     watches_files: bool = False
     apart: ApartPaths = NO_APART
     input_sets: InputSetCache = field(default_factory=InputSetCache)
+    freshness: FreshnessMemo = field(default_factory=FreshnessMemo)
     withheld_pages: tuple[str, Path] | None = None
 
     @property

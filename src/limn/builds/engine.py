@@ -74,7 +74,7 @@ from limn.platform.pdf import Box, page_report, special_pages
 from limn.platform.process import run_logged
 from limn.platform.text import split_lines
 from limn.platform.tool_route import run_tool
-from limn.runtime.documents import Doc as Manuscript
+from limn.runtime.documents import Doc as Manuscript, FileStamp, KeptFile
 
 # The --git-pull step of a LaTeX build (the sync capability's checkout, injected by the composition root): entering it
 # pulls and gives the pull record; until it is left, no other pull moves the checkout.
@@ -905,6 +905,12 @@ def _cold_digest(D: BuildDoc, styles: list[str], magic: int | None) -> str:
     return _cold_digests(D, styles, magic).bound
 
 
+def manuscript_cold_digest(D: BuildDoc, styles: list[str]) -> str:
+    """The cold digest a build of the manuscript as it is now would have, before any copy is made."""
+    text = _head_text(D.main, MAGIC_HEAD)
+    return _cold_digests(D, styles, magic_pdf_mode(text) if text is not None else None, D.src).bound
+
+
 class _RunReads(NamedTuple):
     """The files a run read, and those of them saved while it ran: which of their contents it read is not known."""
 
@@ -1041,6 +1047,87 @@ def new_files(before: FilesThere, now: FilesThere) -> frozenset[str]:
         if rel not in before
         or (before[rel] != seen and os.path.splitext(rel)[1].lower() not in (*tex_names.TEX_READS, ""))
     )
+
+
+SETTLED_S = 2.0  # a file changed less than this long ago is read again: a second save may leave the same stamp
+
+
+def _stamp(f: Path) -> FileStamp | None:
+    """What changes whenever the file f leads to is written or replaced; None when there is no plain file."""
+    try:
+        st = os.stat(f)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns) if stat.S_ISREG(st.st_mode) else None
+
+
+def _kept_file(D: BuildDoc, f: Path) -> KeptFile | None:
+    """The digest of f and the names of files it asks for, read only when its stamp changed (D.freshness); None when it
+    cannot be read."""
+    stamp = _stamp(f)
+    if stamp is None:
+        return None
+    kept = D.freshness.file(str(f))
+    if kept is not None and kept.stamp == stamp:
+        return kept
+    digest = file_digest(f)
+    if digest is None:
+        return None
+    now = KeptFile(stamp, digest, text_names(f) if f.name.lower().endswith(tex_names.TEXT_SUFFIXES) else None)
+    if abs(time.time() - stamp[4] / 1e9) > SETTLED_S and _stamp(f) == stamp:
+        D.freshness.keep_file(str(f), now)
+    return now
+
+
+def _files_came(D: BuildDoc, pages: Path, reads: warm.Reads) -> bool:
+    """Is there a file in the manuscript now that the build of `pages` would have read, had it been there? The copy of
+    the last build holds what was there then. When that build is not the one of `pages` - it failed, or `pages` are
+    older - the files that changed since the pages were made count."""
+
+    def names_of(f: Path) -> tex_names.Names | None:
+        """The names of files f asks for."""
+        kept = _kept_file(D, f)
+        return None if kept is None else kept.names
+
+    there = files_there(D.src, sought_files(D, D.src, reads, names_of))
+    if not there:
+        return False
+    last = build.load_builds(D).get("last")
+    if source_parse.is_object(last) and last.get("build") == pages.name:
+        before = {rel: seen for rel in there if (seen := file_there(D.build / rel)) is not None}
+        return bool(new_files(before, there))
+    try:
+        made = (pages / warm.RECIPE_NAME).stat().st_ctime_ns
+        return any((D.src / rel).stat().st_ctime_ns > made for rel in there)
+    except OSError:
+        return True
+
+
+def outdated(D: BuildDoc, pages: Path) -> bool | None:
+    """Does the manuscript of D differ now, in anything the build of page folder `pages` read, from what that build
+    read (docs/handbook/build-sync.md §원고 변화 감지)? None when that build does not say what it read.
+
+    The build left one digest of its reads (warm.reads_digest) and one of how latexmk ran; both are made again over the
+    manuscript itself. So a deleted, renamed or replaced file counts whatever time it bears, and a file no build read
+    does not. Then the files are asked for that TeX would have found first. While a build of D rewrites the copy they
+    cannot be compared with it, and only what was read is judged."""
+    if D.has_line_map or not (pages / (D.main.stem + ".fls")).is_file():
+        return None
+    stored = stored_recipe(pages)
+    reads = warm.stored_reads(stored)
+    if reads is None or not source_parse.is_object(stored):
+        return None
+
+    def digest(f: Path) -> bytes | None:
+        """The digest of f's bytes."""
+        kept = _kept_file(D, f)
+        return None if kept is None else kept.digest
+
+    if reads_digest(D.src, reads, digest=digest) != stored.get("digest"):
+        return True
+    if manuscript_cold_digest(D, warm.stored_styles(stored)) != warm.stored_cold(stored):
+        return True
+    return not D.lock.locked() and _files_came(D, pages, reads)
 
 
 def _sources_read(D: BuildDoc, scan: Mapping[str, build.ScannedSource], made: warm.Reads | None) -> list[str]:
@@ -1472,6 +1559,7 @@ def _compile(
         ):
             compiled_at = max(compiled_at, build.newest_read_apart(D, scan, cur_reads))
             head = keep_head(D, built_head)
+            D.freshness.forget()  # the copy moved on without new pages
             return BuildUnchanged(round(time.time() - t0, 1), pulled, compiled_at, seen, head, cur.name, pages)
 
     # Go cold on a recipe-level change: what latexmk does not track - an rc file, the toolchain PATH gives, a side tool's
