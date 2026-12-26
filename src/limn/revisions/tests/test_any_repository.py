@@ -8,7 +8,9 @@ Run: uv run pytest -q src/limn/revisions/tests/test_any_repository.py
 
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 from limn.revisions import core as revisions
 
@@ -96,3 +98,114 @@ class Sha256Names(AnyRepository):
         spec = revisions.revision_spec(ps.APP.docs[0], self.ids[1], None, ps.APP.revision_context())
         self.assertIsInstance(spec, revisions.RevisionSpec)
         self.assertEqual((spec.base, spec.head), (self.ids[2], self.ids[1]))
+
+
+class HistoryGitDoesNotList(AnyRepository):
+    """A repository whose history git cannot list says so, and never that the manuscript has no commits."""
+
+    def setUp(self):
+        """Six commits, each object in its own file."""
+        super().setUp()
+        self.init()
+        self.ids = self.commits(6)
+
+    def assert_unread(self, reason: str, status: int = 404) -> None:
+        """The list says that there is no history to show and why, and a commit asked for by name is refused for the
+        same reason instead of being called none of the document's."""
+        code, listed = self.call("GET", "/api/revisions")
+        self.assertEqual((code, listed), (200, {"available": False, "revisions": [], "reason": reason}))
+        code, paged = self.call("GET", "/api/revisions?limit=5")
+        self.assertEqual((code, paged), (200, listed))
+        code, refused = self.call("GET", "/api/revision-diff?commit=" + self.ids[0])
+        self.assertEqual((code, refused.get("reason")), (status, reason), refused)
+
+    def drop(self, name: str, text: bytes | None = None) -> Callable[[], None]:
+        """Take the object name out of the repository, or put text in its place; what puts it back."""
+        whole = self.git("rev-parse", name)
+        at = self.src / ".git" / "objects" / whole[:2] / whole[2:]
+        held = at.read_bytes()
+        at.unlink()
+        if text is not None:
+            at.write_bytes(text)
+
+        def put_back() -> None:
+            """The object as it was."""
+            at.unlink(missing_ok=True)
+            at.write_bytes(held)
+
+        return put_back
+
+    def clone(self, *options: str) -> None:
+        """Make the repository a clone of what it was, with options, that has fetched nothing more."""
+        origin = Path(self.tmp.name) / "origin.git"
+        (self.src / ".git").rename(origin)
+        self.git("config", "core.bare", "true", cwd=origin)
+        self.git("config", "uploadpack.allowFilter", "true", cwd=origin)
+        copy = Path(self.tmp.name) / "copy"
+        self.git("clone", "-q", "--no-checkout", *options, "file://%s" % origin, str(copy), cwd=origin)
+        (copy / ".git").rename(self.src / ".git")
+
+    def test_a_missing_or_damaged_object(self):
+        """An old commit that is gone, one whose file is garbage, a folder of one, and the newest commit left empty by a
+        loss of power: git fails over each while it walks the history."""
+        for name, text in (("HEAD~3", None), ("HEAD~4", b"garbage"), ("HEAD~2^{tree}", None), ("HEAD", b"")):
+            with self.subTest(name=name):
+                put_back = self.drop(name, text)
+                self.assert_unread("history_unreadable")
+                put_back()
+
+    def test_a_branch_that_lost_its_commit(self):
+        """A branch whose file was left empty names no commit, which is not a branch without a commit yet."""
+        (self.src / ".git" / "refs" / "heads" / "main").write_bytes(b"")
+        self.assert_unread("history_unreadable")
+
+    def test_a_comparison_does_not_call_the_commit_foreign(self):
+        """The comparison PDF's state answers that the changes cannot be read, not that the commit is no recent one."""
+        self.drop("HEAD~3")
+        code, refused = self.call("GET", "/api/revision-build?commit=" + self.ids[0])
+        self.assertEqual((code, refused.get("reason")), (404, "diff_unreadable"), refused)
+
+    def test_a_repository_git_does_not_open(self):
+        """A broken configuration stops git before it looks at any commit, as a folder of another owner does."""
+        (self.src / ".git" / "config").write_text("[core\n", encoding="utf-8")
+        self.assert_unread("repository_unreadable")
+
+    def test_a_partial_clone_without_its_folders(self):
+        """A clone with --filter=tree:0 has the commits and not their folders, and a read fetches none."""
+        self.clone("--filter=tree:0")
+        self.assert_unread("history_not_fetched")
+
+    def test_a_history_that_takes_too_long(self):
+        """git out of time is no history without commits, and the answer is asked for again next time."""
+        with mock.patch.object(revisions, "GIT_TIMEOUT", 0):
+            self.assert_unread("history_timeout", 503)
+        code, listed = self.call("GET", "/api/revisions")
+        self.assertEqual((code, len(listed["revisions"])), (200, 6))
+
+    def test_a_shallow_clone_says_that_it_was_cut_off(self):
+        """A clone with --depth lists what it has and says that older commits are not here, until they are fetched."""
+        self.clone("--depth", "2")
+        for query in ("", "?limit=3"):
+            code, listed = self.call("GET", "/api/revisions" + query)
+            self.assertEqual((code, [row["id"] for row in listed["revisions"]]), (200, self.ids[:2]))
+            self.assertIs(listed.get("shallow"), True)
+        self.git("fetch", "-q", "--unshallow")
+        code, listed = self.call("GET", "/api/revisions")
+        self.assertEqual((code, [row["id"] for row in listed["revisions"]]), (200, self.ids))
+        self.assertNotIn("shallow", listed)
+
+
+class NothingToList(AnyRepository):
+    """What has no history of the manuscript stays without a reason: nothing failed."""
+
+    def test_no_repository_and_no_commit_and_no_commit_of_it(self):
+        """A folder outside Git, one beside a .git that is no repository and a repository without a commit have no
+        history; a repository whose commits hold nothing of the manuscript has an empty one."""
+        none = {"available": False, "revisions": []}
+        self.assertEqual(self.call("GET", "/api/revisions"), (200, none))
+        (self.src / ".git").mkdir()
+        self.assertEqual(self.call("GET", "/api/revisions"), (200, none))
+        self.init()
+        self.assertEqual(self.call("GET", "/api/revisions"), (200, none))
+        self.git("commit", "-q", "--allow-empty", "-m", "nothing")
+        self.assertEqual(self.call("GET", "/api/revisions"), (200, {"available": True, "revisions": []}))

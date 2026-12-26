@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, TypeAlias, final
 
 from limn.platform.files import NO_STATE_NAMES, StateNames, state_names
-from limn.platform.git import GIT_TIMEOUT, git, git_command, git_env, open_git
+from limn.platform.git import GIT_TIMEOUT, git, git_command, git_env, open_git, run_git
 from limn.platform.line_diff import changed_stretches
 from limn.platform.paragraph_parts import Unreadable
 from limn.platform.text import same_name, split_lines, split_lines_with_ends
@@ -187,6 +187,42 @@ class TooManyFiles(NoHistory):
 
 
 @dataclass(frozen=True)
+class HistoryUnread(NoHistory):
+    """The document lies in a repository whose history git did not list, so nobody can say which commits it has: never
+    answered as a history without commits. Each way it happens is a type of its own below, for the remedy differs."""
+
+
+@dataclass(frozen=True)
+class RepositoryUnreadable(HistoryUnread):
+    """git does not open the repository at all: another account owns it, its configuration is broken, or git itself does
+    not start."""
+
+
+@dataclass(frozen=True)
+class HistoryDamaged(HistoryUnread):
+    """git opens the repository and fails over a commit or a folder of its history: an object is missing or damaged."""
+
+
+@dataclass(frozen=True)
+class HistoryNotFetched(HistoryUnread):
+    """The repository is a partial clone without the folders of its past commits, and an HTTP read fetches nothing."""
+
+
+@dataclass(frozen=True)
+class HistoryTooSlow(HistoryUnread):
+    """git did not list the history within GIT_TIMEOUT seconds."""
+
+
+# The reason each answer about a history that was not read gives (api.md §변경 보기와 비교 PDF).
+UNREAD_REASONS: Mapping[type[HistoryUnread], str] = {
+    RepositoryUnreadable: "repository_unreadable",
+    HistoryDamaged: "history_unreadable",
+    HistoryNotFetched: "history_not_fetched",
+    HistoryTooSlow: "history_timeout",
+}
+
+
+@dataclass(frozen=True)
 class CommitNotRecent:
     """The commit (or a range's base) is not in the document's history window (revision_window) - arbitrary objects
     and other documents' history are never read."""
@@ -264,7 +300,10 @@ class EmptyRange:
 # A range's own refusals (issue #188), answered from limn.revisions.answer.RANGE_REJECTIONS; the other refusals a range
 # meets (CommitNotRecent, DiffFailed, ...) are the single commit's.
 RangeRefusal: TypeAlias = BaseAfterHead | NoMergeBase | EmptyRange | BaseTooOld
-DiffRefusal: TypeAlias = NoHistory | TooManyFiles | CommitNotRecent | DiffFailed | DiffUnavailable | PinNotInDoc
+HistoryRefusal: TypeAlias = RepositoryUnreadable | HistoryDamaged | HistoryNotFetched | HistoryTooSlow
+DiffRefusal: TypeAlias = (
+    NoHistory | TooManyFiles | HistoryRefusal | CommitNotRecent | DiffFailed | DiffUnavailable | PinNotInDoc
+)
 SpecRefusal: TypeAlias = CommitNotRecent | NotInRepo | NoParent | PinNotInDoc | DiffFailed
 StatusRefusal: TypeAlias = SpecRefusal | UnsafeCache
 StartRefusal: TypeAlias = SpecRefusal | UnsafeCache | AllSlotsBusy | DocumentBusy
@@ -388,13 +427,14 @@ class WindowCache:
         self._lock = threading.Lock()
         self.keep = keep
 
-    def rows(self, repo: Path, paths: Sequence[str], images: ImageReads | None = None) -> list[Json]:
+    def rows(self, repo: Path, paths: Sequence[str], images: ImageReads | None = None) -> list[Json] | HistoryUnread:
         """The window of paths in repo (_log_rows of REVISION_HISTORY_MAX commits) at the current HEAD: read again only
-        when HEAD moved or the window is not held. No rows when git cannot tell HEAD or list the history (not stored)."""
+        when HEAD moved or the window is not held. No rows for a repository without a commit; HistoryUnread when git
+        cannot tell HEAD or list the history. Neither that nor the window of a shallow clone is stored."""
         rc, out, _ = git(["rev-parse", "--verify", "-q", "HEAD"], repo)
         head = out.strip()
         if rc != 0 or not REVISION_ID_RE.fullmatch(head):
-            return []
+            return [] if _without_commits(repo) else HistoryDamaged()
         key = (str(repo), *paths)
         if images is not None:
             key += ("images", str(images.doc.registered_manuscript), str(images.doc.paths.state))
@@ -403,17 +443,19 @@ class WindowCache:
         if hit is not None and hit[0] == head:
             return hit[1]
         rows = _log_rows(repo, paths, REVISION_HISTORY_MAX, head)
-        if rows is None:
-            return []
+        if isinstance(rows, HistoryUnread):
+            return rows
         if images is not None:
             source = {_row_id(row) for row in rows}
             recent = images.recent(repo, head, paths, source)
             pictures = _commit_rows(repo, [sha for sha, referenced in recent if referenced and sha not in source])
-            if pictures is None:
-                images.limited = True
-            rows = _with_pictures(rows, recent, {_row_id(row): row for row in pictures or []})
+            if isinstance(pictures, HistoryUnread):
+                images.limited, pictures = True, []
+            rows = _with_pictures(rows, recent, {_row_id(row): row for row in pictures})
             if images.limited:
                 return rows
+        if _is_shallow(repo):  # git fetch --unshallow brings older commits and leaves HEAD where it is
+            return rows
         with self._lock:
             self._rows.pop(key, None)
             if len(self._rows) >= self.keep:
@@ -465,10 +507,11 @@ class ImageWindow:
         self.images = ImageReads(doc, _read_git, REVISION_SOURCE_MAX)
         self.listed: list[Json] = []
 
-    def rows(self, repo: Path, paths: Sequence[str]) -> list[Json]:
+    def rows(self, repo: Path, paths: Sequence[str]) -> list[Json] | HistoryUnread:
         """Remember the current window for range counts without issuing another discovery scan."""
-        self.listed = self.cache.rows(repo, paths, self.images)
-        return self.listed
+        found = self.cache.rows(repo, paths, self.images)
+        self.listed = [] if isinstance(found, HistoryUnread) else found
+        return found
 
     def answer(self, rows: Sequence[Json], question: tuple[str, ...], read: Callable[[str], str | None]) -> str | None:
         """The shared cache's answer about these rows (WindowCache.answer)."""
@@ -665,10 +708,10 @@ def files_pathspec(rels: Sequence[str]) -> list[str]:
 
 def revision_scope(
     D: RevisionDoc, files: Sequence[Path] | None = None, apart: Sequence[Path] = ()
-) -> tuple[Path, list[str]] | TooManyFiles | None:
+) -> tuple[Path, list[str]] | TooManyFiles | RepositoryUnreadable | None:
     """Returns the repository and Git pathspec of document D's history, or None for a document without revisions (not
-    D.shows_revisions), a main file outside its build root, or a folder outside Git; TooManyFiles for files that are
-    more than HISTORY_PATHS_MAX.
+    D.shows_revisions), a main file outside its build root, or a folder outside Git; RepositoryUnreadable for a folder in
+    a repository git does not open (unopened_repo); TooManyFiles for files that are more than HISTORY_PATHS_MAX.
 
     files None: a LaTeX document - just the manuscript text inside the chosen main .tex's folder. D.src is the
     build-copy scope, so multiple documents can share the same root. The change history must be filtered to
@@ -699,7 +742,7 @@ def revision_scope(
         return None
     repo = registered_repo(root)
     if repo is None:
-        return None
+        return unopened_repo(root)
     try:
         prefix = root.relative_to(repo).as_posix()
     except ValueError:
@@ -717,10 +760,12 @@ def revision_scope(
     return repo, paths + dot_excludes(prefix) + state_excludes(repo, state_folders(D, repo))
 
 
-def _files_scope(D: RevisionDoc, files: Sequence[Path]) -> tuple[Path, list[str]] | TooManyFiles | None:
+def _files_scope(
+    D: RevisionDoc, files: Sequence[Path]
+) -> tuple[Path, list[str]] | TooManyFiles | RepositoryUnreadable | None:
     """The repository holding figure, Markdown or text document D's folder (registered_repo) and files as its
     pathspec (repo_files, files_pathspec); None when the folder is not in a Git repository or none of the files lies in
-    it, TooManyFiles when more than HISTORY_PATHS_MAX do (the git command line stays short, and the files are never
+    it, RepositoryUnreadable when git does not open that repository (unopened_repo), TooManyFiles when more than HISTORY_PATHS_MAX do (the git command line stays short, and the files are never
     named by their folder instead: it holds files that are not the document's).
 
     Each file is named by the path it was registered with (registered_file), never by where its folder leads now: a
@@ -731,7 +776,7 @@ def _files_scope(D: RevisionDoc, files: Sequence[Path]) -> tuple[Path, list[str]
     a named file in a commit that held its name as a folder is excluded too (files_pathspec)."""
     repo = registered_repo(D.registered_src)
     if repo is None:
-        return None
+        return unopened_repo(D.registered_src)
     try:
         prefix = D.registered_src.relative_to(repo).as_posix()
     except ValueError:
@@ -777,6 +822,21 @@ def registered_repo(folder: Path) -> Path | None:
     found = Path(top.removesuffix("\n")).resolve()  # and no more: a folder's name may end in a space
     # git on macOS spells the path composed; the documents' files are named below the folder as startup resolved it.
     return next((at for at in (start, *start.parents) if same_name(str(at), str(found))), found)
+
+
+def unopened_repo(folder: Path) -> RepositoryUnreadable | None:
+    """What it means that git names no repository for folder (registered_repo): None when git looked and found none, a
+    .git it does not take for a repository included; RepositoryUnreadable when it found one and did not open it. A git
+    that does not run at all has found none only where the disk holds no .git."""
+    start = _unlinked_prefix(folder)
+    try:
+        # In the C locale git ends with these words for one reason only; ": <path>" in place of the bracket is a linked
+        # worktree or a submodule whose repository is gone.
+        said = run_git(["-C", str(start), "rev-parse", "--show-toplevel"], start, GIT_TIMEOUT, {"LC_ALL": "C"}).stderr
+        found = "not a git repository (or any" not in said
+    except (OSError, subprocess.TimeoutExpired):
+        found = any(os.path.lexists(at / ".git") for at in (start, *start.parents))
+    return RepositoryUnreadable() if found else None
 
 
 def registered_file(D: RevisionDoc, f: Path) -> Path | None:
@@ -844,21 +904,38 @@ def parse_log_row(line: str) -> Json | None:
     }
 
 
-def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[Json] | None:
+def _without_commits(repo: Path) -> bool:
+    """Whether HEAD of repo names no commit because none was made yet: it is on a branch that is not there. A branch
+    whose file is there, and git cannot read a commit from, was damaged."""
+    rc, branch, _ = git(["symbolic-ref", "-q", "HEAD"], repo)
+    if rc != 0:
+        return False
+    rc, at, _ = git(["rev-parse", "--git-path", branch.strip()], repo)
+    return rc == 0 and not os.path.lexists(repo / at.removesuffix("\n"))
+
+
+def _why_unread(repo: Path) -> HistoryDamaged | HistoryNotFetched:
+    """Why git ended with an error while it listed the history of repo: a partial clone lacks what it did not fetch, and
+    in any other repository an object is missing or damaged."""
+    rc, _, _ = git(["config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], repo)
+    return HistoryNotFetched() if rc == 0 else HistoryDamaged()
+
+
+def _log_rows(repo: Path, paths: Sequence[str], count: int, head: str = "HEAD") -> list[Json] | HistoryUnread:
     """The count most recent commits of the pathspec paths in repo as history rows (_read_rows), in ancestry order
     (--topo-order: newest first, no parent before its children, a merged line's commits together below its merge), or
-    None when git fails."""
+    why git did not list them."""
     return _read_rows(repo, ["-%d" % count, "--topo-order"], [head, "--", *paths])
 
 
-def _commit_rows(repo: Path, ids: Sequence[str]) -> list[Json] | None:
-    """The commits ids, and none of their ancestors, as history rows (_read_rows), or None when git fails."""
+def _commit_rows(repo: Path, ids: Sequence[str]) -> list[Json] | HistoryUnread:
+    """The commits ids, and none of their ancestors, as history rows (_read_rows), or why git did not list them."""
     return _read_rows(repo, ["--no-walk=unsorted"], [*ids, "--"]) if ids else []
 
 
-def _read_rows(repo: Path, options: Sequence[str], commits: Sequence[str]) -> list[Json] | None:
-    """What `git log` with options lists for commits (revisions, then a pathspec) as rows (parse_log_row), or None when
-    git fails. A row is made only of what git printed for one commit: read as bytes and split at NUL, the one byte a
+def _read_rows(repo: Path, options: Sequence[str], commits: Sequence[str]) -> list[Json] | HistoryUnread:
+    """What `git log` with options lists for commits (revisions, then a pathspec) as rows (parse_log_row), or why it did
+    not. A row is made only of what git printed for one commit: read as bytes and split at NUL, the one byte a
     commit cannot hold, so no text of a commit starts a row, whatever line ends are in it. The texts are asked for in
     UTF-8 and a byte that is not is replaced, whatever the repository's own settings of git log. When git prints more
     than HISTORY_ROWS_MAX bytes, the rows are read again without subject and author: which commits the history has does
@@ -867,12 +944,17 @@ def _read_rows(repo: Path, options: Sequence[str], commits: Sequence[str]) -> li
     for log_format in (_LOG_FORMAT, _LOG_FORMAT_NO_TEXTS):
         match git_exec([*cmd, log_format, *commits], repo, GIT_TIMEOUT, HISTORY_ROWS_MAX):
             case (code, data, _):
+                if code != 0:
+                    return _why_unread(repo)
                 rows = map(parse_log_row, data.decode("utf-8", "replace").split("\0"))
-                return [row for row in rows if row is not None] if code == 0 else None
-            case StepFailed(kind):
-                if kind != "size":
-                    return None
-    return None
+                return [row for row in rows if row is not None]
+            case StepFailed("tool_start"):
+                return RepositoryUnreadable()
+            case StepFailed("timeout"):
+                return HistoryTooSlow()
+            case StepFailed():  # more than HISTORY_ROWS_MAX: read again without the texts
+                continue
+    return HistoryDamaged()
 
 
 def revision_window(
@@ -885,18 +967,18 @@ def revision_window(
     (revision_scope) and its REVISION_HISTORY_MAX most recent commits as history rows in ancestry order (_log_rows). The
     lists of GET /api/revisions are its first rows and its pages, a request may name only its commits (a range's base
     also their first parents; one commit alone also a merge that brought them in, in_history), and a pin's close_ref is
-    resolved among them (referenced_commit). No rows when git cannot list them; NoHistory for a document without history (TooManyFiles for one with too many history files).
+    resolved among them (referenced_commit). NoHistory for a document without history: TooManyFiles for one with too many
+    history files, HistoryUnread for one whose history git did not list.
     windows, when given, keeps the rows per HEAD. apart are the files a LaTeX document's history leaves out
     (revision_scope)."""
     found = revision_scope(D, files, apart)
     if found is None:
         return NoHistory()
-    if isinstance(found, TooManyFiles):
+    if isinstance(found, NoHistory):
         return found
     repo, paths = found
-    if windows is not None:
-        return repo, paths, windows.rows(repo, paths)
-    return repo, paths, _log_rows(repo, paths, REVISION_HISTORY_MAX) or []
+    rows = WindowCache().rows(repo, paths) if windows is None else windows.rows(repo, paths)
+    return rows if isinstance(rows, HistoryUnread) else (repo, paths, rows)
 
 
 def in_history(
@@ -1104,23 +1186,34 @@ def revision_history(
     first REVISION_RECENT rows and the two keys {available, revisions}; with page, that page of the window
     (history_page) with `more` added, or CommitNotRecent for a before outside it. A document with more history files
     than HISTORY_PATHS_MAX (TooManyFiles) answers available false with reason too_many_files and that limit, so the
-    viewer can say why. files are a figure or Markdown document's history files (revision_scope); None for a LaTeX
+    viewer can say why, and one whose history git did not list (HistoryUnread) with the reason of UNREAD_REASONS. shallow
+    (true) is added when the window ends where the repository was cut off (a clone with --depth): older commits exist,
+    and the last ones here show every line as new. files are a figure or Markdown document's history files (revision_scope); None for a LaTeX
     document, whose history leaves out apart (revision_scope). windows keeps the window per HEAD."""
     window = revision_window(D, files, windows, apart)
     if isinstance(window, TooManyFiles):
         return {"available": False, "revisions": [], "reason": "too_many_files", "limit": HISTORY_PATHS_MAX}
+    if isinstance(window, HistoryUnread):
+        return {"available": False, "revisions": [], "reason": UNREAD_REASONS[type(window)]}
     if isinstance(window, NoHistory) or not window[2] and not _has_history(window[0], window[1]):
         return {"available": False, "revisions": []}
-    rows = window[2]
+    repo, _, rows = window
+    cut: Json = {"shallow": True} if len(rows) < REVISION_HISTORY_MAX and _is_shallow(repo) else {}
     if page is None:
-        return {"available": True, "revisions": rows[:REVISION_RECENT]}
+        return {"available": True, "revisions": rows[:REVISION_RECENT], **cut}
     paged = history_page(rows, page)
-    return paged if isinstance(paged, CommitNotRecent) else {"available": True, **paged}
+    return paged if isinstance(paged, CommitNotRecent) else {"available": True, **paged, **cut}
+
+
+def _is_shallow(repo: Path) -> bool:
+    """Whether the history of repo was cut off when it was fetched, so that commits lack parents they have elsewhere."""
+    rc, out, _ = git(["rev-parse", "--is-shallow-repository"], repo)
+    return rc == 0 and out.strip() == "true"
 
 
 def _has_history(repo: Path, paths: Sequence[str]) -> bool:
-    """Whether git can list the pathspec's history in repo at all (an empty window is either no commits yet or a
-    failure; GET /api/revisions told the two apart before the window, as available true with no rows or false)."""
+    """Whether git can list the pathspec's history in repo at all: an empty window is a repository whose commits hold
+    nothing of the document (available true) or one without a commit (false)."""
     rc, _, _ = git(["-C", str(repo), "log", "-1", "--format=%H", "--"] + list(paths), repo)
     return rc == 0
 
@@ -2187,6 +2280,8 @@ def revision_spec(
     if not D.builds_from_source or D.numbers_paragraphs:
         return CommitNotRecent()
     window = revision_window(D, None, ctx.windows, apart)
+    if isinstance(window, HistoryUnread):
+        return DiffFailed()  # whether the commit is the document's is not known
     if isinstance(window, NoHistory):
         return CommitNotRecent()
     repo, paths, rows = window[0], tuple(window[1]), window[2]

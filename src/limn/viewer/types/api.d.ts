@@ -781,7 +781,9 @@ interface PinPurged {
 }
 
 // GET /api/revisions: the document's manuscript commits, newest first, or available false when it has no history
-// (reason too_many_files with the limit when it has too many history files); a page of them (?before=, ?limit=) says
+// (reason too_many_files with the limit when it has too many history files) or git did not list it (reason
+// repository_unreadable, history_unreadable, history_not_fetched or history_timeout); shallow when the list ends where
+// the clone was cut off (--depth); a page of them (?before=, ?limit=) says
 // whether more follow, and a figure document adds its two builds (overlay).
 interface RevisionsAnswer {
   images_limited?: boolean;
@@ -790,6 +792,7 @@ interface RevisionsAnswer {
   more?: boolean;
   reason?: string;
   limit?: number;
+  shallow?: true;
   overlay?: RevisionOverlay;
 }
 

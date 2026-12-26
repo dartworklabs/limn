@@ -513,6 +513,7 @@ PLAN = "# Plan\n\nIntro.\rAfter a lone CR.\n\nAlpha line.\nBeta line.\n"
 ENDPOINT_UNSEEN = {
     "RevisionsAnswer.reason": "a document with more history files than HISTORY_PATHS_MAX (limn.revisions.core)",
     "RevisionsAnswer.limit": "the same: too_many_files names HISTORY_PATHS_MAX",
+    "RevisionsAnswer.shallow": "a clone made with --depth, whose history ends where it was cut off (revision_history)",
     "RevisionsAnswer.overlay": "a figure document's history, whose two builds the viewer lays one over the other",
     "RevisionDiff.merge_base": "a range whose base is on another line than its commit (range_ends)",
     "RevisionSources.merge_base": "the same, for both sides of a browser-drawn document",
