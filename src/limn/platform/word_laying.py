@@ -813,14 +813,15 @@ class Laying:
     def _split(self, texts: Sequence[str], pairs: list[list[Pair]], owner: Sequence[int]) -> set[tuple[int, int]]:
         """Let a letter that is printed apart from the word it ends in the source be a part of that word, for a part's
         weight, and what stands before it too when it is one letter: a Korean particle after a word in another font, which
-        the page parts from it. Not a Latin letter that a line holds by itself: "s" is one more often than it is the end of
-        "models". The number of each such letter, and the atom it goes on with."""
+        the page parts from it, or both letters of a word that a logo or a listing sets apart (k o.TeX, i f). A Latin letter
+        behind a longer run is a word or a unit of its own (10 m). The number of each such letter, and the atom it goes on
+        with."""
         out: set[tuple[int, int]] = set()
         for number in range(1, len(texts)):
             one, other = self._words[owner[number - 1]], self._words[owner[number]]
             if len(texts[number]) != 1 or one.row != other.row or one is other:
                 continue
-            if pairs[number] and not _is_syllable(texts[number]):
+            if not _is_syllable(texts[number]) and not (len(texts[number - 1]) == 1 and texts[number - 1].isalpha()):
                 continue
             if not one.text.endswith(texts[number - 1]) or not other.text.startswith(texts[number]):
                 continue

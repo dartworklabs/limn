@@ -441,6 +441,25 @@ def test_an_entry_whose_own_words_look_like_a_label_is_told_its_heading(heading)
     assert _rows_told([(2, 1, heading + " 3")], source) == [[("listed", (4,))] * len((heading + " 3").split())]
 
 
+@pytest.mark.parametrize(
+    "entry",
+    ["한국의 값 모델", "温度 的 模型", "日本の 新 模型", "What a 模型"],
+    ids=lambda entry: entry.replace(" ", "_"),
+)
+def test_an_entry_whose_words_stand_nowhere_is_told_no_heading_that_is_its_last_word(entry):
+    """A letter without capitals is no number of a class, so what stands before it is no label."""
+    source = ["\\begin{document}", "\\tableofcontents", "\\section{%s}" % entry.split()[-1], "\\section{\\pkgtitle}"]
+    assert _rows_told([(2, 1, entry + " 2")], [*source, "\\end{document}"]) == [[("listed", (2,))] * 4]
+
+
+@pytest.mark.parametrize("label", ["第 3 章", "第3章"])
+def test_a_heading_of_one_chinese_letter_is_found_behind_its_label(label):
+    """As a Korean one is."""
+    source = ["\\begin{document}", "\\tableofcontents", "\\chapter{论}", "\\end{document}"]
+    entry = label + " 论 2"
+    assert _rows_told([(2, 1, entry)], source) == [[("listed", (3,))] * len(entry.split())]
+
+
 @pytest.mark.parametrize("label", ["제 3 장", "제3장"])
 def test_an_entry_of_the_contents_is_told_its_heading_where_the_class_prints_it_right_behind_the_label(label):
     """A thesis class leaves no space between the two, so the page has 장본론 for a word. A heading that itself begins with such

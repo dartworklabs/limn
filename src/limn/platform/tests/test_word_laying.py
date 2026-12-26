@@ -209,11 +209,22 @@ def test_a_letter_a_command_may_print_is_not_taken_for_the_end_of_the_word_above
     assert {how for _, how in rest} == {"written 2"}
 
 
-def test_a_latin_letter_that_a_line_holds_is_not_made_one_word_with_the_one_before_it():
-    """The page parts a word from the letter that ends it where the font changes, but "model s" is not models when a line
-    has the letter behind a command that prints the word."""
-    came = told(["the model s"], "the \\pkg{} s", "models work")
-    assert [how for _, how in came if how != "written 1"] in ([], ["between 1 2"]), came
+@pytest.mark.parametrize(
+    ("row", "above", "below"),
+    [
+        ("the model s", "the \\pkg{} s", "models work"),
+        ("the model s", "the \\pkg{} \\si{\\second}", "models work"),
+        ("is 10 m", "is \\qty{10}{\\meter}", "10m pipe"),
+    ],
+)
+def test_a_latin_letter_is_not_made_one_word_with_the_one_before_it(row, above, below):
+    """ "model s" is not models, nor "10 m" 10m: a line has the letter, or a command printed it."""
+    assert told([row], above, below)[-1][1] != "written 2"
+
+
+def test_a_word_of_two_letters_that_are_printed_apart_is_that_word():
+    """As a logo and a listing set it: k o.TeX, i f."""
+    assert lines_told(["the i f here"], "the", "if here") == "1, 2, 2, 2"
 
 
 def test_a_part_of_a_word_is_looked_for_only_at_the_ends_of_a_row_or_where_no_whole_is():
