@@ -7,13 +7,15 @@
 #     "shibuya==2026.7.12",
 # ]
 # ///
-"""Build both languages of the Limn user guide from the GitHub READMEs."""
+"""Build the Limn site in both languages: the landing page, and the user guide from the GitHub READMEs."""
 
+import json
 import re
 import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
+from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote
@@ -25,6 +27,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "docs/site"
 OUTPUT = ROOT / "build/docs"
 GITHUB = "https://github.com/dartworklabs/limn"
+PAGES = "https://dartworklabs.github.io/limn/"
+# The guide's own first page. The landing page takes index.html.
+GUIDE_HOME = "guide"
 
 # Each page is one level-two section. The filenames are also the translation keys for the language switch.
 # GUIDE sections come from docs/README*.md, whose remaining sections form the home page; README sections from
@@ -139,7 +144,7 @@ def page_source(body: str, origin: Path, page: str, routes: dict[tuple[Path, str
         if not token.map:
             continue
         start, end = token.map
-        if token.type == "heading_open" and not token.level and page != "index":
+        if token.type == "heading_open" and not token.level and page != GUIDE_HOME:
             lines[start] = lines[start].removeprefix("#")
         if token.type != "inline":
             continue
@@ -158,7 +163,7 @@ def page_source(body: str, origin: Path, page: str, routes: dict[tuple[Path, str
             elif not path:
                 continue  # MyST checks links within the page.
             elif target.parent == ROOT / "docs" and target.name == origin.name:
-                dest = "index.md" + (f"#{fragment}" if fragment else "")
+                dest = f"{GUIDE_HOME}.md" + (f"#{fragment}" if fragment else "")
             else:
                 dest = repository_link(target, fragment)
             links[url] = (dest, links.get(url, ("", 0))[1] + 1)
@@ -194,8 +199,8 @@ def write_sources(source: Path, language: str) -> None:
     # The header links each page to its translation instead of the GitHub guide.
     if guide_sections[""].count(SWITCH[language]) != 1:
         raise ValueError(f"Expected a single language switch in {guide}")
-    pages["index"] = "".join(guide_sections.values()).replace(SWITCH[language], "", 1)
-    origins["index"] = guide
+    pages[GUIDE_HOME] = "".join(guide_sections.values()).replace(SWITCH[language], "", 1)
+    origins[GUIDE_HOME] = guide
 
     # A link to a heading goes to the page that now holds it: a page's first heading names the page itself.
     routes: dict[tuple[Path, str], str] = {}
@@ -206,7 +211,7 @@ def write_sources(source: Path, language: str) -> None:
             # GitHub numbers a repeated anchor and MyST may not, so a link to one could land on either heading.
             if (origins[page], slug) in routes:
                 raise ValueError(f"Repeated heading anchor in {origins[page]}: #{slug}")
-            routes[origins[page], slug] = f"{page}.md" if i == 0 and page != "index" else f"{page}.md#{slug}"
+            routes[origins[page], slug] = f"{page}.md" if i == 0 and page != GUIDE_HOME else f"{page}.md#{slug}"
 
     # Keep GitHub's relative image paths intact in the temporary MyST source tree.
     screenshots = Path("assets/walkthrough")
@@ -216,9 +221,33 @@ def write_sources(source: Path, language: str) -> None:
 
     for page, body in pages.items():
         text = page_source(body, origins[page], page, routes)
-        if page == "index":
+        if page == GUIDE_HOME:
             text += (SITE / f"navigation.{language}.md").read_text(encoding="utf-8")
         (source / f"{page}.md").write_text(text, encoding="utf-8")
+
+
+def write_landing(language: str, output: Path) -> None:
+    """Fill the landing page with one language's copy and the install command of its README."""
+    home = SITE / "landing"
+    copy: dict[str, str] = json.loads((home / f"copy.{language}.json").read_text(encoding="utf-8"))
+    readme = ROOT / ("README.ko.md" if language == "ko" else "README.md")
+    install = re.search(r"^uv tool install git\+https://\S+$", readme.read_text(encoding="utf-8"), re.MULTILINE)
+    if not install:
+        raise ValueError(f"No install command in {readme}")
+    values = copy | {
+        "language": language,
+        "root": "../" if language == "ko" else "",
+        "other_href": "../index.html" if language == "ko" else "ko/index.html",
+        "home": PAGES,
+        "address": f"{PAGES}ko/" if language == "ko" else PAGES,
+        "install": install[0],
+    }
+    page = (home / "page.html").read_text(encoding="utf-8")
+    slots = set(re.findall(r"\{\{(\w+)\}\}", page))
+    if slots != values.keys():
+        raise ValueError(f"Landing copy ({language}) and page differ: {', '.join(sorted(slots ^ values.keys()))}")
+    filled = re.sub(r"\{\{(\w+)\}\}", lambda slot: escape(values[slot[1]]), page)
+    (output / "index.html").write_text(filled, encoding="utf-8")
 
 
 def main() -> None:
@@ -249,6 +278,9 @@ def main() -> None:
                 ],
                 check=True,
             )
+        write_landing(language, output)
+    # The landing page reads the viewer's own copy of Pretendard. The browser fetches only the slices its text needs.
+    shutil.copytree(ROOT / "src/limn/vendor/pretendard", OUTPUT / "_static/pretendard", dirs_exist_ok=True)
 
 
 if __name__ == "__main__":

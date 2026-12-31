@@ -38,6 +38,8 @@ keep the runtime dependency-free and the viewer free of UI frameworks. Rendering
 Edit [the English guide](docs/README.md), [the Korean guide](docs/README.ko.md) and the corresponding
 sections of the two root READMEs. From the repository root, run `uv run --locked tools/build_docs.py`.
 Open `build/docs/index.html` (English) or `build/docs/ko/index.html` (Korean) directly in a browser.
+These are the landing pages, made from [`docs/site/landing/`](docs/site/landing/page.html); the guide starts at
+`guide.html` beside each.
 
 The script uses Python 3.12 or newer and its own lockfile for Sphinx, MyST Parser and the Shibuya theme.
 After building, run `uv run --locked pytest -q -n 0 docs/site/test_search.py` with Chromium installed

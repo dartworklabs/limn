@@ -11,8 +11,8 @@ const LANG = window.LIMN_LANG === UI_LANG.EN ? UI_LANG.EN : UI_LANG.KO,
 // The online user guide in each UI language (docs/handbook/workflow.md §사용 안내서 게시): help's [사용 안내서] opens
 // the one in the language on screen.
 const GUIDE_URL = Object.freeze({
-  [UI_LANG.KO]: 'https://dartworklabs.github.io/limn/ko/',
-  [UI_LANG.EN]: 'https://dartworklabs.github.io/limn/',
+  [UI_LANG.KO]: 'https://dartworklabs.github.io/limn/ko/guide.html',
+  [UI_LANG.EN]: 'https://dartworklabs.github.io/limn/guide.html',
 });
 function translate(text: string) {
   if (LANG !== UI_LANG.EN || typeof text !== 'string') return text;

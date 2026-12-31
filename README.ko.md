@@ -13,7 +13,7 @@
   <a href="https://github.com/dartworklabs/limn/actions/workflows/ci.yml"><img alt="CI 상태" src="https://img.shields.io/github/actions/workflow/status/dartworklabs/limn/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;labelColor=6b6a66"></a>
 </p>
 
-<p align="center"><a href="README.md">English</a> | 한국어 | <a href="https://dartworklabs.github.io/limn/ko/">사용 안내서</a></p>
+<p align="center"><a href="README.md">English</a> | 한국어 | <a href="https://dartworklabs.github.io/limn/ko/guide.html">사용 안내서</a></p>
 
 원고를 읽다가 고칠 곳을 골라 메모를 남기세요. **Limn**(림)이 그 대목의 원본 파일과 줄을 찾아 **핀**으로 묶어 두면,
 공저자나 AI 에이전트가 바로 그 줄을 고칩니다.
@@ -475,10 +475,10 @@ Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있�
 
 ## 문서
 
-- [사용 안내서](https://dartworklabs.github.io/limn/ko/)([Markdown 원본](docs/README.ko.md))와
+- [사용 안내서](https://dartworklabs.github.io/limn/ko/guide.html)([Markdown 원본](docs/README.ko.md))와
   [에이전트 스킬](skills/limn/SKILL.md)
 - 사용 안내서를 로컬에서 HTML로 읽으려면 저장소 루트에서 `uv run --locked tools/build_docs.py`를 실행한 뒤
-  브라우저에서 `build/docs/ko/index.html`을 여세요.
+  브라우저에서 `build/docs/ko/guide.html`을 여세요.
 - [보안 안내](SECURITY.md), [기여 방법](CONTRIBUTING.md), [릴리스 기록](CHANGELOG.md)
 - `limn serve --help`로 `--state-dir`, `--ui-lang`, `--max-connections` 등 모든 옵션을 확인할 수 있습니다.
 - [시스템 핸드북](docs/handbook/index.md)에서 [서버 실행 옵션](docs/handbook/operations.md#실행-인자),

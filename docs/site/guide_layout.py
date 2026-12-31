@@ -73,7 +73,7 @@ class GuideLayout(SphinxTransform):
 
     def apply(self, **_kwargs: object) -> None:
         """Lay out one page."""
-        if self.env.docname == "index":
+        if self.env.docname == self.config.root_doc:
             self.film()
             next(iter(self.document.findall(nodes.bullet_list)))["classes"].append("paths")
         for table in list(self.document.findall(nodes.table)):

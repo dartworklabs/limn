@@ -13,7 +13,7 @@
   <a href="https://github.com/dartworklabs/limn/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/dartworklabs/limn/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;labelColor=6b6a66"></a>
 </p>
 
-<p align="center">English | <a href="README.ko.md">한국어</a> | <a href="https://dartworklabs.github.io/limn/">User guide</a></p>
+<p align="center">English | <a href="README.ko.md">한국어</a> | <a href="https://dartworklabs.github.io/limn/guide.html">User guide</a></p>
 
 Select what needs fixing as you read and leave a note. **Limn** finds the source file and lines behind the passage
 and keeps them with your note as a **pin**, so a co-author or an AI agent edits exactly those lines.
@@ -487,10 +487,10 @@ the branch the folder tracks and run the server with `--git-pull`, which fast-fo
 
 ## Documentation
 
-- The [user guide](https://dartworklabs.github.io/limn/) ([Markdown source](docs/README.md)) and the
+- The [user guide](https://dartworklabs.github.io/limn/guide.html) ([Markdown source](docs/README.md)) and the
   [agent skill](skills/limn/SKILL.md)
 - To read the HTML guide locally, run `uv run --locked tools/build_docs.py` from the repository root
-  and open `build/docs/index.html` in your browser.
+  and open `build/docs/guide.html` in your browser.
 - [Security](SECURITY.md), [contributing](CONTRIBUTING.md) and [release notes](CHANGELOG.md)
 - Run `limn serve --help` for options including `--state-dir`, `--ui-lang` and `--max-connections`.
 - In Korean, the [System Handbook](docs/handbook/index.md) covers [server options](docs/handbook/operations.md#실행-인자),

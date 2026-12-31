@@ -96,7 +96,7 @@ def test_every_page_fits_every_device(browser: Browser, language: str, directory
 def test_both_languages_share_one_layout(browser: Browser) -> None:
     """The layout is recognised from the text, so a phrase changed in one language must not drop it there."""
     shapes = {
-        "index": (".paths > li", ".film video", ".film-steps > li"),
+        "guide": (".paths > li", ".film video", ".film-steps > li"),
         "first-pin": (".steps > li",),
         "review": (".life > li", ".beside > ol > li"),
         "viewer": (".regions > li", ".badge", ".badge-question", ".badge-review", ".badge-warn", ".keys kbd"),
@@ -119,7 +119,7 @@ def test_both_languages_share_one_layout(browser: Browser) -> None:
 def test_film_plays_stops_and_follows_its_captions(browser: Browser) -> None:
     """The film starts by itself, stops on request, jumps to a caption's part and offers to play again."""
     page = browser.new_page(viewport={"width": 1440, "height": 900})
-    page.goto((SITE / "index.html").as_uri())
+    page.goto((SITE / "guide.html").as_uri())
     video = page.locator(".film video")
     captions = page.locator(".film-steps button")
     page.get_by_role("button", name="Pause").click()
@@ -138,7 +138,7 @@ def test_film_plays_stops_and_follows_its_captions(browser: Browser) -> None:
 def test_film_keeps_its_place_in_another_theme_and_width(browser: Browser) -> None:
     """The dark theme and a phone get their own picture without losing the reader's place in the story."""
     page = browser.new_page(viewport={"width": 1440, "height": 900})
-    page.goto((SITE / "index.html").as_uri())
+    page.goto((SITE / "guide.html").as_uri())
     video = page.locator(".film video")
     captions = page.locator(".film-steps button")
     captions.nth(3).click()
@@ -158,7 +158,7 @@ def test_film_keeps_its_place_in_another_theme_and_width(browser: Browser) -> No
 def test_caption_times_fit_the_films(browser: Browser) -> None:
     """Each film is as long as film.json says, so the last caption's bar fills when the film ends."""
     page = browser.new_page()
-    page.goto((SITE / "index.html").as_uri())
+    page.goto((SITE / "guide.html").as_uri())
     for language, cuts in json.loads((Path(__file__).parent / "film.json").read_text("utf-8")).items():
         for (cut, times), theme in itertools.product(cuts.items(), ("light", "dark")):
             length = page.evaluate(
@@ -174,11 +174,11 @@ def test_caption_times_fit_the_films(browser: Browser) -> None:
 def test_film_stays_still_when_motion_is_reduced(browser: Browser) -> None:
     """With reduced motion nothing moves until the reader asks, and a caption shows the end of its part."""
     page = browser.new_page(viewport={"width": 1440, "height": 900})
-    page.goto((SITE / "ko/index.html").as_uri())
+    page.goto((SITE / "ko/guide.html").as_uri())
     page.get_by_role("button", name="멈춤").wait_for()
     page.emulate_media(reduced_motion="reduce")
     page.get_by_role("button", name="재생").wait_for()
-    page.goto((SITE / "ko/index.html").as_uri())
+    page.goto((SITE / "ko/guide.html").as_uri())
     video = page.locator(".film video")
     page.get_by_role("button", name="재생").wait_for()
     page.wait_for_timeout(500)
@@ -253,7 +253,7 @@ def test_pages_read_without_scripts(browser: Browser, language: str, directory: 
         expect(page.get_by_role("heading", name=name)).to_be_visible()
     page.goto((directory / "first-pin.html").as_uri())
     expect(page.locator(".steps img:visible")).to_have_count(4)
-    page.goto((directory / "index.html").as_uri())
+    page.goto((directory / "guide.html").as_uri())
     expect(page.locator(f'.film video[controls][poster$="film-desk.{language}.light.jpg"]')).to_be_visible()
     page.close()
 
@@ -285,6 +285,74 @@ def test_pictures_and_buttons_cover_no_text(browser: Browser, width: int, height
                }).length"""
         )
         assert not covered, name
+    page.close()
+
+
+@pytest.mark.parametrize(("language", "directory"), LANGUAGES)
+@pytest.mark.parametrize(("width", "height"), [(1440, 900), (390, 844)])
+def test_landing_page_tells_the_revision_as_it_scrolls(
+    browser: Browser, language: str, directory: Path, width: int, height: int
+) -> None:
+    """The comment, the revision and the approval come onto the manuscript one after another, beside their own text."""
+    page = browser.new_page(viewport={"width": width, "height": height}, reduced_motion="reduce")
+    page.goto((directory / "index.html").as_uri())
+    assert page.evaluate("document.documentElement.lang") == language
+    notes = {name: page.locator(f".slip.{name}") for name in ("alice", "agent", "bob")}
+    shown = [{"alice", "agent", "bob"}, {"alice"}, {"alice", "agent"}, {"alice", "agent", "bob"}]
+    for step, names in enumerate(shown):
+        if step:
+            page.locator(".step h2").nth(step - 1).evaluate(
+                "h => scrollBy(0, h.getBoundingClientRect().top - innerHeight * 0.68)"
+            )
+        expect(page.locator(".story")).to_have_attribute("data-step", str(step))
+        for name, note in notes.items():
+            expect(note).to_have_css("opacity", "1" if name in names else "0")
+        expect(page.locator(".page ins")).to_be_visible(visible=step != 1)
+        if step:
+            # The manuscript never lies over the text that goes with it.
+            assert (
+                page.locator(".step h2")
+                .nth(step - 1)
+                .evaluate(
+                    "h => { const r = h.getBoundingClientRect(); return h === document.elementFromPoint(r.x + 8, r.y + 8) }"
+                )
+            )
+    page.close()
+
+
+def test_landing_page_leads_to_the_guide_and_the_other_language(browser: Browser) -> None:
+    """Every link into the site opens, the film stops on request and the button copies both commands."""
+    context = browser.new_context(viewport={"width": 1440, "height": 900})
+    context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page = context.new_page()
+    for directory in (SITE, SITE / "ko"):
+        page.goto((directory / "index.html").as_uri())
+        for link in page.locator('a:not([href^="http"]):not([href^="#"])').all():
+            assert (directory / (link.get_attribute("href") or "")).is_file()
+    page.get_by_role("link", name="English").click()
+    expect(page.locator("html")).to_have_attribute("lang", "en")
+    page.get_by_role("button", name="Copy").click()
+    page.get_by_role("button", name="Copied").wait_for()
+    assert re.fullmatch(
+        r"uv tool install git\+https://\S+@v[\d.]+\nlimn demo", page.evaluate("navigator.clipboard.readText()")
+    )
+    page.locator(".screen").scroll_into_view_if_needed()
+    page.locator(".screen").evaluate("s => s.scrollIntoView({block: 'center', behavior: 'instant'})")
+    page.get_by_role("button", name="Pause").click()
+    page.get_by_role("button", name="Play").wait_for()
+    page.get_by_role("link", name="User guide").first.click()
+    expect(page.locator(".paths > li")).to_have_count(3)
+    context.close()
+
+
+def test_landing_page_reads_without_scripts(browser: Browser) -> None:
+    """Without scripts every note lies on the manuscript, the film has its own controls and no dead button shows."""
+    page = browser.new_page(java_script_enabled=False)
+    page.goto((SITE / "index.html").as_uri())
+    for name in ("alice", "agent", "bob"):
+        expect(page.locator(f".slip.{name}")).to_have_css("opacity", "1")
+    expect(page.locator(".screen video[controls]")).to_be_visible()
+    expect(page.locator("button:visible")).to_have_count(0)
     page.close()
 
 
@@ -335,7 +403,7 @@ def test_search_opens_what_it_found(browser: Browser) -> None:
     """A result must not land on a closed line or tab that hides the words the reader searched for."""
     page = browser.new_page()
     page.add_init_script(OLDER_SEARCH)
-    page.goto((SITE / "index.html").as_uri())
+    page.goto((SITE / "guide.html").as_uri())
     search(page, "synctex")
     page.locator("#search-results a", has_text="Troubleshooting").click()
     opened = page.locator(".symptoms details[open]")
@@ -357,7 +425,7 @@ def test_every_result_opens_what_it_found_in_a_new_tab(browser: Browser) -> None
     context = browser.new_context()
     context.add_init_script(OLDER_SEARCH)
     page = context.new_page()
-    page.goto((SITE / "index.html").as_uri())
+    page.goto((SITE / "guide.html").as_uri())
     search(page, "latex")
     for title in ("Install", "Troubleshooting"):
         with context.expect_page() as opened:
@@ -384,7 +452,7 @@ def test_every_result_opens_what_it_found_in_a_new_tab(browser: Browser) -> None
 def test_korean_search_and_translation(browser: Browser, query: str, title: str, target: str, heading: str) -> None:
     """Keep short terms mandatory, match attached particles, and switch languages on the same topic."""
     page = browser.new_page()
-    page.goto((SITE / "ko/index.html").as_uri())
+    page.goto((SITE / "ko/guide.html").as_uri())
     search(page, query)
     hits = page.locator("#search-results li a")
     assert hits.all_text_contents() == [title]
