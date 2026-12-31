@@ -7385,19 +7385,19 @@ class HelpGuideLink(ViewerBase):
 
     def test_the_first_line_opens_the_guide_in_the_language_on_screen(self):
         """1400x850, Korean and English by ?lang= and English by the saved choice alone in a Korean browser (a language
-        switch reloads into it): the link right under help's head opens /limn/ko/ or /limn/ in a new tab without the
-        opener or the referrer, reads [사용 안내서] or [User guide] with the external-link icon and no arrow, and stands on
-        one line in the primary colour, underlined."""
+        switch reloads into it): the link right under help's head opens /limn/ko/guide.html or /limn/guide.html in a new
+        tab without the opener or the referrer, reads [사용 안내서] or [User guide] with the external-link icon and no
+        arrow, and stands on one line in the primary colour, underlined."""
         saved_en = "try{localStorage.setItem('limnLang','en')}catch(e){}"
         for case, device, lang, init, href, words in (
-            ("ko", DESK, "ko", None, "https://dartworklabs.github.io/limn/ko/", "사용 안내서"),
-            ("en", DESK, "en", None, "https://dartworklabs.github.io/limn/", UI_EN["사용 안내서"]),
+            ("ko", DESK, "ko", None, "https://dartworklabs.github.io/limn/ko/guide.html", "사용 안내서"),
+            ("en", DESK, "en", None, "https://dartworklabs.github.io/limn/guide.html", UI_EN["사용 안내서"]),
             (
                 "saved en",
                 {**DESK, "locale": "ko-KR"},
                 None,
                 saved_en,
-                "https://dartworklabs.github.io/limn/",
+                "https://dartworklabs.github.io/limn/guide.html",
                 UI_EN["사용 안내서"],
             ),
         ):

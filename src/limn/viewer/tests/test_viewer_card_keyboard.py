@@ -4,7 +4,6 @@ Each of them draws the lists anew, and the control that had the focus is not in 
 page, so the next Tab began at the top of the window and a screen reader lost its place."""
 
 from limn.pins.lifecycle.rules import CloseRequest
-from limn.security.access import LOCAL_ACTOR
 from limn.viewer.tests.test_viewer_timeline import TimelineFixture
 
 from helpers import ps
@@ -184,9 +183,7 @@ class CardKeyboard(TimelineFixture):
         """[풀기] goes with the mark it takes off: the focus is on the same card's number."""
         pid = self.pin()
         self.pin()
-        ps.APP.pin_claims.claim_pin(
-            pid, post_authority(ps.APP.pin_claims.context().store, dict(LOCAL_ACTOR), "claim", pid), 30
-        )
+        self.claim(pid)
         page = self.show(2)
         self.press(page, pid, "unclaim")
         page.wait_for_function("id => !document.querySelector('#list [data-id=\"'+id+'\"] .b-unclaim')", arg=pid)

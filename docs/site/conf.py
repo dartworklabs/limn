@@ -11,11 +11,14 @@ project = html_title = "Limn"
 extensions = ["myst_parser", "guide_layout"]
 myst_enable_extensions = ["html_image"]
 myst_heading_anchors = 4
+# index.html is the landing page, which tools/build_docs.py writes.
+root_doc = "guide"
 html_theme = "shibuya"
 html_theme_options = {
     "accent_color": "gray",
     "light_logo": "_static/wordmark-light.svg",
     "dark_logo": "_static/wordmark-dark.svg",
+    "logo_target": "index.html",
     "show_ai_links": False,
     # The page list also shows the headings of the page being read.
     "toctree_collapse": True,

@@ -4,7 +4,6 @@ same is not called a failure.
 A connection that dies without a word (a tunnel, a train) refuses nothing: a request without an end of its own stood for a
 minute and more, and [완료] or [저장] said nothing the while (docs/handbook/viewer.md §끊긴 채 보기와 핀 쌓기)."""
 
-from limn.security.access import LOCAL_ACTOR
 from limn.viewer.tests.test_viewer_timeline import TimelineFixture
 
 from helpers import find_record, ps, trash_records
@@ -19,12 +18,6 @@ UNREACHED = " 실패 — 서버에 닿지 않습니다"
 
 class PinWritesWithoutAnswer(TimelineFixture):
     """[완료], [풀기], [수정]'s save, [확인], [다시 열기] and [되살리기] on a connection that answers nothing."""
-
-    def claim(self, pid):
-        """The agent takes the pin."""
-        ps.APP.pin_claims.claim_pin(
-            pid, post_authority(ps.APP.pin_claims.context().store, dict(LOCAL_ACTOR), "claim", pid), 30
-        )
 
     def drop(self, pid):
         """Alice deletes the pin."""

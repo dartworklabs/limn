@@ -278,6 +278,15 @@ class TimelineFixture(BrowserBase):
             pid, text, post_authority(ps.APP.pin_lifecycle.context().store, actor(who), "reply", pid)
         )
 
+    def claim(self, pid):
+        """The agent takes the pin, for a month: a claim ends by the server's clock while the page's starts at NOON, which
+        in the first half of a month is up to two weeks ahead of it."""
+        ps.APP.pin_claims.claim_pin(
+            pid,
+            post_authority(ps.APP.pin_claims.context().store, dict(LOCAL_ACTOR), "claim", pid),
+            31 * 24 * 60,
+        )
+
     def close(self, pid, ref="PR #373", reply="고쳤습니다"):
         """Close the pin as the agent: it waits for review, with a close record in its thread."""
         store = ps.APP.pin_lifecycle.context().store

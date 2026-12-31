@@ -1103,8 +1103,8 @@ const LANG = window.LIMN_LANG === UI_LANG.EN ? UI_LANG.EN : UI_LANG.KO,
   I18N_EN = __UI_EN_JSON__,
   I18N_ATTRS = ['data-tip', 'aria-label', 'title', 'placeholder'];
 const GUIDE_URL = Object.freeze({
-  [UI_LANG.KO]: 'https://dartworklabs.github.io/limn/ko/',
-  [UI_LANG.EN]: 'https://dartworklabs.github.io/limn/',
+  [UI_LANG.KO]: 'https://dartworklabs.github.io/limn/ko/guide.html',
+  [UI_LANG.EN]: 'https://dartworklabs.github.io/limn/guide.html',
 });
 function translate(text) {
   if (LANG !== UI_LANG.EN || typeof text !== 'string') return text;
