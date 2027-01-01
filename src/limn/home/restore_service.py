@@ -1,9 +1,10 @@
 """Pins put back from a backup (docs/handbook/home.md, §백업). People and tokens never come back with them: an old list
 would let in who was sent away."""
 
+import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from limn.home.archive_store import ArchiveUnusable, clear, papers_of_backup, pin_lines, unpack
@@ -11,7 +12,7 @@ from limn.home.contracts import CannotDo
 from limn.home.launch_service import Folders
 from limn.home.papers_store import Registry
 from limn.home.rules import listed_no_more
-from limn.home.state_service import put_state
+from limn.home.state_service import highest_number, put_state
 from limn.home.values import (
     Connecting,
     FolderSource,
@@ -25,6 +26,8 @@ from limn.home.values import (
     Standing,
     Words,
 )
+
+BUSY = CannotDo(ReasonCode("busy"), Words("다른 백업을 되살리는 중입니다. 끝난 뒤 다시 하세요."))
 
 
 @dataclass(frozen=True)
@@ -48,10 +51,21 @@ class Restorer:
     apart: Callable[[PaperId], AbstractContextManager[None]]
     begin: Callable[[PaperId], None]
     now: Callable[[], Moment]
+    one: threading.Lock = field(default_factory=threading.Lock)  # one restore at a time: they unpack to one folder
 
     def __call__(self, archive: Path, only: PaperId | None) -> tuple[PutBack, ...] | CannotDo:
         """Put back every paper of the archive, or the one. Nothing changes unless the whole archive is sound."""
-        fresh = self.folders.data / ".restore"
+        if not self.one.acquire(blocking=False):
+            return BUSY
+        try:
+            return self._restored(archive, only)
+        finally:
+            self.one.release()
+
+    def _restored(self, archive: Path, only: PaperId | None) -> tuple[PutBack, ...] | CannotDo:
+        """Unpack, look at everything, then put one paper after the other. When one cannot be put the answer names those
+        that were."""
+        fresh, back = self.folders.data / ".restore", list[PutBack]()
         clear(fresh)
         try:
             contents = unpack(archive, lambda name: fresh / name)
@@ -59,21 +73,23 @@ class Restorer:
                 return CannotDo(ReasonCode("not_found"), Words("그 백업에는 없는 논문입니다: %s" % only))
             listed = papers_of_backup(fresh)
             wanted = tuple(contents.pins) if only is None else (only,)
-            return tuple(self._put(paper, listed, fresh, only is not None) for paper in wanted)
+            for paper in wanted:
+                highest_number(self.folders, paper, _state_in(fresh, paper))
+            for paper in wanted:
+                back.append(self._put(paper, listed, fresh, only is not None))
+            return tuple(back)
         except (ArchiveUnusable, OSError, ValueError) as error:
-            return CannotDo(ReasonCode("restore_failed"), Words("백업을 되살리지 못했습니다: %s" % error))
+            done = " 그 전에 되살린 논문: %s" % ", ".join(one.paper for one in back) if back else ""
+            return CannotDo(ReasonCode("restore_failed"), Words("백업을 되살리지 못했습니다: %s.%s" % (error, done)))
         finally:
             clear(fresh)
 
     def _put(self, wanted: PaperId, backed_up: Papers, fresh: Path, asked_for: bool) -> PutBack:
         """Put one paper's state in its place, and the paper on the list when the list lost it, or when it was taken off
         and is asked for by name."""
-        state = fresh / "papers" / wanted / "state"
+        state = _state_in(fresh, wanted)
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
         pins, stamp = pin_lines(state / "pins.jsonl"), self.now().replace("-", "").replace(":", "").replace(" ", "-")
-        with self.apart(wanted):
-            kept = put_state(self.folders, wanted, state, stamp)
-
         added: list[Paper] = []
 
         def listed(papers: Papers) -> Papers:
@@ -88,9 +104,18 @@ class Restorer:
             added.append(replace(paper, standing=standing, former=None))
             return papers.with_paper(added[-1])
 
-        self.registry.change(listed)
-        self.begin(wanted)
+        try:
+            with self.apart(wanted):
+                kept = put_state(self.folders, wanted, state, stamp)
+            self.registry.change(listed)
+        finally:
+            self.begin(wanted)  # its server was ended, whatever came of it
         return PutBack(wanted, pins, kept, added[-1] if added else None)
+
+
+def _state_in(fresh: Path, paper: PaperId) -> Path:
+    """Where a paper's state is in an unpacked backup."""
+    return fresh / "papers" / paper / "state"
 
 
 def _again(paper: Paper) -> Standing:

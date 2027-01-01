@@ -2,16 +2,18 @@
 
 import json
 import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from limn.home.access_application import Callers, HomeAccess, HomeRun, OpenedBy, Seats, home_run, may_have_agents
-from limn.home.adding_service import PaperDesk
+from limn.home.adding_service import PaperDesk, served_by
 from limn.home.agents_service import Agents, Codes
 from limn.home.backup_service import Backups
 from limn.home.catalogue_service import Catalogue
 from limn.home.clone_service import GITHUB, Cloner
+from limn.home.contracts import CannotDo
 from limn.home.control_application import Control, ControlDoor
 from limn.home.front_http import HomeHandler, HomeWeb
 from limn.home.github_service import API, Github
@@ -30,7 +32,7 @@ from limn.home.state_service import Copier
 from limn.home.summary_parse import Summary
 from limn.home.summary_service import Summaries
 from limn.home.supervisor_service import Supervisor, python_command
-from limn.home.values import FolderSource, GithubSource, Login, Moment, Paper, PaperId, Papers
+from limn.home.values import FolderSource, GithubSource, Login, Moment, Paper, PaperId, Papers, ReasonCode, Words
 from limn.platform.build_turns import BuildTurns
 from limn.platform.json_parse import is_object
 from limn.platform.text import is_text
@@ -151,8 +153,10 @@ class Home:
         self.supervisor.close()
 
     def busy(self) -> bool:
-        """Whether a build runs, which an update of Limn should wait for."""
-        return BuildTurns(self.options.folders.run / "turns", self.options.turns).busy()
+        """Whether something runs that an update of Limn should wait for: a build, a repository that is fetched, a backup,
+        or a command such as an import."""
+        builds = BuildTurns(self.options.folders.run / "turns", self.options.turns)
+        return self.desk.busy() or self.control.busy() or self.backups.busy() or builds.busy()
 
 
 def home_messages() -> Messages:
@@ -200,6 +204,14 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         former = None if paper.former is None else paper.former.url
         return needs.claimed(folders.manuscript(paper), documents_of(paper), paper.id, former)
 
+    def taken(paper: Paper) -> CannotDo | None:
+        """Why the home may not serve the paper now: a claim, or an instance of this account whose config names the same
+        manuscript. The one it came from does, and is not started while the paper is here."""
+        if (words := claimed(paper)) is not None:
+            return CannotDo(ReasonCode("claimed_elsewhere"), Words(words))
+        name = other(paper)
+        return None if name is None or name == paper.instance else served_by(name)
+
     def other(paper: Paper) -> str | None:
         """The instance of this account that serves it."""
         match paper.source:
@@ -213,7 +225,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
     catalogue = Catalogue(Github(options.github_api), lambda: read_tokens(data), lambda: Moment(needs.now()))
     hosts, turns = options.access.public_hosts, options.turns
     facts = HomeFacts(options.key, options.port, _provider(options.access), hosts, turns, options.ui_lang)
-    launcher = Launcher(folders, facts, claimed, cloner.settle, options.command)
+    launcher = Launcher(folders, facts, taken, cloner.settle, options.command)
     supervisor = Supervisor(launcher, needs.say)
     desk = PaperDesk(
         Registry(data),
@@ -225,6 +237,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         other,
         settings,
         lambda: Moment(needs.now()),
+        needs.say,
     )
     summaries = Summaries(supervisor.condition, options.key)
     agents = Agents(
@@ -255,6 +268,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
             settings,
             backups.standing,
             lambda host: known_address(options, host),
+            lambda: time.localtime().tm_gmtoff // 60,
         )
     )
     callers = Callers(run.access, can_tell(), options.opened_by)

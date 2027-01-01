@@ -1,6 +1,7 @@
 """The administrator's commands, `limn home ...`, as a person types them: over a home of this process, and over a stopped
 one. systemd and tailscale are stand-ins that write down what they are told."""
 
+import io
 import json
 import os
 import subprocess
@@ -12,9 +13,13 @@ from pathlib import Path
 
 import pytest
 
+from limn.home.command_application import CommandTools, cmd_home
 from limn.home.control_application import ask_home
+from limn.home.github_service import Github
+from limn.home.github_store import read_tokens
 from limn.security.access import load_tokens, token_hash
 
+from helpers_fake_github import TOKEN, fake_github
 from helpers_papers_home import ALICE, BOB, Bench, bench, until
 
 SRC = Path(__file__).resolve().parents[3]
@@ -219,6 +224,23 @@ def test_an_instance_that_does_not_arrive_whole_goes_on(desk: Desk) -> None:
     assert load_tokens(desk.home.data / "access") == [] and not (desk.config / "pump.token").exists()
 
 
+def test_an_import_whose_home_ended_goes_on_where_it_was(desk: Desk) -> None:
+    """The paper is there, and nobody took its tokens over: the same command again does the rest, and doubles nothing."""
+    instance(desk)
+    desk.done("home", "import", "pump", "--yes")
+    tokens, file = desk.home.data / "access" / "tokens.json", desk.config / "pump.token"
+    tokens.write_text('{"version": 1, "tokens": []}')
+    file.unlink()
+    (desk.home.data / "papers" / "pump" / "state" / "summary.json").write_text(json.dumps(summary(5, 2)))  # two since
+    said = desk.done("home", "import", "pump", "--yes")
+    assert "is a paper of 'lab' now" in said and file.exists()
+    assert token_hash("limn_old") in {row["hash"] for row in load_tokens(desk.home.data / "access")}
+    assert [one["id"] for one in ask_home(desk.home.data, {"do": "papers"})["papers"]] == ["pump"]
+    count = len(load_tokens(desk.home.data / "access"))
+    desk.done("home", "import", "pump", "--yes")
+    assert len(load_tokens(desk.home.data / "access")) == count
+
+
 def test_nothing_happens_without_a_yes(desk: Desk) -> None:
     """Where nobody can be asked, the plan is shown and nothing is stopped."""
     instance(desk)
@@ -302,6 +324,26 @@ def test_a_token_is_never_taken_from_the_command_line(desk: Desk) -> None:
     assert desk.limn("home", "github", "add", "example", "github_pat_secret").returncode == 2
     assert "no token" in desk.refused("home", "github", "add", "example", given="two words\n")
     assert "no GitHub token yet" in desk.done("home", "github")
+
+
+def test_a_github_token_is_kept_after_its_repositories_were_shown(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """What it reads can be shown to everybody on the list, so somebody has to say yes to it."""
+    data = tmp_path / "data"
+    data.mkdir()
+    answers: list[bool] = []
+    tools = CommandTools(
+        lambda _name: ("lab", data), lambda _name: 0, lambda _q, yes: yes or answers[0], lambda _p: None
+    )
+    with fake_github(tmp_path / "github") as github, pytest.MonkeyPatch.context() as patch:
+        github.make(12, "example/heat", {"main.tex": "x"})
+        for more, answer, kept in (((), False, 0), ((), True, 1), (("--yes",), False, 1)):
+            answers[:] = [answer]
+            patch.setattr("sys.stdin", io.StringIO(TOKEN + "\n"))
+            cmd_home(["github", "add", "example", *more], tools, Github(github.api))
+            assert "example/heat" in capsys.readouterr().out
+            assert len(read_tokens(data)) == kept
 
 
 def test_when_and_where_backups_are_made(desk: Desk) -> None:

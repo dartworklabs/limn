@@ -1,6 +1,7 @@
 """The papers' servers as processes: one that dies comes back alone, one that keeps dying is given up, and none is left
 when its home is gone, however the home went."""
 
+import errno
 import os
 import signal
 import subprocess
@@ -27,6 +28,7 @@ from limn.home.values import (
     Paper,
     PaperId,
     Ready,
+    ReasonCode,
     RepositoryName,
     RepositoryNumber,
     ServeArg,
@@ -34,6 +36,8 @@ from limn.home.values import (
     Words,
 )
 from limn.platform.files import hold_exclusively
+
+CANNOT_START = Stopped(Words("다른 서버가 맡았습니다."), ReasonCode("cannot_start"))
 
 # A stand-in for a paper's server: it listens, writes its process number and ends when its input does.
 SERVER = textwrap.dedent(
@@ -162,7 +166,33 @@ def test_a_paper_that_may_not_be_served_says_why(bench: Bench, monkeypatch: pyte
     """Nothing is started for it."""
     monkeypatch.setattr(bench.supervisor, "_launch", lambda _: CannotLaunch(Words("다른 서버가 맡았습니다.")))
     bench.supervisor.start(paper("a"))
-    until(lambda: bench.supervisor.condition(PaperId("a")) == Stopped(Words("다른 서버가 맡았습니다.")))
+    until(lambda: bench.supervisor.condition(PaperId("a")) == CANNOT_START)
+
+
+def test_a_fault_while_a_server_is_prepared_stops_that_paper_alone(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A disk without room for the launch file: the list says so instead of "starting" for ever, and a restart is a
+    new try."""
+    whole = bench.supervisor._launch
+
+    def launch(wanted: Paper) -> Launched | CannotLaunch:
+        """What the home would do with a full disk while it prepares a."""
+        if wanted.id == "a":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return whole(wanted)
+
+    monkeypatch.setattr(bench.supervisor, "_launch", launch)
+    bench.supervisor.start(paper("a"))
+    bench.supervisor.start(paper("b"))
+    until(lambda: bench.listening("b") and isinstance(bench.supervisor.condition(PaperId("a")), Stopped))
+    stopped = bench.supervisor.condition(PaperId("a"))
+    assert isinstance(stopped, Stopped)
+    assert stopped.reason == "cannot_start"
+    assert "No space left on device" in stopped.words
+    monkeypatch.setattr(bench.supervisor, "_launch", whole)
+    bench.supervisor.restart(paper("a"))
+    until(lambda: bench.listening("a"))
 
 
 def test_a_folder_still_held_is_waited_for(bench: Bench) -> None:

@@ -271,8 +271,8 @@ def cmd_home_import(argv: Sequence[str], tools: HomeTools) -> int:
         taken = tools.ask(data, {**question, "pins": tally["pins"], "open": tally["open"]})
     except ConnectionError as lost:
         raise CliError(
-            "the home ended before it said whether '%s' came in. Start it, then look: limn home papers. When it is not "
-            "there: limn start %s" % (one.name, one.name)
+            "the home ended before it said whether '%s' came in. Start it and give this command again: it goes on where "
+            "it was. To leave it: limn home papers, and when it is not there, limn start %s" % (one.name, one.name)
         ) from lost
     except ValueError as why:
         if ran:

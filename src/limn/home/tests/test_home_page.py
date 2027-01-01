@@ -11,6 +11,8 @@ Run: uv run pytest -q src/limn/home/tests/test_home_page.py
 import re
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from helpers_browser import ChromiumTestCase
 from helpers_home import LONG_TITLE, MARKUP_TITLE, Stub, StubServer, every_state, may, paper, stamp, wait_for
@@ -228,6 +230,22 @@ class TheList(HomeTestCase):
             page = self.open()
             for text in texts:
                 self.expect(page.locator("#backup")).to_contain_text(text)
+
+
+class AnotherZone(HomeTestCase):
+    """A reader in another time zone than the server's."""
+
+    def test_times_are_the_moments_they_were_whatever_zone_the_reader_is_in(self):
+        now = datetime.now(UTC)
+        self.stub.home["utc_offset"] = 540
+        seoul = (now + timedelta(hours=9) - timedelta(minutes=12)).strftime("%Y-%m-%d %H:%M:%S")
+        self.stub.papers = [paper("heat-pump", updated=seoul)]
+        self.stub.home["backup"] = {"at": seoul, "error": None, "same_disk": False}
+        for zone in ("America/New_York", "Asia/Seoul"):
+            page = self.open(timezone_id=zone)
+            self.expect(self.row(page, "heat-pump")).to_contain_text("12분 전")
+            here = (now - timedelta(minutes=12)).astimezone(ZoneInfo(zone)).strftime("%H:%M")
+            self.expect(page.locator("#backup")).to_contain_text(here)
 
 
 class TheEmptyList(HomeTestCase):
@@ -449,7 +467,7 @@ class Adding(HomeTestCase):
         self.expect(page.locator("#add-places label")).to_have_count(2)
         self.stub.home["sources"] = {"github": False, "folders": False}
         page = self.add_page()
-        for command in ("limn home github add", "limn home roots add <folder>"):
+        for command in ("limn home github add <owner>", "limn home roots add <folder>"):
             self.expect(page.locator("#add-none")).to_contain_text(command)
         self.expect(page.locator("#add-choices")).to_be_hidden()
 
@@ -530,6 +548,29 @@ class Adding(HomeTestCase):
         page.locator("#add-progress").get_by_role("button", name="다시 시도").click()
         self.expect(page.locator("#add-progress [aria-current=step]")).to_have_text("PDF 만들기")
         self.assertEqual(self.posted("/api/papers/new/retry"), [{}])
+
+    def test_another_build_folder_is_chosen_where_the_pdf_did_not_build(self):
+        failed = {"state": "failed", "reason": "build_failed", "error": "PDF를 만들지 못했습니다.", "can": may("retry")}
+        self.stub.papers = [
+            paper("deep", main="text/paper/main.tex", build_root="text/paper", **failed),
+            paper("flat", main="main.tex", build_root=".", **failed),
+            paper("several", build_root=None, **failed),
+            paper("unfetched", **{**failed, "reason": "clone_failed"}),
+        ]
+        page = self.open()
+        change = page.get_by_role("button", name="빌드 폴더 바꾸기")
+        self.expect(change).to_have_count(1)
+        change.click()
+        asked = page.locator("#ask")
+        self.expect(asked.get_by_role("radio")).to_have_count(3)
+        self.expect(asked.get_by_role("radio", name="text/paper")).to_be_checked()
+        asked.get_by_role("button", name="취소").click()
+        self.assertEqual(self.posted("/api/papers/deep/retry"), [])
+        change.click()
+        asked.get_by_role("radio", name="전체").check()
+        asked.get_by_role("button", name="이 폴더로 다시 시도").click()
+        wait_for(lambda: self.posted("/api/papers/deep/retry") == [{"build_root": "."}])
+        self.expect(asked).to_be_hidden()
 
     def test_closing_leaves_it_to_the_list_and_back_closes(self):
         self.coming()

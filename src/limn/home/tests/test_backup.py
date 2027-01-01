@@ -7,15 +7,17 @@ import subprocess
 import tarfile
 import tempfile
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from limn.home import restore_service
 from limn.home.archive_store import ArchiveUnusable, unpack
-from limn.home.backup_service import last_turn, made_at, outdated
+from limn.home.backup_service import last_turn, made_at, newest_of, outdated
 from limn.home.control_application import HomeNotRunning, ask_home
 from limn.home.settings_parse import BackupPlan
+from limn.home.state_service import put_state
 
 from helpers_papers_home import ALICE, BOB, Bench, bench, until
 
@@ -70,11 +72,23 @@ def test_a_backup_is_due_at_its_hour_or_at_the_next_start() -> None:
 
 
 def test_only_old_backups_go_and_never_the_newest() -> None:
-    """A home that was off for a month still has one."""
+    """A home that was off for a month still has the last week's."""
     now = moment("2027-02-01T03:00:00")
-    old, edge, new = moment("2027-01-01T03:00:00"), moment("2027-01-18T03:00:00"), moment("2027-01-31T03:00:00")
-    assert outdated([new, old, edge], 14, now) == (old,)
-    assert outdated([old], 14, now) == ()
+    daily = [now - timedelta(days=days) for days in range(20)]
+    assert outdated(daily[::-1], 14, now) == tuple(sorted(daily[15:]))
+    assert outdated(daily[16:], 14, now) == ()
+    assert outdated(daily[:3], 1, now) == (daily[2],)
+
+
+def test_a_clock_that_jumped_costs_no_backup() -> None:
+    """Far ahead, every backup looks old: the newest week stays. Back again, the one from the future is not taken for
+    today's."""
+    daily = [moment("2027-02-01T03:00:00") - timedelta(days=days) for days in range(14)]
+    ahead = moment("2099-01-01T03:00:00")
+    assert set(daily[:6]).isdisjoint(outdated([*daily, ahead], 14, ahead))
+    assert newest_of([*daily, ahead], moment("2027-02-01T09:00:00")) == daily[0]
+    assert newest_of([ahead], moment("2027-02-01T09:00:00")) is None
+    assert ahead not in outdated([*daily, ahead], 1, moment("2027-02-01T09:00:00"))
 
 
 def test_only_this_home_s_backups_are_counted() -> None:
@@ -95,8 +109,12 @@ def test_the_first_backup_is_made_without_being_asked_for(home: Bench) -> None:
     assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", said["at"])
     assert (said["error"], said["same_disk"]) == (None, True)
     assert home.get("/api/home", BOB).json["backup"]["same_disk"] is False  # only an owner can do something about it
+    (home.data / "backups" / ".limn-home-20270101-030000.tar.gz.part").write_text("of a home that was killed")
+    (home.data / "backups" / ".limn-other-20270101-030000.tar.gz.part").write_text("another home's")
     home.home.backups.look()
-    assert len(list((home.data / "backups").iterdir())) == 1
+    assert len(list((home.data / "backups").glob("limn-*"))) == 1
+    backed_up(home)
+    assert [path.name for path in (home.data / "backups").glob(".*")] == [".limn-other-20270101-030000.tar.gz.part"]
 
 
 def test_a_backup_that_fails_says_why_and_is_tried_again_later(home: Bench, tmp_path: Path) -> None:
@@ -264,6 +282,46 @@ def test_nothing_changes_when_a_backup_cannot_be_used(home: Bench, tmp_path: Pat
         assert answer["reason"] == reason
     assert not list((home.data / "papers" / paper).glob("state.before-*"))
     assert home.line(paper)["answering"]
+
+
+def test_a_number_that_cannot_be_read_stops_a_restore_before_it_begins(home: Bench) -> None:
+    """Of the last paper as of the first."""
+    papers = [with_pins(home, name, 1) for name in ("heat", "other")]
+    path = backed_up(home)
+    (state_of(home, papers[1]) / "pins.seq").write_text("?")
+    assert ask_home(home.data, {"do": "restore", "archive": str(path)})["reason"] == "restore_failed"
+    for paper in papers:
+        assert not list((home.data / "papers" / paper).glob("state.before-*"))
+        assert home.line(paper)["answering"]
+
+
+def test_a_restore_that_fails_half_way_says_how_far_it_came(home: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """And the server of the paper it failed at runs again, over the pins it had."""
+    first, second = with_pins(home, "heat", 1), with_pins(home, "other", 2)
+    path = backed_up(home)
+    write_pins(home, second, 2, 3)
+
+    def failing(folders: object, paper: str, fresh: Path, stamp: str) -> Path | None:
+        """Every paper but one."""
+        if paper == second:
+            raise OSError("no room")
+        return put_state(folders, paper, fresh, stamp)
+
+    monkeypatch.setattr(restore_service, "put_state", failing)
+    answer = ask_home(home.data, {"do": "restore", "archive": str(path)})
+    assert answer["reason"] == "restore_failed"
+    assert "no room" in answer["error"] and answer["error"].endswith(first)
+    until(lambda: home.line(second)["answering"])
+    assert (state_of(home, second) / "pins.seq").read_text() == "3"
+
+
+def test_two_restores_do_not_run_at_once(home: Bench) -> None:
+    """They unpack to one folder."""
+    with_pins(home, "heat", 1)
+    path = backed_up(home)
+    with home.home.control.control.restore.one:
+        assert ask_home(home.data, {"do": "restore", "archive": str(path)})["reason"] == "busy"
+    assert "error" not in ask_home(home.data, {"do": "restore", "archive": str(path)})
 
 
 # ---------------------------------------------------------------- the commands' door

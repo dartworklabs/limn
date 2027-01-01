@@ -71,8 +71,8 @@ def _standing(seen: Seen, owns: bool) -> Json:
         case Removed() | Ready():
             pass
     match seen.condition:
-        case Stopped(words=words):
-            return {**fixed, "state": "ready", "stopped": True, **_trouble("crashed", (owns and words) or STOPPED)}
+        case Stopped(words=words, reason=reason):
+            return {**fixed, "state": "ready", "stopped": True, **_trouble(reason, (owns and words) or STOPPED)}
         case Starting():
             starting = True
         case Listening():
@@ -80,7 +80,7 @@ def _standing(seen: Seen, owns: bool) -> Json:
     summary = seen.summary
     if summary is None:
         return {**fixed, "state": "ready", "starting": starting, "step": "build" if seen.fresh else None}
-    if summary.cover is not None:
+    if summary.opens:
         return {**fixed, "state": "ready", "answering": True}
     if summary.failed and not summary.building:
         return {**fixed, "state": "failed", "answering": True, **_trouble("build_failed", NO_PDF % summary.failed)}
@@ -92,7 +92,8 @@ def _sync(seen: Seen) -> Json | None:
     """Why the repository's new commits do not come in."""
     summary = seen.summary
     if seen.note is not None:
-        return {**_trouble(seen.note.reason, seen.note.words), "diverged": True}
+        again = summary is None or summary.sync == "diverged"
+        return {**_trouble(seen.note.reason, seen.note.words), "diverged": again}
     if summary is None or not summary.sync:
         return None
     reason, words = NOT_FOLLOWED.get(summary.sync, HELD_UP)
@@ -112,6 +113,13 @@ def known_pins(seen: Seen) -> int | None:
     return 0 if seen.fresh else None
 
 
+def _hangs(standing: Json) -> bool:
+    """Whether a new start may help: the server stopped, or takes connections and does not say how the paper is. One that
+    is starting, or makes the first PDF, is left alone."""
+    quiet = standing["answering"] is False and standing["starting"] is False and standing["step"] is None
+    return standing["state"] == "ready" and quiet
+
+
 def paper_answer(seen: Seen, reader: Reader) -> Json:
     """One line of the list."""
     paper, summary = seen.paper, seen.summary
@@ -123,6 +131,7 @@ def paper_answer(seen: Seen, reader: Reader) -> Json:
         "url": url,
         "title": paper.title,
         "main": paper.main,
+        "build_root": None if paper.serve_args else paper.build_root,
         **_place(paper),
         **standing,
         "updated": None if summary is None else summary.updated,
@@ -131,11 +140,11 @@ def paper_answer(seen: Seen, reader: Reader) -> Json:
         "open": 0 if summary is None else summary.open,
         "cover": None if summary is None or summary.cover is None else url + summary.cover,
         "building": summary is not None and summary.building,
-        "stale": summary is not None and summary.cover is not None and bool(summary.failed),
+        "stale": summary is not None and summary.opens and bool(summary.failed),
         "sync": _sync(seen),
         "can": {
             "retry": reader.edits and standing["state"] == "failed",
-            "restart": reader.edits and standing["stopped"] is True,
+            "restart": reader.edits and _hangs(standing),
             "refetch": reader.edits and fetched,
             "remove": may_remove(paper, reader, known_pins(seen)),
         },

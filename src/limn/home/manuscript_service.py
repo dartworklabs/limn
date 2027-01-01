@@ -10,6 +10,7 @@ from pathlib import Path
 from limn.home.manuscript_parse import build_root_of, is_main, is_typst, reads, title_in
 from limn.home.values import BuildRoot, MainFile, Title
 from limn.platform.files import BoundedBytes, read_file_bounded
+from limn.platform.text import is_text
 
 READ_MOST = 512 * 1024  # of one source
 SOURCES_MOST = 400  # a manuscript's own sources followed for what they read
@@ -94,11 +95,11 @@ def manuscripts_below(roots: Sequence[Path]) -> tuple[Manuscript, ...]:
     for root in roots:
         for place, folders, files in os.walk(root):
             here = Path(place)
-            folders[:] = sorted(name for name in folders if not name.startswith("."))
+            folders[:] = sorted(name for name in folders if not name.startswith(".") and is_text(name))
             mains = [
                 Manuscript(here, MainFile(name), title_in(name, text), BuildRoot("."))
                 for name in sorted(files)
-                if name.endswith((".tex", ".typ")) and not name.startswith(".")
+                if name.endswith((".tex", ".typ")) and not name.startswith(".") and is_text(name)
                 if not (here / name).is_symlink() and (text := _text(here / name)) is not None and is_main(name, text)
             ]
             found += mains

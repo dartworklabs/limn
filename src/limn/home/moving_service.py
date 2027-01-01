@@ -52,9 +52,22 @@ class Mover:
             case FolderHold():
                 pass
         try:
-            return self._moved(arrival)
+            here = self._here(arrival)
+            return self._moved(arrival) if here is None else self._finished(here, arrival)
         finally:
             held.release()
+
+    def _here(self, arrival: Arrival) -> Paper | None:
+        """The paper the instance became already: whoever brought it in did not hear so, because the home ended."""
+        same = (paper for paper in self.desk.listed() if paper.instance == arrival.instance)
+        return next((paper for paper in same if paper.former == arrival.paper.former), None)
+
+    def _finished(self, paper: Paper, arrival: Arrival) -> Paper | CannotDo:
+        """Say that it came, once its server has every pin of the instance. It may have more by now."""
+        if type(paper.standing) is Failed:
+            self.desk.retry(paper.id, None)
+        why = self._compared(paper.id, arrival, True)
+        return paper if why is None else why
 
     def _moved(self, arrival: Arrival) -> Paper | CannotDo:
         """Copy, list, start and compare."""
@@ -89,8 +102,8 @@ class Mover:
             self.desk.forget(paper.id)
         return why
 
-    def _compared(self, wanted: PaperId, arrival: Arrival) -> CannotDo | None:
-        """Wait until the paper's server says what it has, and compare."""
+    def _compared(self, wanted: PaperId, arrival: Arrival, or_more: bool = False) -> CannotDo | None:
+        """Wait until the paper's server says what it has, and compare. or_more takes pins made since."""
         until = time.monotonic() + self.patience
         while time.monotonic() < until:
             match self.desk.reach(wanted):
@@ -103,6 +116,8 @@ class Mover:
                 case Listening():
                     if (says := self.summary(wanted)) is not None:
                         if (says.pins, says.open) == (arrival.pins, arrival.open):
+                            return None
+                        if or_more and says.pins >= arrival.pins:
                             return None
                         return _not_moved(
                             "핀 수가 다릅니다: 원본 %d개(열림 %d), 옮긴 것 %d개(열림 %d)"

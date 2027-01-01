@@ -53,7 +53,8 @@ NO_BACKUP = "핀을 백업하지 못했습니다. 이 서버의 소유자에게 
 @dataclass(frozen=True)
 class HomeParts:
     """What the routes answer from. settings is read anew each time; backup says how the last one went; address gives the
-    home's address for who asks with this Host."""
+    home's address for who asks with this Host; utc_offset how many minutes this server's clock is ahead of UTC, for its
+    times have no zone."""
 
     version: Json
     desk: PaperDesk
@@ -63,6 +64,7 @@ class HomeParts:
     settings: Callable[[], HomeSettings]
     backup: Callable[[], BackupStanding]
     address: Callable[[str], str]
+    utc_offset: Callable[[], int]
 
 
 def _login(principal: Principal) -> Login:
@@ -109,6 +111,7 @@ class HomeAnswers:
             {
                 "version": parts.version["version"],
                 "address": parts.address(asked.host),
+                "utc_offset": parts.utc_offset(),
                 "me": {
                     "login": login,
                     "name": who.actor["name"],

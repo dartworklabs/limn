@@ -6,7 +6,7 @@ import socket
 import socketserver
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeAlias
 
@@ -174,21 +174,36 @@ class ControlDoor:
     control: Control
     say: Callable[[str], None]
     _server: _Listener | None = None
+    _asked: int = 0  # questions being answered now
+    _guard: threading.Lock = field(default_factory=threading.Lock)
+
+    def busy(self) -> bool:
+        """Whether a command is being carried out."""
+        with self._guard:
+            return self._asked > 0
+
+    def _counted(self, step: int) -> None:
+        """Count a question that came, or one that was answered."""
+        with self._guard:
+            self._asked += step
 
     def open(self) -> None:
         """Listen, and leave word where. The home's folder is held by this process, so what is there is a dead one's."""
-        path, control, say = self.folders.run / SOCKET, self.control, self.say
+        path, control, say, counted = self.folders.run / SOCKET, self.control, self.say, self._counted
 
         class Connection(socketserver.StreamRequestHandler):
             """One question."""
 
             def handle(self) -> None:
                 """Read it, and answer it. A fault is one line here and one there, and the home goes on."""
+                counted(1)
                 try:
                     said = control.answer(_loads(self.rfile.readline(MOST)))
                 except Exception as error:  # noqa: BLE001 - whatever it is, the command must hear of it
                     say("a command failed: %s: %s" % (type(error).__name__, error))
                     said = {"error": "%s: %s" % (type(error).__name__, error), "reason": "unexpected"}
+                finally:
+                    counted(-1)
                 self.wfile.write(json.dumps(said, ensure_ascii=True).encode() + b"\n")
 
         path.unlink(missing_ok=True)

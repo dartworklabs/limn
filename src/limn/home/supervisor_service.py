@@ -18,7 +18,7 @@ from typing import IO
 
 from limn.home.contracts import CannotLaunch, Condition, Launch, Launched, Listening, Starting, Stopped
 from limn.home.rules import GiveUp, RestartAfter, Seconds, after_death
-from limn.home.values import Paper, PaperId, Words
+from limn.home.values import Paper, PaperId, ReasonCode, Words
 from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively
 from limn.platform.process import end_group
 from limn.platform.unix_connection import UnixConnection
@@ -80,7 +80,9 @@ class Supervisor:
             if self._closing or (held is not None and held.thread is not None and held.thread.is_alive()):
                 return
             kept = self._kept[paper.id] = _Kept(paper)
-            kept.thread = threading.Thread(target=self._keep, args=(kept,), name="limn-paper-" + paper.id, daemon=True)
+            kept.thread = threading.Thread(
+                target=self._watched, args=(kept,), name="limn-paper-" + paper.id, daemon=True
+            )
             kept.thread.start()
 
     def stop(self, paper: PaperId) -> None:
@@ -134,13 +136,22 @@ class Supervisor:
                 end_group(process)
             kept.thread.join(STOP_WAIT)
 
+    def _watched(self, kept: _Kept) -> None:
+        """Keep the server; a fault of the home's own, such as a disk without room for the launch file, stops this paper
+        and says why, as the server's own end would."""
+        try:
+            self._keep(kept)
+        except Exception as error:  # noqa: BLE001 - whatever it is, the list must not say "starting" for ever
+            kept.condition = Stopped(Words("서버를 띄우지 못했습니다: %s" % error), ReasonCode("cannot_start"))
+            self._say("[%s] not started: %s: %s" % (kept.paper.id, type(error).__name__, error))
+
     def _keep(self, kept: _Kept) -> None:
         """Run the server of a paper until nobody wants it or it has died too often."""
         deaths: list[Seconds] = []
         while not kept.ended.is_set():
             match self._launch(kept.paper):
-                case CannotLaunch(words=words):
-                    kept.condition = Stopped(words)
+                case CannotLaunch(words=words, reason=reason):
+                    kept.condition = Stopped(words, reason)
                     self._say("[%s] not started: %s" % (kept.paper.id, words))
                     return
                 case Launched() as launched:
@@ -172,7 +183,8 @@ class Supervisor:
                 state.mkdir(mode=0o700, parents=True, exist_ok=True)
                 held = hold_exclusively(state / SERVE_LOCK_FILE)
             except OSError as error:
-                kept.condition = Stopped(Words("핀 폴더를 열 수 없습니다: %s" % (error.strerror or error)))
+                words = Words("핀 폴더를 열 수 없습니다: %s" % (error.strerror or error))
+                kept.condition = Stopped(words, ReasonCode("cannot_start"))
                 return False
             match held:
                 case FolderHold() as free:
@@ -180,7 +192,8 @@ class Supervisor:
                     return True
                 case HeldElsewhere():
                     if time.monotonic() > until:
-                        kept.condition = Stopped(Words("다른 Limn 서버가 이 논문의 핀 폴더를 쓰고 있습니다."))
+                        words = Words("다른 Limn 서버가 이 논문의 핀 폴더를 쓰고 있습니다.")
+                        kept.condition = Stopped(words, ReasonCode("cannot_start"))
                         return False
                     kept.ended.wait(0.2)
         return False

@@ -15,6 +15,7 @@ from limn.home.values import (
     Former,
     GithubSource,
     Inside,
+    InstanceName,
     Login,
     MainFile,
     Moment,
@@ -54,6 +55,7 @@ _PAPER_FIELDS = frozenset(
         "serve_args",
         "former",
         "inside",
+        "instance",
     ]
 )
 
@@ -163,6 +165,7 @@ def _paper(held: object) -> Paper:
             tuple(ServeArg(arg) for arg in kept),
             _former(held.get("former")),
             Inside(_path(held, "inside") if "inside" in held else "."),
+            InstanceName(_text(held, "instance")) if "instance" in held else None,
             Unknown({key: value for key, value in held.items() if key not in _PAPER_FIELDS}),
         )
     except _Unusable as wrong:
@@ -229,6 +232,7 @@ def paper_fields(paper: Paper) -> dict[str, object]:
         **({"serve_args": list(paper.serve_args)} if paper.serve_args else {}),
         **({"former": {"url": paper.former.url, "port": paper.former.port}} if paper.former is not None else {}),
         **({"inside": paper.inside} if paper.inside != "." else {}),
+        **({"instance": paper.instance} if paper.instance is not None else {}),
         **paper.unknown,
     }
 

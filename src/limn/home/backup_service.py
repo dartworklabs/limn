@@ -6,7 +6,7 @@ import re
 import shutil
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -19,6 +19,7 @@ from limn.home.values import Moment, PaperId, ReasonCode, Words
 
 LOOK = 30.0  # seconds between looks at the clock
 RETRY = 3600.0  # seconds until one that failed is tried again
+KEPT_ANYWAY = 7  # the newest backups, which no clock makes old
 KEPT_OF_THE_HOME = ("papers.json", "settings.json")
 KEPT_OF_ACCESS = ("people.json", "access.json", "tokens.json", "audit.jsonl")  # never github.json, which opens GitHub
 STAMP = "%Y%m%d-%H%M%S"
@@ -44,8 +45,15 @@ def last_turn(plan: BackupPlan, now: datetime) -> datetime:
 
 
 def outdated(made: Sequence[datetime], keep_days: int, now: datetime) -> tuple[datetime, ...]:
-    """The backups to delete: older than keep_days, and never the newest."""
-    return tuple(one for one in sorted(made)[:-1] if now - one > timedelta(days=keep_days))
+    """The backups to delete: older than keep_days, and never the newest few. A clock that jumped ahead makes every one
+    look old; one dated later than now was made by such a clock, and is neither counted nor deleted."""
+    past = [one for one in sorted(made) if one <= now]
+    return tuple(one for one in past[: -min(KEPT_ANYWAY, keep_days)] if now - one > timedelta(days=keep_days))
+
+
+def newest_of(made: Iterable[datetime], now: datetime) -> datetime | None:
+    """The latest backup that was made before now."""
+    return max((one for one in made if one <= now), default=None)
 
 
 @dataclass
@@ -70,6 +78,10 @@ class Backups:
     def standing(self) -> BackupStanding:
         """How it stands, as the last look found it."""
         return self._standing
+
+    def busy(self) -> bool:
+        """Whether one is being made."""
+        return self._making.locked()
 
     def _place(self, plan: BackupPlan) -> Path | CannotDo:
         """The folder of the backups. One the administrator chose must be there: made anew, it could be the empty place
@@ -101,10 +113,11 @@ class Backups:
             self._trouble = _failed(error)
             self._standing = BackupStanding(self._standing.at, self._trouble, self._standing.same_disk)
             return
-        newest = max(made, default=None)
+        now = self.clock()
+        newest = newest_of(made, now)
         self._stand(newest, place)
         waits = self._tried is not None and time.monotonic() - self._tried < RETRY
-        due = newest is None or newest < last_turn(plan, self.clock())
+        due = newest is None or newest < last_turn(plan, now)
         if due and not waits and self.papers():
             self.make()
 
@@ -149,6 +162,8 @@ class Backups:
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(mode=0o700)
         try:
+            for left in place.glob(".limn-%s-*.part" % self.name):  # of a home that ended while it packed
+                left.unlink(missing_ok=True)
             papers = self.papers()
             for paper in papers:
                 if (why := self.copy(paper, work / "papers" / paper / "state")) is not None:

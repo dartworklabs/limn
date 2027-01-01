@@ -39,11 +39,13 @@ from limn.security.access_store import access_text, read_access
 from limn.security.people_parse import PersonRow
 from limn.security.people_store import PeopleUnreadable, add_member, load_people, people_text
 
+SHOWN = 30  # names of repositories a new token reads
 SECRET = re.compile(r"[!-~]{10,500}")
 # Reasons whose Korean words name what it is about, which the English of the page does not.
 NAMING = frozenset(
     {
         "already_added",
+        "another_folder",
         "claimed_elsewhere",
         "repository_not_found",
         "not_found",
@@ -260,8 +262,8 @@ def _secret() -> str:
     return given.strip()
 
 
-def _github(data: Path, options: Options, github: Github) -> int:
-    """`limn home github`."""
+def _github(data: Path, options: Options, tools: CommandTools, github: Github) -> int:
+    """`limn home github`. A token is kept after a yes: what it reads is what everybody here can be shown."""
     if options.action == "list":
         held = read_tokens(data)
         for token in held:
@@ -292,8 +294,16 @@ def _github(data: Path, options: Options, github: Github) -> int:
         case CannotDo() as why:
             raise HomeCommandRefused(in_english({"error": why.words, "reason": why.reason}))
         case tuple() as seen:
-            own = sum(one.name.lower().startswith(options.what.lower() + "/") for one in seen)
-            print("it reads %d repositories of %s" % (own, options.what))
+            own = [one.name for one in seen if one.name.lower().startswith(options.what.lower() + "/")]
+            print("it reads %d repositories of %s" % (len(own), options.what))
+            for name in own[:SHOWN]:
+                print("  %s" % name)
+            if len(own) > SHOWN:
+                print("  and %d more" % (len(own) - SHOWN))
+    if not tools.agreed(
+        "Editors can connect these, and everyone on the list can then read them. Keep it?", options.yes
+    ):
+        return 1
     add_token(data, options.what, secret, _moment())
     print("kept, readable by this account alone - renew it by adding it again")
     return 0
@@ -456,6 +466,8 @@ def _parser() -> argparse.ArgumentParser:
         sub = verb(name, words)
         sub.add_argument("action", nargs="?", choices=("list", "add", "remove"), default="list")
         sub.add_argument("what", nargs="?", metavar=what)
+        if name == "github":
+            sub.add_argument("--yes", action="store_true", help="do not ask; needed when the token is piped in")
     backup = verb("backup", "Make a backup now; with an option, change when and where the daily one is made")
     backup.add_argument("--to", metavar="DIR", help="the folder for backups, best on another disk")
     backup.add_argument("--at", metavar="HH:MM", help="when it is made each day (default 03:00)")
@@ -481,7 +493,7 @@ def cmd_home(argv: Sequence[str], tools: CommandTools, github: Github | None = N
         "remove": lambda: _remove(data, options, tools),
         "settle": lambda: _settle(data, options, tools),
         "roots": lambda: _roots(data, options),
-        "github": lambda: _github(data, options, github or Github()),
+        "github": lambda: _github(data, options, tools, github or Github()),
         "backup": lambda: _backup(data, options),
         "restore": lambda: _restore(name, data, options, tools),
     }

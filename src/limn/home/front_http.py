@@ -343,9 +343,9 @@ class HomeHandler(GuardedHandler):
                 raise HTTPError(404, "없는 논문입니다: %s" % asked.paper, reason="not_found")
             case Starting():
                 raise self._not_now()
-            case Stopped(words=words):
+            case Stopped(words=words, reason=reason):
                 said = words if principal.role == "owner" else Words("")
-                raise refusal_of(CannotDo(ReasonCode("crashed"), Words(said or STOPPED)))
+                raise HTTPError(503, said or STOPPED, reason=reason)
             case Listening(socket=socket):
                 pass
         self._count(work, principal, asked)

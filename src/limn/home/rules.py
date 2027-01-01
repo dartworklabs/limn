@@ -51,13 +51,14 @@ def free_id(wanted: PaperId, used: Collection[PaperId]) -> PaperId:
         number += 1
 
 
-def same_source(one: Source, other: Source) -> bool:
-    """Whether both are one repository, whatever it is called now, or one folder."""
+def same_manuscript(one: Source, main: MainFile, other: Source, other_main: MainFile) -> bool:
+    """Whether both main files are one: of one repository, whatever it is called now, counted from its root; or one file
+    of this machine, whichever folder above it was named."""
     match one, other:
         case GithubSource(number=a), GithubSource(number=b):
-            return a == b
+            return a == b and main == other_main
         case FolderSource(folder=x), FolderSource(folder=y):
-            return x == y
+            return x / main == y / other_main
         case ((GithubSource() | FolderSource()), (GithubSource() | FolderSource())):
             return False
 
@@ -69,8 +70,18 @@ def main_below_root(paper: Paper) -> MainFile:
 
 def paper_of(papers: Papers, source: Source, main: MainFile) -> Paper | None:
     """The paper this manuscript already is: the one on the list, else one that was taken off it."""
-    same = [paper for paper in papers.listed if main_below_root(paper) == main and same_source(paper.source, source)]
+    same = [one for one in papers.listed if same_manuscript(one.source, main_below_root(one), source, main)]
     return next((paper for paper in same if not listed_no_more(paper)), same[-1] if same else None)
+
+
+def counts_from_elsewhere(paper: Paper, source: Source) -> bool:
+    """Whether the paper's pins count their paths from another folder than that of source: its repository was brought in
+    with a folder inside it as the manuscript's, or another folder above the same file was named."""
+    match paper.source, source:
+        case FolderSource(folder=x), FolderSource(folder=y):
+            return x != y
+        case ((GithubSource() | FolderSource()), (GithubSource() | FolderSource())):
+            return paper.inside != "."
 
 
 def listed_no_more(paper: Paper) -> bool:

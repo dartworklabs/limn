@@ -1,16 +1,20 @@
 """Papers come onto the list, are fetched anew and leave it: from a repository and from a folder of this server."""
 
+import errno
 import json
+import os
 import re
 import subprocess
 import tempfile
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from limn.home import credential_run
+from limn.home import adding_service, credential_run
 from limn.home.github_store import add_token
 
 from helpers_fake_github import TOKEN, FakeGithub, fake_github, git
@@ -253,6 +257,91 @@ def test_a_manuscript_another_server_has_is_not_added(home: Bench) -> None:
     assert not (home.data / "papers" / paper / "checkout").exists()
 
 
+def test_a_paper_is_not_started_beside_another_server_of_it(home: Bench) -> None:
+    """An instance that was set up since is seen when the paper starts; the one the paper came from is no other."""
+    paper = home.add("heat")
+    home.others[str(home.papers / "heat")] = "heat-old"
+    assert home.post("/api/papers/%s/restart" % paper).status == 200
+    until(lambda: home.line(paper)["stopped"])
+    line = home.line(paper)
+    assert (line["reason"], "heat-old" in line["error"]) == ("claimed_elsewhere", True)
+    assert home.get("/p/%s/api/pins" % paper).status == 503
+    home.home.desk._put(paper, lambda held: replace(held, instance="heat-old"))
+    assert home.post("/api/papers/%s/restart" % paper).status == 200
+    until(lambda: home.line(paper)["answering"])
+
+
+def test_a_fault_while_fetching_is_told_and_can_be_tried_again(home: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody waits for the thread that fetches, and a list that says "fetching" for ever helps nobody."""
+    listed(home)
+    cloner = home.home.desk.cloner
+
+    def full(*_args: object) -> object:
+        """A disk without room."""
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(home.home.desk, "cloner", SimpleNamespace(clone=full))
+    paper = add(home)["paper"]["id"]
+    line = settled(home, paper)
+    assert (line["state"], line["reason"], line["can"]["retry"]) == ("failed", "disk_full", True)
+    assert any("No space left" in said for said in home.said)
+    monkeypatch.setattr(home.home.desk, "cloner", cloner)
+    assert home.post("/api/papers/%s/retry" % paper).status == 200
+    until(lambda: home.line(paper)["answering"])
+
+
+def test_a_fault_while_fetching_anew_leaves_the_paper_open(home: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its server had ended already; it runs again over what was there, and the note goes after a while."""
+    paper = connected(home)
+
+    def failing(*_args: object) -> None:
+        """No exchange."""
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(adding_service, "replace_checkout", failing)
+    assert home.post("/api/papers/%s/refetch" % paper).status == 200
+    until(lambda: home.line(paper)["sync"] is not None and home.line(paper)["answering"])
+    sync = home.line(paper)["sync"]
+    assert (sync["reason"], sync["diverged"]) == ("clone_failed", False)
+    monkeypatch.setattr(adding_service, "NOTE_FOR", -1.0)
+    assert home.post("/api/papers/%s/refetch" % paper).status == 200
+    until(lambda: not home.home.desk.busy())
+    assert home.line(paper)["sync"] is None
+
+
+def test_what_changes_while_a_repository_is_fetched_stays_changed(home: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only what the fetching tells is written over the paper."""
+    paper = connected(home)
+    desk, fetched = home.home.desk, home.home.desk._fetched
+
+    def slow(*args: object, **more: object) -> object:
+        """Somebody settles the paper's old address meanwhile."""
+        ready = fetched(*args, **more)
+        desk._put(paper, lambda held: replace(held, added_by=CAROL))
+        return ready
+
+    monkeypatch.setattr(desk, "_fetched", slow)
+    assert home.home.busy() is False
+    assert home.post("/api/papers/%s/refetch" % paper).status == 200
+    assert home.home.busy()
+    until(lambda: not desk.busy())
+    assert desk.paper(paper).added_by == CAROL
+
+
+def test_a_home_that_was_killed_between_two_steps_goes_on(home: Bench) -> None:
+    """The pins were aside and nothing in their place; the repository too."""
+    paper = connected(home)
+    folder = home.data / "papers" / paper
+    (folder / "state" / "pins.jsonl").write_text('{"id": 7}\n')
+    home.home.supervisor.stop(paper)
+    (folder / "state").rename(folder / "state.before-20270101-090000")
+    (folder / "checkout").rename(folder / "checkout.old")
+    home.home.desk.start()
+    until(lambda: home.line(paper)["answering"])
+    assert (folder / "state" / "pins.jsonl").read_text() == '{"id": 7}\n'
+    assert sum("put back after an interruption" in said for said in home.said) == 2
+
+
 def test_a_disk_that_is_nearly_full_takes_no_repository(home: Bench, github: FakeGithub) -> None:
     """Said before anything is fetched."""
     github.sizes[12] = 1 << 50
@@ -374,6 +463,22 @@ def test_a_paper_comes_back_with_its_pins_and_its_address(home: Bench) -> None:
     assert (folder / "state" / "pins.jsonl").read_text() == '{"id": 1}\n'
 
 
+def test_one_manuscript_is_one_paper_from_a_folder_above_it_too(home: Bench) -> None:
+    """One that was taken off comes back with the folder its pins count their paths from."""
+    inner = home.manuscript("heat/paper")
+    wide = {"source": "folder", "folder": str(home.papers / "heat"), "main": "paper/main.tex"}
+    near = {"source": "folder", "folder": str(inner), "main": "main.tex"}
+    paper = home.post("/api/papers/add", wide).json["paper"]["id"]
+    assert home.post("/api/papers/add", near).json["reason"] == "already_added"
+    until(lambda: home.line(paper)["answering"])
+    assert home.post("/api/papers/%s/remove" % paper).status == 200
+    back = home.post("/api/papers/add", near).json
+    assert (back["restored"], back["paper"]["id"]) == (True, paper)
+    assert (back["paper"]["folder"], back["paper"]["main"], back["paper"]["build_root"]) == (
+        str(home.papers / "heat"), "paper/main.tex", "paper",
+    )  # fmt: skip
+
+
 def test_who_may_take_a_paper_off(home: Bench) -> None:
     """Who added it while it has no pin, and an owner always. Without an answer about the pins only an owner may."""
     paper = home.add("heat", BOB, {"pins": 1})
@@ -436,6 +541,35 @@ def test_a_new_paper_shows_its_step_until_its_first_pdf(home: Bench) -> None:
     assert "Undefined control sequence" in line["error"]
     home.summary(paper, last_build={"state": "fail", "errors": []})
     assert (home.line(paper)["step"], home.line(paper)["stale"]) == (None, True)
+
+
+def test_a_paper_of_markdown_alone_is_ready_without_a_page(home: Bench) -> None:
+    """It has no PDF to wait for."""
+    paper = home.add("heat", summary={"cover": None, "opens": True})
+    line = home.line(paper)
+    assert (line["state"], line["step"], line["answering"], line["cover"]) == ("ready", None, True, None)
+
+
+def test_a_server_that_hangs_can_be_started_again(home: Bench) -> None:
+    """It takes connections, so it has not stopped; one that is starting or builds its first PDF is left alone."""
+    paper = home.add("heat")
+    assert home.line(paper)["answering"]
+    home.summary(paper, hang=6)
+    line = home.line(paper)
+    assert (line["answering"], line["stopped"], line["starting"], line["can"]["restart"]) == (False, False, False, True)
+    assert not home.line(paper, CAROL)["can"]["restart"]
+    home.summary(paper, cover=None, building=True)
+    until(lambda: home.line(paper)["step"] == "build")
+    assert not home.line(paper)["can"]["restart"]
+
+
+def test_a_file_whose_name_is_no_text_is_passed_over(home: Bench) -> None:
+    """The list of folders is JSON, which cannot hold such a name."""
+    folder = home.manuscript("heat")
+    (Path(os.fsdecode(os.fsencode(folder) + b"/\xff.tex"))).write_text(TEX % "odd")
+    (Path(os.fsdecode(os.fsencode(home.papers) + b"/\xfe"))).mkdir()
+    (Path(os.fsdecode(os.fsencode(home.papers) + b"/\xfe/main.tex"))).write_text(TEX % "odd")
+    assert [one["main"] for one in home.get("/api/sources/folders").json["folders"]] == ["main.tex"]
 
 
 def test_the_list_puts_what_waits_for_me_first(home: Bench) -> None:

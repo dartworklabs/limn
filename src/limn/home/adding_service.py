@@ -3,10 +3,12 @@
 What takes long - fetching a repository, ending a server - goes on in a thread of its own after the person has the
 answer. One paper's steps never run side by side: each holds that paper's lock."""
 
+import errno
 import shutil
 import threading
+import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -17,8 +19,9 @@ from limn.home.github_parse import Repository
 from limn.home.launch_service import Folders
 from limn.home.manuscript_service import allowed, manuscript_at
 from limn.home.papers_store import Registry
-from limn.home.rules import free_id, listed_no_more, main_below_root, paper_id, paper_of
+from limn.home.rules import counts_from_elsewhere, free_id, listed_no_more, main_below_root, paper_id, paper_of
 from limn.home.settings_parse import HomeSettings
+from limn.home.state_service import mend, replace_checkout
 from limn.home.supervisor_service import Supervisor
 from limn.home.values import (
     BuildRoot,
@@ -27,6 +30,7 @@ from limn.home.values import (
     FolderSource,
     GithubSource,
     Inside,
+    InstanceName,
     Login,
     MainFile,
     Moment,
@@ -44,6 +48,7 @@ from limn.home.values import (
 )
 
 AT_ONCE = 2  # repositories fetched side by side
+NOTE_FOR = 600.0  # seconds that the list says why a fetching anew failed
 
 GONE = CannotDo(ReasonCode("not_found"), Words("목록에 없는 논문입니다."))
 NO_MAIN = CannotDo(ReasonCode("main_not_found"), Words("그 경로에 원고 파일이 없습니다."))
@@ -64,7 +69,7 @@ class _Like:
     """A paper that is put on the list as it is (PaperDesk.put)."""
 
     paper: Paper
-    instance: str | None
+    instance: InstanceName | None
     settle: Callable[[PaperId], None]
 
 
@@ -80,7 +85,8 @@ class _Refused(Exception):
 @dataclass
 class PaperDesk:
     """The papers of a running home. claimed answers why another server has a manuscript, or None; other names the
-    instance of this account that serves a main file; settings reads what the administrator allows."""
+    instance of this account that serves a main file; settings reads what the administrator allows; say takes a line for
+    the log."""
 
     registry: Registry
     supervisor: Supervisor
@@ -91,6 +97,7 @@ class PaperDesk:
     other: Callable[[Paper], str | None]
     settings: Callable[[], HomeSettings]
     now: Callable[[], Moment]
+    say: Callable[[str], None] = print
     free: Callable[[Path], int] | None = None
     moved: Callable[[], None] = lambda: None  # called when a paper's address before the home came or went
     _slots: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(AT_ONCE))
@@ -100,19 +107,31 @@ class PaperDesk:
     _fetching: set[PaperId] = field(default_factory=set)
     _restarting: set[PaperId] = field(default_factory=set)
     _beginning: set[PaperId] = field(default_factory=set)
-    _notes: dict[PaperId, CannotDo] = field(default_factory=dict)
+    _notes: dict[PaperId, tuple[float, CannotDo]] = field(default_factory=dict)
+    _broken: dict[PaperId, Failed] = field(default_factory=dict)  # failures the list could not be told of
+    _working: int = 0  # papers something is being done to
     _new: set[PaperId] = field(default_factory=set)
 
     # ------------------------------------------------------------ what is there
 
     def listed(self) -> tuple[Paper, ...]:
         """The papers on the list."""
-        return tuple(paper for paper in self.registry.now().listed if not listed_no_more(paper))
+        return tuple(self._as_it_is(paper) for paper in self.registry.now().listed if not listed_no_more(paper))
 
     def paper(self, wanted: PaperId) -> Paper | None:
         """A paper on the list."""
         found = self.registry.now().named(wanted)
-        return None if found is None or listed_no_more(found) else found
+        return None if found is None or listed_no_more(found) else self._as_it_is(found)
+
+    def _as_it_is(self, paper: Paper) -> Paper:
+        """paper, failed when its fetching ended in a fault that could not be written down."""
+        broken = self._broken.get(paper.id)
+        return paper if broken is None or type(paper.standing) is not Connecting else replace(paper, standing=broken)
+
+    def busy(self) -> bool:
+        """Whether something is being done to a paper: one is fetched, started, ended or moved."""
+        with self._guard:
+            return self._working > 0
 
     def reach(self, wanted: PaperId) -> Reach:
         """Where requests for a paper go."""
@@ -122,14 +141,15 @@ class PaperDesk:
         match found.standing:
             case Connecting():
                 return Starting()
-            case Failed(words=words):
-                return Stopped(words)
+            case Failed(words=words, reason=reason):
+                return Stopped(words, reason)
             case Ready() | Removed():
                 return Starting() if wanted in self._beginning else self.supervisor.condition(wanted)
 
     def note(self, wanted: PaperId) -> CannotDo | None:
-        """Why the last fetching of a paper again came to nothing."""
-        return self._notes.get(wanted)
+        """Why the last fetching of a paper again came to nothing, for a while after it did."""
+        until, why = self._notes.get(wanted, (0.0, None))
+        return why if time.monotonic() < until else None
 
     def is_new(self, wanted: PaperId) -> bool:
         """Whether a paper has been open to nobody yet: it came in this run of the home and has not been answering, or its
@@ -144,6 +164,8 @@ class PaperDesk:
 
     def start(self) -> None:
         """Start every paper, and go on with what the home was fetching when it ended."""
+        for paper in self.registry.now().listed:
+            self._mend(paper.id)
         for paper in self.listed():
             match paper.standing:
                 case Connecting():
@@ -153,6 +175,17 @@ class PaperDesk:
                     self._later(self._begin, paper.id)
                 case Failed() | Removed():
                     pass
+        for paper in self.registry.now().listed:
+            if listed_no_more(paper) and self.folders.checkout(paper.id).exists():
+                self._later(self._clear, paper.id)
+
+    def _mend(self, wanted: PaperId) -> None:
+        """Put back what the home moved aside before it was killed."""
+        try:
+            for folder in mend(self.folders, wanted):
+                self.say("[%s] put back after an interruption: %s" % (wanted, folder))
+        except OSError as error:
+            self.say("[%s] could not be put back after an interruption: %s" % (wanted, error))
 
     def _begin(self, wanted: PaperId) -> None:
         """Start a paper's server. The home answers meanwhile: what a repository holds is read for the title first."""
@@ -216,7 +249,7 @@ class PaperDesk:
         if (paper := self.paper(wanted)) is not None:
             self.supervisor.start(paper)
 
-    def put(self, paper: Paper, instance: str | None, settle: Callable[[PaperId], None]) -> Added | CannotDo:
+    def put(self, paper: Paper, instance: InstanceName | None, settle: Callable[[PaperId], None]) -> Added | CannotDo:
         """Put a paper on the list as it is, for an import or an administrator: under its id, or the next free one, or
         as the one that was taken off the list before. instance is the one it comes from, whose manuscript it is. settle
         puts its pins in their place, before the list says that it is there."""
@@ -232,6 +265,7 @@ class PaperDesk:
 
     def begin(self, wanted: PaperId) -> None:
         """Start a paper's server, or go on fetching its repository, in a thread of its own."""
+        self._broken.pop(wanted, None)
         paper = self.paper(wanted)
         if paper is None:
             return
@@ -283,12 +317,16 @@ class PaperDesk:
             named = paper_id(source) if like is None else like.paper.id
             wanted = before.id if before is not None else free_id(named, self._taken(papers))
             kept = like.paper if like is not None else before
-            # Its pins count paths from that folder, so it stays the manuscript's.
-            moved = before if like is None and before is not None and before.inside != "." else None
+            # Its pins count paths from that folder, so it stays the manuscript's. An import brings pins of its own.
+            moved = before if before is not None and counts_from_elsewhere(before, source) else None
+            if moved is not None and like is not None:
+                if like.instance is None:
+                    raise _Refused(_counted_from(moved))
+                moved = None
             paper = Paper(
                 id=wanted,
                 standing=standing,
-                source=source,
+                source=source if moved is None or type(source) is GithubSource else moved.source,
                 main=main if moved is None else moved.main,
                 build_root=build_root if moved is None else moved.build_root,
                 title=title or (kept.title if kept is not None else Title(paper_id(source))),
@@ -297,9 +335,10 @@ class PaperDesk:
                 serve_args=kept.serve_args if kept is not None else (),
                 former=like.paper.former if like is not None else None,
                 inside=kept.inside if kept is not None else Inside("."),
+                instance=like.instance if like is not None else kept.instance if kept is not None else None,
             )
             if (name := self.other(paper)) is not None and (like is None or name != like.instance):
-                raise _Refused(_served_by(name))
+                raise _Refused(served_by(name))
             if type(standing) is Ready and (claimed := self.claimed(paper)) is not None:
                 raise _Refused(CannotDo(ReasonCode("claimed_elsewhere"), Words(claimed)))
             if like is not None:
@@ -328,8 +367,11 @@ class PaperDesk:
                 if not self._ending.is_set():
                     self._put(wanted, lambda held: replace(held, standing=Failed(why.reason, why.words)))
             case Paper() as ready:
-                self._replace_checkout(ready.id)
-                started = self._put(wanted, lambda _held: replace(ready, standing=Ready()))
+                replace_checkout(self.folders, wanted, self._fresh(wanted))
+                started = self._put(
+                    wanted,
+                    lambda held: replace(_fetched_into(held, ready), build_root=ready.build_root, standing=Ready()),
+                )
                 if started is not None:
                     self.supervisor.start(started)
 
@@ -394,15 +436,6 @@ class PaperDesk:
         """Where a repository is fetched to before it takes the checkout's place."""
         return self.folders.paper(wanted) / "checkout.new"
 
-    def _replace_checkout(self, wanted: PaperId) -> None:
-        """Put the fetched repository in the checkout's place. The paper's server has ended."""
-        checkout, old = self.folders.checkout(wanted), self.folders.paper(wanted) / "checkout.old"
-        shutil.rmtree(old, ignore_errors=True)
-        with suppress(FileNotFoundError):
-            checkout.rename(old)
-        self._fresh(wanted).rename(checkout)
-        shutil.rmtree(old, ignore_errors=True)
-
     # ------------------------------------------------------------ what a person does to a paper
 
     def retry(self, wanted: PaperId, build_root: BuildRoot | None) -> CannotDo | None:
@@ -422,6 +455,7 @@ class PaperDesk:
         changed = self._put(wanted, again)
         if changed is None:
             return GONE
+        self._broken.pop(wanted, None)
         if fetch:
             self._later(self._connect, wanted, build_root is None)
             return None
@@ -470,23 +504,37 @@ class PaperDesk:
         return None
 
     def _refetch(self, wanted: PaperId) -> None:
-        """Fetch beside the checkout, then change them while the server is down. The pins are in a folder of their own."""
+        """Fetch beside the checkout, then change them while the server is down. The pins are in a folder of their own.
+        Whatever goes wrong, the paper's server runs again at the end, over what is there."""
         try:
             paper = self.paper(wanted)
             if paper is None:
                 return
             match self._fetched(paper, find_root=False):
                 case CannotDo() as why:
-                    self._notes[wanted] = why
+                    self._note(wanted, why)
                 case Paper() as ready:
-                    self.supervisor.stop(wanted)
-                    self._replace_checkout(wanted)
-                    started = self._put(wanted, lambda _held: ready)
-                    if started is not None:
-                        self.supervisor.start(started)
+                    self._taken_in(wanted, ready)
+        except OSError as error:
+            self._note(wanted, _not_fetched(error))
+            self.say("[%s] could not be fetched anew: %s" % (wanted, error))
         finally:
             with self._guard:
                 self._fetching.discard(wanted)
+
+    def _taken_in(self, wanted: PaperId, ready: Paper) -> None:
+        """Put what was fetched in the place of what the paper's server has open."""
+        self.supervisor.stop(wanted)
+        try:
+            replace_checkout(self.folders, wanted, self._fresh(wanted))
+            self._put(wanted, lambda held: _fetched_into(held, ready))
+        finally:
+            if (paper := self.paper(wanted)) is not None:
+                self.supervisor.start(paper)
+
+    def _note(self, wanted: PaperId, why: CannotDo) -> None:
+        """Have the list say for a while why a fetching anew came to nothing."""
+        self._notes[wanted] = (time.monotonic() + NOTE_FOR, why)
 
     def remove(self, wanted: PaperId, allow: Callable[[Paper], bool]) -> CannotDo | None:
         """Take a paper off the list when allow says so. Its pins and its id stay, a checkout the home made goes."""
@@ -558,16 +606,58 @@ class PaperDesk:
     def _later(self, work: Callable[..., None], wanted: PaperId, *args: object) -> None:
         """Do work on a paper in a thread of its own, after whatever is being done to that paper."""
         lock = self._lock_of(wanted)
+        with self._guard:
+            self._working += 1
 
         def run() -> None:
             """Wait for the paper's turn."""
-            with lock:
-                work(wanted, *args)
+            try:
+                with lock:
+                    work(wanted, *args)
+            except Exception as error:  # noqa: BLE001 - nobody waits for this thread: the list has to say it
+                self._went_wrong(wanted, error)
+            finally:
+                with self._guard:
+                    self._working -= 1
 
         threading.Thread(target=run, name="limn-desk-" + wanted, daemon=True).start()
 
+    def _went_wrong(self, wanted: PaperId, error: Exception) -> None:
+        """Log a fault. A paper that was being fetched has failed, and can be tried again; the list may be what cannot be
+        written, so this run of the home remembers it."""
+        self.say("[%s] something went wrong: %s: %s" % (wanted, type(error).__name__, error))
+        paper = self.paper(wanted)
+        if paper is not None and type(paper.standing) is Connecting:
+            why = _not_fetched(error)
+            self._broken[wanted] = Failed(why.reason, why.words)
 
-def _served_by(name: str) -> CannotDo:
+
+def _fetched_into(held: Paper, ready: Paper) -> Paper:
+    """held with what fetching its repository told: somebody may have changed the rest meanwhile."""
+    return replace(held, source=ready.source, title=ready.title)
+
+
+def _not_fetched(error: Exception) -> CannotDo:
+    """A fetching that ended in a fault of this machine."""
+    match error:
+        case OSError(errno=errno.ENOSPC):
+            return CannotDo(ReasonCode("disk_full"), Words("디스크에 남은 자리가 없습니다."))
+        case Exception():
+            return CannotDo(ReasonCode("clone_failed"), Words("저장소를 받지 못했습니다: %s" % error))
+
+
+def _counted_from(paper: Paper) -> CannotDo:
+    """A manuscript whose pins are there, counted from another folder than the one that was named."""
+    match paper.source:
+        case FolderSource(folder=folder):
+            place = str(folder)
+        case GithubSource(name=name):
+            place = name
+    words = "이 원고의 핀은 %s 를 기준으로 남아 있습니다. 그 폴더로 다시 더하세요." % place
+    return CannotDo(ReasonCode("another_folder"), Words(words))
+
+
+def served_by(name: str) -> CannotDo:
     """Another instance of this account serves the manuscript."""
     words = "이 원고는 이 서버의 다른 Limn(%s)이 열고 있습니다. 옮기려면 서버에서: limn home import %s" % (name, name)
     return CannotDo(ReasonCode("claimed_elsewhere"), Words(words))

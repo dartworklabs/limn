@@ -122,6 +122,15 @@ def _loopback_address(instance: str) -> str:
     return "http://127.0.0.1:%s" % port if port and port.isascii() and port.isdigit() else "<base>"
 
 
+def _with_what_address(instance: str | None) -> str:
+    """Where the base address of the line with the token comes from: a home has one for each of its papers."""
+    if instance is None:
+        return ""
+    if env_get(config_file(instance), "KIND") == "home":
+        return " with a paper's address: what `limn url %s` prints, then p/<paper>" % instance
+    return " with the address that `limn snippet %s` prints" % instance
+
+
 def _print_new_token(state: Path, instance: str | None, entry: TokenRow, plain: str) -> int:
     """`limn token create` without --save: print the token just created, this once. One that could not be printed is
     revoked again, since nobody holds it."""
@@ -136,8 +145,7 @@ def _print_new_token(state: Path, instance: str | None, entry: TokenRow, plain: 
         "limn: this is the only time the token is shown; only its hash is stored. Give it to the agent%s, e.g.\n"
         "        export LIMN_TOKEN=<the token above>\n"
         '        curl -s -H "Authorization: Bearer $LIMN_TOKEN" <base>/pins.md\n'
-        "      A running server accepts it on the next request."
-        % (" with the address that `limn snippet %s` prints" % instance if instance else ""),
+        "      A running server accepts it on the next request." % _with_what_address(instance),
         file=sys.stderr,
     )
     return 0

@@ -22,6 +22,7 @@ STATUS: Mapping[str, int] = {
     "github_unreachable": 502,
     "starting": 503,
     "crashed": 503,
+    "cannot_start": 503,
 }
 
 NOBODY = (
@@ -40,6 +41,7 @@ PAGES: Mapping[str, tuple[str, str]] = {
     ),
     "starting": ("논문을 준비하고 있습니다", "잠시 뒤 저절로 다시 엽니다."),
     "crashed": ("이 논문을 지금 열 수 없습니다", "논문 목록에서 다시 시작할 수 있습니다."),
+    "cannot_start": ("이 논문을 지금 열 수 없습니다", "논문 목록에서 다시 시작할 수 있습니다."),
     "not_found": ("없는 논문입니다", "목록에서 빠졌거나 주소가 잘못되었습니다."),
 }
 AGAIN = 3  # seconds until a page of a paper that is starting looks again, and the Retry-After of every 503
@@ -61,7 +63,7 @@ def refusal_page(e: HTTPError, lang: str, messages: Messages) -> str:
     _kind, params = e.page or ("", {})
     texts = PAGES.get(e.reason, ("열 수 없습니다 ({code})", ""))
     head, hint = (ui_text(words, lang, messages, **{**params, "code": e.code}) for words in texts)
-    detail = str(e.body.get("error") or "") if e.reason == "crashed" or e.reason not in PAGES else ""
+    detail = str(e.body.get("error") or "") if e.reason in ("crashed", "cannot_start") or e.reason not in PAGES else ""
     other = "en" if lang == "ko" else "ko"
     links = [] if e.code in (401, 403) else [_link("/", ui_text("논문 목록", lang, messages))]
     links.append(_link("?lang=" + other, "English" if other == "en" else "한국어"))

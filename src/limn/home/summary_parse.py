@@ -10,7 +10,8 @@ from limn.platform.values import is_int
 
 @dataclass(frozen=True)
 class Summary:
-    """One paper now. updated and by are the version on screen's, cover its first page's image below the paper's address.
+    """One paper now. updated and by are the version on screen's, cover its first page's image below the paper's address,
+    opens whether there is something to read: a Markdown document has no pages.
     phase is the running build's, failed why the last one made no PDF (empty when it did), sync the reason why the
     remote is not followed (empty when it is). review is by login."""
 
@@ -20,6 +21,7 @@ class Summary:
     updated: str | None
     by: str | None
     cover: str | None
+    opens: bool
     building: bool
     phase: str
     failed: str
@@ -71,6 +73,7 @@ def summary_in(answer: object) -> Summary | None:
         updated=_moment(answer.get("updated")),
         by=_text(answer.get("by")),
         cover=_text(answer.get("cover")),
+        opens=answer.get("opens") is True or _text(answer.get("cover")) is not None,
         building=answer.get("building") is True,
         phase=(_text(build.get("phase")) or "") if is_object(build) else "",
         failed=_failure(answer.get("last_build")),

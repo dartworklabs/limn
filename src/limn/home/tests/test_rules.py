@@ -106,3 +106,14 @@ def test_a_server_that_keeps_dying_waits_longer_and_is_then_left() -> None:
     assert waits == [rules.RestartAfter(rules.Seconds(s)) for s in (1, 2, 4, 8)]
     assert rules.after_death([*deaths, rules.Seconds(40)]) == rules.GiveUp()
     assert rules.after_death([*deaths, rules.Seconds(700)]) == rules.RestartAfter(rules.Seconds(1))
+
+
+def test_one_file_is_one_paper_whichever_folder_was_named() -> None:
+    """Two papers of one manuscript would split its pins. Two manuscripts of one folder are two."""
+    wide = paper("wide", FolderSource(Path("/srv/heat"), False), main="paper/main.tex")
+    papers = Papers((wide,))
+    assert rules.paper_of(papers, FolderSource(Path("/srv/heat/paper"), True), MainFile("main.tex")) is wide
+    assert rules.paper_of(papers, FolderSource(Path("/srv/heat"), False), MainFile("main.tex")) is None
+    assert rules.paper_of(papers, github("example/heat"), MainFile("paper/main.tex")) is None
+    assert rules.counts_from_elsewhere(wide, FolderSource(Path("/srv/heat/paper"), False))
+    assert not rules.counts_from_elsewhere(wide, FolderSource(Path("/srv/heat"), True))

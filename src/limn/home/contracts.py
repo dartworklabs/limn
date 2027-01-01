@@ -22,6 +22,7 @@ class CannotLaunch:
     """Why a paper's server is not started at all, such as documents another server is named for."""
 
     words: Words
+    reason: ReasonCode = ReasonCode("cannot_start")
 
 
 Launch: TypeAlias = Callable[[Paper], Launched | CannotLaunch]
@@ -44,6 +45,7 @@ class Stopped:
     """The server is not started again until a person asks. words says why, and is empty for one nobody started."""
 
     words: Words
+    reason: ReasonCode = ReasonCode("crashed")
 
 
 Condition: TypeAlias = Starting | Listening | Stopped

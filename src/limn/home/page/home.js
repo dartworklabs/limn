@@ -175,6 +175,12 @@ function readCondition(entry) {
   return new Ready(entry);
 }
 
+/** The folders that hold a file, the nearest first and '.' for all of it last. @param {string} path */
+function foldersAbove(path) {
+  const names = path.split('/').slice(0, -1);
+  return [...names.map((_, n) => names.slice(0, names.length - n).join('/')), '.'];
+}
+
 /** One line of the list. */
 class Paper {
   /** @param {Record<string, unknown>} entry */
@@ -184,6 +190,8 @@ class Paper {
     this.local = asText(entry.source) === 'folder';
     this.place = asKnownText(this.local ? entry.folder : entry.repository);
     this.title = asKnownText(entry.title) || this.place || asText(entry.main);
+    this.folders = foldersAbove(asText(entry.main));
+    this.buildRoot = asKnownText(entry.build_root); // '' for one whose documents each have their own
     this.condition = readCondition(entry);
     this.updated = asKnownText(entry.updated);
     this.by = asKnownText(entry.by);
@@ -209,6 +217,7 @@ class Home {
       sources = asRecord(body.sources),
       backup = asRecord(body.backup);
     const picture = asKnownText(me.picture);
+    this.utcOffset = typeof body.utc_offset === 'number' ? body.utc_offset : null;
     this.login = asText(me.login);
     this.name = asKnownText(me.name) || this.login;
     this.role = asText(me.role);
@@ -357,9 +366,14 @@ function toast(text) {
   toastTimer = setTimeout(() => (place.textContent = ''), 5000);
 }
 
-/** Ask before something that cannot be taken back. @param {string} title @param {string} text @param {string} action */
-function confirmed(title, text, action) {
+/**
+ * Ask before something that cannot be taken back, or that needs a choice made first.
+ * @param {string} title @param {string} text @param {string} action @param {Node | null} [choices]
+ */
+function confirmed(title, text, action, choices = null) {
   const sheet = dialog('ask');
+  box('ask-choices').replaceChildren(...(choices ? [choices] : []));
+  button('ask-yes').className = choices ? 'strong' : 'danger';
   box('ask-title').textContent = title;
   box('ask-text').textContent = text;
   button('ask-yes').textContent = action;
@@ -409,10 +423,18 @@ document.addEventListener('keydown', (event) => {
 // ---------------------------------------------------------------- times
 
 const DAY = 24 * 60 * 60000;
-/** @param {string} stamp 'YYYY-MM-DD HH:MM:SS' @returns {Date | null} */
+/**
+ * The moment of a stamp, which is written in the server's time.
+ * @param {string} stamp 'YYYY-MM-DD HH:MM:SS' @returns {Date | null}
+ */
 function dateOf(stamp) {
   const found = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)/.exec(stamp);
-  return found && new Date(+found[1], +found[2] - 1, +found[3], +found[4], +found[5]);
+  if (!found) return null;
+  const [year, month, day, hour, minute] = [+found[1], +found[2] - 1, +found[3], +found[4], +found[5]];
+  const ahead = home ? home.utcOffset : null;
+  return ahead === null
+    ? new Date(year, month, day, hour, minute)
+    : new Date(Date.UTC(year, month, day, hour, minute - ahead));
 }
 /** How many midnights ago a time was. @param {Date} date */
 function daysAgo(date) {
@@ -444,7 +466,8 @@ function ago(stamp) {
 function atTime(stamp) {
   const date = dateOf(stamp);
   if (!date) return '';
-  const time = stamp.slice(11, 16),
+  const two = (/** @type {number} */ n) => String(n).padStart(2, '0'),
+    time = two(date.getHours()) + ':' + two(date.getMinutes()),
     days = daysAgo(date);
   if (days === 0) return say('오늘 {time}', { time });
   return days === 1 ? say('어제 {time}', { time }) : dayName(date) + ' ' + time;
@@ -533,9 +556,11 @@ function newsOf(paper) {
   else if (condition instanceof Failed) {
     notes.append(warning(condition.trouble.sentence(say('논문을 연결하지 못했습니다.'))));
     if (paper.may.retry) actions.append(actionButton(paper, 'retry', say('다시 시도'), true));
+    const folder = folderButton(paper);
+    if (folder) actions.append(folder);
     if (paper.may.remove) actions.append(actionButton(paper, 'remove', say('빼기')));
   } else if (condition instanceof Stopped) {
-    notes.append(warning(condition.stoppedBy.sentence(say('이 논문의 서버가 여러 번 꺼져 멈췄습니다.'))));
+    notes.append(warning(condition.stoppedBy.sentence(say('이 논문의 서버가 멈췄습니다.'))));
     if (paper.may.restart) actions.append(actionButton(paper, 'restart', say('다시 시작'), true));
   } else {
     if (condition.starting) notes.append(make('p', { class: 'note' }, say('논문을 여는 중입니다')));
@@ -833,16 +858,50 @@ function take(about, list) {
   if (first && papers) box('list-state').textContent = say('논문 {n}편', { n: papers.length });
 }
 
-/** Ask for something to be done to a paper. @param {Paper} paper @param {PaperAction} action */
-async function actOn(paper, action) {
+/**
+ * Ask for something to be done to a paper.
+ * @param {Paper} paper @param {PaperAction} action @param {Record<string, unknown>} [more] what the request says besides
+ */
+async function actOn(paper, action, more = {}) {
   const key = paper.id + '/' + action;
   if (asking.has(key)) return;
   asking.add(key);
   drawList();
-  const outcome = await ask(`/api/papers/${encodeURIComponent(paper.id)}/${action}`, {});
+  const outcome = await ask(`/api/papers/${encodeURIComponent(paper.id)}/${action}`, more);
   asking.delete(key);
   if (!(outcome instanceof Answer)) toast(failure(outcome));
   await refresh();
+}
+
+/** Build a paper from another folder, which the person chooses among those that hold it. @param {Paper} paper */
+async function chooseFolder(paper) {
+  let chosen = paper.buildRoot;
+  const choices = make('div', { class: 'box', role: 'radiogroup', 'aria-labelledby': 'ask-title' });
+  for (const folder of paper.folders)
+    choices.append(
+      option('root', folder, folder === '.' ? say('전체') : folder, '', '', folder === chosen, false, () => {
+        chosen = folder;
+      }),
+    );
+  const yes = await confirmed(
+    say('어느 폴더로 PDF를 만들까요?'),
+    say('원고가 읽는 그림과 파일을 모두 담은 폴더를 고르세요. 넓게 고르면 만들 때마다 더 많은 파일을 복사합니다.'),
+    say('이 폴더로 다시 시도'),
+    choices,
+  );
+  if (yes) await actOn(paper, 'retry', { build_root: chosen });
+}
+
+/** The button that offers another folder where the PDF did not build and there is one; null elsewhere. @param {Paper} paper */
+function folderButton(paper) {
+  const { condition } = paper,
+    unbuilt = condition instanceof Failed && condition.trouble.code === 'build_failed';
+  if (!unbuilt || !paper.may.retry || !paper.buildRoot || paper.folders.length < 2) return null;
+  return make(
+    'button',
+    { 'data-key': paper.id + '/folder', click: () => void chooseFolder(paper) },
+    say('빌드 폴더 바꾸기'),
+  );
 }
 
 /** Take a paper off the list, once the person has said so. @param {Paper} paper */
@@ -1123,7 +1182,7 @@ function drawAdd() {
               '아직 고를 수 있는 저장소나 폴더가 없습니다. 서버 관리자가 아래 명령 가운데 하나를 먼저 실행해야 합니다.',
             ),
           ),
-          commandLine(say('GitHub 저장소를 읽을 토큰 넣기'), 'limn home github add'),
+          commandLine(say('GitHub 저장소를 읽을 토큰 넣기'), 'limn home github add <owner>'),
           commandLine(say('이 서버의 폴더 허용하기'), 'limn home roots add <folder>'),
         ]),
   );
@@ -1342,6 +1401,7 @@ function drawProgress() {
           'div',
           { class: 'act' },
           make('button', { 'data-key': 'progress/list', click: leaveAdd }, say('목록으로')),
+          folderButton(paper),
           trouble && paper.may.retry ? actionButton(paper, 'retry', say('다시 시도'), true) : null,
         ),
       ),

@@ -189,7 +189,7 @@ status_home() { # status_home <name>, after load: the part of limn status that a
     esac
     home_address
     say "  address      ${HOME_ADDRESS:-(unknown: set ADDRESS in $C_FILE)}$(serve_allowed_for "$C_AUTH" && printf '  (serve: %s)' "$(serve_state "$C_TS_PORT")")"
-    say "  papers       $(home_papers "$C_STATE_DIR") — limn home papers $n"
+    say "  papers       $(home_papers "$C_STATE_DIR") — limn home papers --home $n"
     say "  data         $C_STATE_DIR"
     say "  config       $C_FILE"
     say "  log          journalctl --user -u $(unit_of "$n")"

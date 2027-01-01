@@ -85,7 +85,8 @@ class Former:
 @dataclass(frozen=True)
 class Paper:
     """One paper. serve_args is what an imported instance served besides its main file (documents, pairs, label), and
-    inside the folder of the repository that was its manuscript folder, which its pins count paths from."""
+    inside the folder of the repository that was its manuscript folder, which its pins count paths from. instance is the
+    one it came from, whose own config goes on naming the same manuscript."""
 
     id: PaperId
     standing: Standing
@@ -98,6 +99,7 @@ class Paper:
     serve_args: tuple[ServeArg, ...] = ()
     former: Former | None = None
     inside: Inside = field(default_factory=lambda: Inside("."))
+    instance: InstanceName | None = None
     unknown: Unknown = field(default_factory=lambda: Unknown({}))
 
 

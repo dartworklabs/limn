@@ -38,13 +38,15 @@ def commit_made(manuscript: Path, head: str) -> Made:
     return Made(at, by[:200]) if rc == 0 else Made("", "")
 
 
-def first_page(meta: Mapping[str, object]) -> str | None:
-    """The path of the first page's image in the build on screen, below the paper's own address; None before a build."""
+def first_page(meta: Mapping[str, object], doc: str | None = None) -> str | None:
+    """The path of the first page's image in the build on screen, below the paper's own address; None before a build, and
+    for a document that has no pages. doc is the key of a document other than the first."""
     pages = meta["pages"]
     first = pages[0] if is_list(pages) and pages else None
     if not is_object(first):
         return None
-    return "pages/%s/%s" % (quote(str(meta["pages_build"])), quote(str(first["name"])))
+    path = "pages/%s/%s" % (quote(str(meta["pages_build"])), quote(str(first["name"])))
+    return path if doc is None else "%s?doc=%s" % (path, quote(doc, safe=""))
 
 
 @dataclass
@@ -84,10 +86,16 @@ class HomeSummary:
         builds = [self.builds.summary(doc, self.state, self.dpi) for doc in self.docs]
         meta = builds[0].meta
         made = self._updated(meta)
+        pages = [
+            first_page(build.meta, doc.key if number else None)
+            for number, (doc, build) in enumerate(zip(self.docs, builds, strict=True))
+        ]
+        cover = next((page for page in pages if page is not None), None)
         return {
             "updated": made.at or None,
             "by": made.by or None,
-            "cover": first_page(meta),
+            "cover": cover,
+            "opens": cover is not None or any(doc.renders_in_browser for doc in self.docs),
             "building": any(build.brief["building"] is True for build in builds),
             "build": meta["build"],
             "last_build": meta["last_build"],

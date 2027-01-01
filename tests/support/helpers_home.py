@@ -43,6 +43,7 @@ def paper(name: str, **fields: object) -> dict[str, object]:
         "url": "/p/%s/" % name,
         "title": name.replace("-", " ").title(),
         "main": "paper/main.tex",
+        "build_root": "paper",
         "source": "github",
         "repository": "example/" + name,
         "branch": "main",
@@ -131,6 +132,7 @@ class Stub:
         self.home: dict[str, object] = {
             "version": "0.9.0",
             "address": "https://limn.example.ts.net",
+            "utc_offset": time.localtime().tm_gmtoff // 60,
             "me": {"login": "alice@example.com", "name": "Alice", "role": "owner", "picture": None},
             "can": {"add": True, "access": True, "connect": True},
             "sources": {"github": True, "folders": True},

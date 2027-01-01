@@ -454,8 +454,8 @@ limn url papers
 1. `init` puts you on the list as the owner, and starts the server as a user service that restarts after a failure.
    Use your own Tailscale login. On a computer of your own, add `--auth local` and nobody else can open it.
 2. `github add` asks for a [fine-grained token](https://github.com/settings/personal-access-tokens/new) of that user or
-   organization with read access to **Contents** and **Metadata**, and shows the repositories it opens. Editors can
-   connect every one of them, so choose the repositories when you make the token.
+   organization with read access to **Contents** and **Metadata**, and asks before it keeps one, showing the
+   repositories it opens. Editors can connect every one of them, so choose the repositories when you make the token.
 3. Open the address, choose **Add paper**, then a repository and its main file. Limn fetches it, makes the PDF and
    looks for new commits every minute. Code and manuscript may be in one repository.
 4. Let people in under **Settings** → **Access** of any paper, or with `limn member add papers bob@example.com --role editor`.

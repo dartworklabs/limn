@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from limn.home.contracts import CannotLaunch, Launched
+from limn.home.contracts import CannotDo, CannotLaunch, Launched
 from limn.home.supervisor_service import python_command
 from limn.home.values import FolderSource, GithubSource, Paper, PaperId, ServeArg, Words
 from limn.platform.files import atomic_write
@@ -61,12 +61,12 @@ class HomeFacts:
 
 @dataclass(frozen=True)
 class Launcher:
-    """Starts a paper's server. claimed answers why another server has the manuscript, or None; settle puts the home's
+    """Starts a paper's server. taken answers why the manuscript is another server's, or None; settle puts the home's
     settings into a checkout it fetched."""
 
     folders: Folders
     facts: HomeFacts
-    claimed: Callable[[Paper], str | None]
+    taken: Callable[[Paper], CannotDo | None]
     settle: Callable[[GithubSource, Path], bool]
     command: Command = python_command
 
@@ -80,8 +80,8 @@ class Launcher:
                 return CannotLaunch(Words("받은 저장소의 설정을 쓸 수 없습니다: %s" % manuscript))
             case GithubSource() | FolderSource():
                 pass
-        if (claimed := self.claimed(paper)) is not None:
-            return CannotLaunch(Words(claimed))
+        if (taken := self.taken(paper)) is not None:
+            return CannotLaunch(taken.words, taken.reason)
         socket, launch = self.folders.run / (paper.id + ".sock"), self.folders.run / (paper.id + ".json")
         if len(str(socket).encode()) > SOCKET_PATH_MAX:
             return CannotLaunch(Words("소켓 경로가 너무 깁니다: %s" % socket))
