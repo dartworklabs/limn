@@ -115,6 +115,11 @@ class RunConfig:
         return self.state if self.home is None else self.home.access
 
     @property
+    def listed_only(self) -> bool:
+        """Whether nobody comes in who is not in people.json: a home's people are always a list."""
+        return self.home is not None
+
+    @property
     def provider(self) -> AuthProvider:
         """How the people of this server are known: its own identity provider, or the home's."""
         if self.home is not None:

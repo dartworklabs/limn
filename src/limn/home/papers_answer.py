@@ -1,0 +1,149 @@
+"""One line of GET /api/papers: what is stored of a paper and what its server says now, for the person who asks
+(docs/handbook/home.md, §HTTP)."""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+from limn.home.contracts import Condition, Listening, Starting, Stopped
+from limn.home.rules import Row, in_order
+from limn.home.summary_parse import Summary
+from limn.home.values import Connecting, Failed, FolderSource, GithubSource, Moment, Paper, PaperId, Ready, Removed
+
+Json = dict[str, object]
+
+# Why a repository's new commits do not come in, as the page's own reasons: the watch's reason, then ours and the words.
+NOT_FOLLOWED: Mapping[str, tuple[str, str]] = {
+    "diverged": ("diverged", "저장소의 이력이 바뀌어 새 내용을 가져올 수 없습니다. 다시 받으세요."),
+    "fetch_failed": ("github_unreachable", "GitHub에서 새 내용을 확인하지 못하고 있습니다."),
+    "fetch_timeout": ("github_unreachable", "GitHub에서 새 내용을 확인하지 못하고 있습니다."),
+    "no_upstream": ("repository_not_found", "연결된 브랜치를 저장소에서 찾을 수 없습니다."),
+}
+HELD_UP = ("sync_blocked", "새 내용을 가져오지 못하고 있습니다.")
+NO_PDF = "PDF를 만들지 못했습니다: %s"
+
+
+@dataclass(frozen=True)
+class Reader:
+    """Who reads the list."""
+
+    login: str
+    edits: bool
+    owns: bool
+
+
+@dataclass(frozen=True)
+class Seen:
+    """One paper with how its server is doing and what it last said; summary is None when it did not answer."""
+
+    paper: Paper
+    condition: Condition
+    summary: Summary | None
+
+
+def _place(paper: Paper) -> Json:
+    """Where the manuscript is."""
+    match paper.source:
+        case GithubSource(name=name, branch=branch):
+            return {"source": "github", "repository": name, "branch": branch, "folder": None}
+        case FolderSource(folder=folder):
+            return {"source": "folder", "repository": None, "branch": None, "folder": str(folder)}
+
+
+def _trouble(reason: str | None, words: str | None) -> Json:
+    """Why something is as it is."""
+    return {"reason": reason, "error": words}
+
+
+def _standing(seen: Seen) -> Json:
+    """state, step, answering, stopped and why. A paper that never had a PDF and whose build failed is one that could not
+    be connected: the person who added it has to do something."""
+    fixed: Json = {"step": None, "answering": False, "stopped": False, **_trouble(None, None)}
+    match seen.paper.standing:
+        case Connecting():
+            return {**fixed, "state": "connecting", "step": "fetch"}
+        case Failed(reason=reason, words=words):
+            return {**fixed, "state": "failed", **_trouble(reason, words)}
+        case Removed() | Ready():
+            pass
+    match seen.condition:
+        case Stopped(words=words):
+            return {**fixed, "state": "ready", "stopped": True, **_trouble("crashed", words or "꺼져 있습니다.")}
+        case Starting() | Listening():
+            pass
+    summary = seen.summary
+    if summary is None:
+        return {**fixed, "state": "ready"}
+    if summary.cover is not None:
+        return {**fixed, "state": "ready", "answering": True}
+    if summary.failed and not summary.building:
+        return {**fixed, "state": "failed", "answering": True, **_trouble("build_failed", NO_PDF % summary.failed)}
+    step = "link" if summary.phase == "render" else "build"
+    return {**fixed, "state": "ready", "answering": True, "step": step}
+
+
+def _sync(summary: Summary | None) -> Json | None:
+    """Why the repository's new commits do not come in."""
+    if summary is None or not summary.sync:
+        return None
+    reason, words = NOT_FOLLOWED.get(summary.sync, HELD_UP)
+    return {**_trouble(reason, words), "diverged": summary.sync == "diverged"}
+
+
+def may_remove(paper: Paper, reader: Reader, pins: int | None) -> bool:
+    """Whether reader may take paper off the list: an owner, or who added it while it has no pin. pins is None when
+    nobody knows."""
+    return reader.owns or (reader.edits and paper.added_by == reader.login and pins == 0)
+
+
+def known_pins(seen: Seen) -> int | None:
+    """How many pins the paper has: none when its server never ran, None when that cannot be told."""
+    match seen.paper.standing:
+        case Connecting() | Failed():
+            return 0
+        case Ready() | Removed():
+            return None if seen.summary is None else seen.summary.pins
+
+
+def paper_answer(seen: Seen, reader: Reader) -> Json:
+    """One line of the list."""
+    paper, summary = seen.paper, seen.summary
+    standing = _standing(seen)
+    url = "/p/%s/" % paper.id
+    fetched = type(paper.source) is GithubSource and type(paper.standing) is Ready
+    return {
+        "id": paper.id,
+        "url": url,
+        "title": paper.title,
+        "main": paper.main,
+        **_place(paper),
+        **standing,
+        "updated": None if summary is None else summary.updated,
+        "by": None if summary is None else summary.by,
+        "review": 0 if summary is None else summary.review.get(reader.login, 0),
+        "open": 0 if summary is None else summary.open,
+        "cover": None if summary is None or summary.cover is None else url + summary.cover,
+        "building": summary is not None and summary.building,
+        "stale": summary is not None and summary.cover is not None and bool(summary.failed),
+        "sync": _sync(summary),
+        "can": {
+            "retry": reader.edits and standing["state"] == "failed",
+            "restart": reader.edits and standing["stopped"] is True,
+            "refetch": reader.edits and fetched,
+            "remove": may_remove(paper, reader, known_pins(seen)),
+        },
+    }
+
+
+def papers_answer(every: Sequence[Seen], reader: Reader) -> Json:
+    """GET /api/papers."""
+    lines = {seen.paper.id: paper_answer(seen, reader) for seen in every}
+    rows = [_row(seen, reader) for seen in every]
+    return {"papers": [lines[PaperId(wanted)] for wanted in in_order(rows)]}
+
+
+def _row(seen: Seen, reader: Reader) -> Row:
+    """What decides the paper's place."""
+    summary = seen.summary
+    waits = summary is not None and summary.review.get(reader.login, 0) > 0
+    updated = seen.paper.added_at if summary is None or summary.updated is None else Moment(summary.updated)
+    return Row(seen.paper.id, waits, updated)
