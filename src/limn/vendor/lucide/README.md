@@ -63,3 +63,10 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 1. `npm pack lucide-static@<new version>` and copy the elements inside `<svg>` of the icons listed above into `LUCIDE` again. Some icons were renamed (e.g. `alert-triangle` → `triangle-alert`, `help-circle` → `circle-question-mark`); use the new names.
 2. Replace `LICENSE` with the new package's and update the version and sha256 above.
 3. When adding or removing icons, update `LUCIDE_VERSION`, the table above and `LUCIDE` together. The regression tests (`FrontendIcons`) check that the three agree.
+
+## The home's own icons
+
+`limn home`'s page (`src/limn/home/page/index.html`) draws its icons from a sprite of its own, in the same outlines as the
+viewer's. Three of them stand on no screen of the viewer, so the table above does not list them: `ellipsis` (a paper's other
+actions), `folder` (a paper from a folder of this server) and `git-branch` (a paper from a repository).
+`src/limn/home/tests/test_page_answer.py` holds the page to this.
