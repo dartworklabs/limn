@@ -391,7 +391,10 @@ class PaperControls(PapersBase):
     def test_an_open_pin_copies_a_request_that_names_the_paper(self):
         """[에이전트에 부탁] copies the paper's address and the pin's number in the viewer's language."""
         number = self.pin("a", "문장을 줄여 줘")
-        said = {"ko": "%s/p/a/ 의 %d번 핀을 처리해 줘", "en": "Please handle pin #%d at %s/p/a/"}
+        said = {
+            "ko": "%s/p/a/ 의 %d번 핀을 처리해 줘 (방법은 `limn skill` 실행)",
+            "en": "Please handle pin #%d at %s/p/a/ (run `limn skill` to see how)",
+        }
         for lang, filled in (("ko", (self.origin, number)), ("en", (number, self.origin))):
             with self.subTest(lang=lang):
                 tab = self.visit("/p/a/?lang=" + lang, permissions=["clipboard-read", "clipboard-write"])

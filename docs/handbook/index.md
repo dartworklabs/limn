@@ -88,6 +88,7 @@ Limn을 처음 쓴다면 [사용 안내서](../README.ko.md)에서 [첫 핀 남�
 | `package.json`, `package-lock.json`, `tsconfig.json`, `tools/strict_ratchet.py`, `tools/strict-baseline.json`, `src/limn/viewer/types/*` | 뷰어 JS 타입 검사 도구와 그 설정·선언(서버와 휠에 들어가지 않는다) | 검사 범위·도구 버전·전역 선언 변경 | viewer.md, verification.md |
 | `pyproject.toml`, `uv.lock`, `.github/workflows/*`, `.github/dependabot.yml` | 지원 Python·의존성·수집/패키징·병렬 실행·정적 게이트·CI 액션 고정과 갱신 | 실행 환경·검증 구성 변경 | architecture.md, verification.md, workflow.md |
 | `skills/limn/**` | 에이전트 절차 계약(영어). `SKILL.md`는 모든 핀에 쓰는 절차, `references/`는 핀 종류·상황별 절차 | 에이전트 행동 규칙 변경. 글을 고치면 그 SHA-256을 `src/limn/administration/skill_editions.txt`에 더한다 | api.md, instances.md |
+| `src/limn/administration/skill_stub.md` | `limn connect`가 두는 안내 파일. 설명은 `skills/limn/SKILL.md`와 같다 | 스킬의 설명 변경. 고치면 그 SHA-256을 `skill_stub_editions.txt`에 더한다 | instances.md |
 | `docs/handbook/book.json`, `tools/handbook-publish/*` | Handbook 출판 설정과 출판기 | 폰트·도구 버전·출판기 교체 | verification.md |
 <!-- handbook-filemap:end -->
 

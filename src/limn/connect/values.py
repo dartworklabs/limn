@@ -13,6 +13,8 @@ FileName = NewType("FileName", str)
 PaperId = NewType("PaperId", str)
 Repository = NewType("Repository", str)  # owner/name on GitHub, in lower case
 TokenText = NewType("TokenText", str)
+ReleaseText = NewType("ReleaseText", str)
+ReleaseNumber = NewType("ReleaseNumber", int)
 
 _OWN_PORT: dict[Scheme, PortNumber] = {"http": PortNumber(80), "https": PortNumber(443)}
 
@@ -68,6 +70,17 @@ class Checkout:
 
     repository: Repository
     here: PurePosixPath
+
+
+@dataclass(frozen=True, order=True)
+class Release:
+    """A released version of limn. A later one is the greater."""
+
+    numbers: tuple[ReleaseNumber, ReleaseNumber, ReleaseNumber]
+
+    def text(self) -> ReleaseText:
+        """The version as its tag names it, without the v."""
+        return ReleaseText("%d.%d.%d" % self.numbers)
 
 
 @dataclass(frozen=True)

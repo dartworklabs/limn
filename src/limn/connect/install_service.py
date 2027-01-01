@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+SOURCE = "git+https://github.com/dartworklabs/limn@v%s"  # never by its name alone: another limn has that on PyPI
+
 
 def installed_command() -> str | None:
     """The `limn` that other programs of this account find, or None. One in the environment this program runs in does not
@@ -20,7 +22,7 @@ def installed_command() -> str | None:
 
 def install_command(version: str) -> tuple[str, ...]:
     """The command that installs this version of limn for the account."""
-    return ("uv", "tool", "install", "git+https://github.com/dartworklabs/limn@v%s" % version)
+    return ("uv", "tool", "install", SOURCE % version)
 
 
 def may_ask() -> bool:
@@ -34,9 +36,23 @@ def agreed(question: str) -> bool:
     return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
+def uv_command() -> str | None:
+    """The uv of this account, or None. uvx names the one that started this program."""
+    return os.environ.get("UV") or shutil.which("uv")
+
+
+def chose_here(here: Path) -> bool:
+    """Ask on the terminal where the agent skill goes: whether in the project `here` alone. Enter takes the other."""
+    print("Where should your agents have the Limn skill?", file=sys.stderr)
+    print("  1  everywhere on this computer", file=sys.stderr)
+    print("  2  only in this project (%s)" % here, file=sys.stderr)
+    print("1 or 2 [1]: ", end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip() == "2"
+
+
 def run_install(command: tuple[str, ...]) -> bool:
     """Run the installation with its output on the terminal, and say whether it succeeded."""
-    uv = os.environ.get("UV") or shutil.which(command[0])  # uvx names the uv that started it
+    uv = uv_command()
     if uv is None:
         return False
     try:

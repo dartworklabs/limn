@@ -61,9 +61,9 @@
 | `limn member add`·`list`·`role`·`remove <이름> …` | `people.json`의 멤버와 역할을 고친다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn wait <이름>` · `limn wait --url <주소>` `[--quiet <분>] [--timeout <분>] [--json]` | 에이전트가 맡을 핀이 생기고 사람이 손을 멈출 때까지 기다린다. 아래 '핀 기다리기' 절 |
 | `limn home <명령> …` | 여러 논문을 한 주소에서 여는 홈을 만들고 다룬다. 명령은 [home.md](home.md) §관리자 명령 |
-| `limn connect <주소> --code <코드> [--device <이름>] [--mcp] [--no-skill]` · `limn connect --list` · `limn connect --forget <주소>` | 이 컴퓨터의 에이전트를 홈에 연결하고, 연결한 홈을 보고, 연결을 지운다. 아래 '홈에 연결하기' 절 |
+| `limn connect <주소> --code <코드> [--device <이름>] [--mcp] [--skill all\|here\|none]` · `limn connect --list` · `limn connect --forget <주소>` | 이 컴퓨터의 에이전트를 홈에 연결하고, 연결한 홈을 보고, 연결을 지운다. 아래 '홈에 연결하기' 절 |
 | `limn mcp` | 연결한 홈의 핀을 MCP 도구로 내주는 서버. 에이전트 프로그램이 표준 입출력으로 띄운다. 아래 '홈에 연결하기' 절 |
-| `limn skill [references/<이름>.md]` | 설치한 판의 에이전트 스킬을 네트워크 없이 출력한다. 인자가 없으면 `SKILL.md`, 그 글이 링크한 참조 파일의 경로를 주면 그 파일이다. `--install <폴더> [--force]`를 주면 스킬 전체(`SKILL.md`와 `references/`)를 그 폴더에 쓴다. 쓰기 전에 모든 파일을 먼저 본다. Limn이 펴낸 적 있는 글이면 이전 판의 파일로 보고 바꾼다. 누가 고친 파일이 하나라도 있으면 `--force` 없이는 아무것도 쓰지 않고, 폴더·`references`·파일 가운데 하나라도 심볼릭 링크면 `--force`로도 쓰지 않고 알린다. 스킬에 없는 파일은 그대로 둔다. 저장소의 `AGENTS.md`나 에이전트 설정은 고치지 않는다. 흔히 쓰는 폴더의 스킬은 서버가 새 판으로 바꾼다(§설치한 스킬은 서버를 따라간다). 0.4.98·0.4.99의 `--lang en\|ko`는 받되 무시한다 |
+| `limn skill [references/<이름>.md]` | 에이전트 스킬을 출력한다. 연결한 홈 가운데 이 컴퓨터보다 새 판이 있으면 그 판의 글이고(§에이전트가 읽는 스킬), 아니면 설치한 판의 글이다. 인자가 없으면 `SKILL.md`, 그 글이 링크한 참조 파일의 경로를 주면 그 파일이다. `--install <폴더> [--force]`를 주면 설치한 판의 스킬 전체(`SKILL.md`와 `references/`)를 그 폴더에 쓴다. 쓰기 전에 모든 파일을 먼저 본다. Limn이 펴낸 적 있는 글이면 이전 판의 파일로 보고 바꾼다. 누가 고친 파일이 하나라도 있으면 `--force` 없이는 아무것도 쓰지 않고, 폴더·`references`·파일 가운데 하나라도 심볼릭 링크면 `--force`로도 쓰지 않고 알린다. 스킬에 없는 파일은 그대로 둔다. 저장소의 `AGENTS.md`나 에이전트 설정은 고치지 않는다. 흔히 쓰는 폴더의 스킬은 서버가 새 판으로 바꾼다(§설치한 스킬은 서버를 따라간다). 0.4.98·0.4.99의 `--lang en\|ko`는 받되 무시한다 |
 | `limn para show`·`set`·`insert`·`delete`·`setup …` | HWP·Word 문서의 문단을 읽고 고친다([operations.md](operations.md) §문단 고치기) |
 | `limn serve` · `limn demo` | 원고 하나나 예제를 터미널에서 연다([operations.md](operations.md) §실행 인자) |
 | `limn migrate [--dry-run] [<이름> …]` | 예전 이름으로 설치한 인스턴스의 설정을 옮긴다. 옛 파일은 지우지 않는다 |
@@ -503,7 +503,7 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
 `limn skill --install`이나 내려받기로 설치한 스킬은 사본이라, 패키지만 바꾸면 옛 글로 남는다. 그래서 `limn serve`는 포트를 연 직후 그 계정의 `~/.claude/skills/limn`, `~/.codex/skills/limn`, `~/.agents/skills/limn`을 보고, 스킬이 있으면 자기 판으로 바꾼다. 업데이트가 켜진 인스턴스를 재시작하므로 업데이트한 사람이 따로 할 일이 없다. 켜진 인스턴스가 없거나 `--no-restart`로 업데이트했으면 다음에 서버를 시작할 때 바뀐다. 코드는 [`skill_refresh_service.py`](../../src/limn/administration/skill_refresh_service.py)다.
 
 - **Limn이 펴낸 글만 바꾼다.** 스킬 파일로 펴낸 모든 글의 SHA-256을 [`skill_editions.txt`](../../src/limn/administration/skill_editions.txt)에 담아 배포한다. 설치된 파일이 하나라도 목록에 없으면 누가 고친 것으로 보고 폴더 전체를 그대로 둔 채 서버 로그에 한 줄을 남긴다. 고친 글을 버리고 새 판을 받으려면 `limn skill --install <폴더> --force`를 실행한다.
-- **건드리지 않는 것.** 서버는 스킬이 없는 폴더에 새로 설치하지 않는다(`limn connect`는 한다. 아래 '홈에 연결하기' 절). 폴더나 `SKILL.md`가 심볼릭 링크면 관리하는 쪽에 맡기고, 끊긴 링크면 로그에 한 줄을 남긴다. 스킬에 없는 파일은 남긴다. 다른 폴더(논문 저장소의 `.claude/skills/` 등)와 다른 계정·다른 머신은 보지 않는다. 논문 저장소의 git 작업 트리를 서버가 바꾸지 않게 하기 위해서다. 그런 곳은 `limn skill --install <폴더>`를 다시 실행해 바꾼다.
+- **건드리지 않는 것.** 서버는 스킬이 없는 폴더에 새로 설치하지 않는다(`limn connect`는 한다. 아래 '홈에 연결하기' 절). `limn connect`가 둔 안내 파일은 사본으로 바꾸지 않는다(§에이전트가 읽는 스킬). 폴더나 `SKILL.md`가 심볼릭 링크면 관리하는 쪽에 맡기고, 끊긴 링크면 로그에 한 줄을 남긴다. 스킬에 없는 파일은 남긴다. 다른 폴더(논문 저장소의 `.claude/skills/` 등)와 다른 계정·다른 머신은 보지 않는다. 논문 저장소의 git 작업 트리를 서버가 바꾸지 않게 하기 위해서다. 그런 곳은 `limn skill --install <폴더>`를 다시 실행해 바꾼다.
 - **상위 폴더의 링크는 따라간다.** `~/.claude/skills`가 설정 저장소(dotfiles)로 가는 링크면 그 저장소의 사본이 새 판으로 바뀌어 커밋할 변경으로 보인다. 그 사본도 `limn skill --install`이 같은 경로로 쓴 것이기 때문이다. 원하지 않으면 `limn` 폴더 자체를 링크로 둔다.
 - **함께 켜지는 서버.** 여러 인스턴스가 동시에 재시작해도 같은 글을 쓰므로 폴더는 온전하다. 파일마다 바꾸기 직전에 다시 읽어, 그 사이 누가 저장한 글은 덮지 않는다.
 - **옛 서버는 새 스킬을 되돌리지 않는다.** 자기 목록에 없는 글이기 때문이다. 이전 판으로 되돌린 뒤 스킬도 되돌리려면 `--force`로 설치한다. API는 더하기만 하므로 옛 스킬은 새 서버에서도 동작한다.
@@ -659,9 +659,22 @@ limn connect --forget https://limn.example.ts.net
 
 - **코드를 토큰으로 바꾼다.** `POST /api/agents/redeem`에 코드와 기기 이름을 보내고, 받은 토큰을 이 계정만 읽는 파일에 둔다. 기기 이름은 `--device`이고, 없으면 호스트 이름의 첫 마디다. 홈마다 파일이 하나라서 다시 연결하면 그 홈의 토큰이 바뀐다. 코드는 한 번만 쓸 수 있으므로 토큰을 둘 수 있는 자리인지 먼저 보고, 그 자리를 git 작업 트리가 담으면 `limn token create --save`처럼 거절한다.
 - **보내는 곳.** `https`이거나 이 계정의 프로세스가 듣는 루프백 포트일 때만 보낸다. 프록시와 리다이렉트는 따르지 않는다. 토큰은 화면, 명령 인자, 환경 변수, 주소, 오류 글에 나오지 않는다.
-- **스킬.** `--no-skill`이 없으면 에이전트 스킬도 설치한다. `~/.claude`가 있으면 Claude Code의 폴더에, `~/.codex`가 있으면 Codex의 폴더에 두고, 둘 다 없으면 `~/.agents/skills/limn`에 둔다. 이미 있는 사본은 '설치한 스킬은 서버를 따라간다' 절의 규칙으로 새 판이 된다. 스킬을 두지 못해도 연결은 된 것이다.
+- **스킬.** 에이전트 스킬도 둔다. 어디에 둘지는 사용자가 고른다: 이 컴퓨터의 모든 폴더(`--skill all`), 지금 있는 프로젝트만(`--skill here`), 두지 않음(`--skill none`). 옵션이 없으면 터미널에서 한 번 묻는다. 에이전트가 이미 스킬을 찾는 자리이거나 물을 수 없으면 묻지 않고, 물을 수 없을 때는 모든 폴더다. 스킬을 두지 못해도 연결은 된 것이다. 무엇을 두는지는 아래 '에이전트가 읽는 스킬'에 있다.
 - **설치된 명령.** `uvx`로 한 번 돌린 사람의 컴퓨터에는 `limn` 명령이 남지 않는다. 그러면 같은 판을 설치하는 `uv tool install` 명령을 보이고, 터미널이면 물어본 뒤 대신 돌린다.
 - **`--forget`은 이 컴퓨터의 파일만 지운다.** 토큰 자체는 홈의 [내 에이전트]에서 끊는다.
+
+### 에이전트가 읽는 스킬
+
+`limn connect`가 두는 것은 스킬의 사본이 아니라 안내 파일 하나([`skill_stub.md`](../../src/limn/administration/skill_stub.md))다. 스킬과 같은 설명을 달아 에이전트가 같은 말에 찾고, 본문은 `limn skill`을 실행해 그 글을 따르라고만 한다. 판 번호도 주소도 없어서 낡지 않고, 프로젝트에 둔 것을 커밋해 공동 저자와 나눠도 된다.
+
+- **두는 자리.** 고른 폴더(홈 폴더나 프로젝트의 맨 위) 아래의 `.agents/skills/limn`이다. Codex를 비롯한 여러 에이전트가 이 폴더를 읽는다. Claude Code는 읽지 않으므로 `~/.claude`나 프로젝트의 `.claude`가 있으면 `.claude/skills/limn`에도 둔다. Limn이 펴낸 사본이 이미 있으면 안내 파일로 바꾸고, 누가 고친 것과 링크는 그대로 둔다.
+- **판 맞추기.** `limn skill`은 연결한 홈마다 `/api/version`을 묻는다. 가장 새 홈이 이 컴퓨터보다 새 판이면 그 판의 글을 낸다. 사용자가 할 일은 없고, `limn` 자체도 올리려면 `limn update`를 하라는 줄이 표준 오류에 붙는다. 명령이 스스로 `limn`을 바꾸지는 않는다. 그 컴퓨터에서 도는 서버가 있을 수 있기 때문이다.
+- **글은 홈이 주지 않는다.** 홈에서 받는 것은 숫자 셋뿐이다. 글은 GitHub에 펴낸 그 판의 패키지가 낸다(`uv tool run --from git+https://github.com/dartworklabs/limn@v<판> limn skill`). 에이전트는 스킬을 지시로 따르므로, 홈을 운영하는 사람이 연결한 모든 컴퓨터에 지시를 내릴 수 있게 하지 않는다. PyPI의 `limn`은 다른 프로그램이라 이름만으로 받지 않는다.
+- **새 글을 못 받으면** 이 컴퓨터에 있는 판의 글을 내고 그 사실을 한 줄로 알린다. 홈이 3초 안에 답하지 않으면 그 홈은 세지 않는다. API는 더하기만 하므로 옛 글도 새 홈에서 통한다.
+
+코드는 [`newer_skill_service.py`](../../src/limn/connect/newer_skill_service.py)와 [`skill_agents_service.py`](../../src/limn/administration/skill_agents_service.py)다. 안내 파일을 고치면 새 SHA-256을 [`skill_stub_editions.txt`](../../src/limn/administration/skill_stub_editions.txt)에 더하고 있던 줄은 남긴다. 출처: [ADR-0170](../adr/0170-an-agent-joins-with-a-code.md) D5–D6.
+
+### `limn mcp`
 
 `limn mcp`는 MCP 서버다. 핸드셰이크가 없는 현재 판을 따르고, `initialize`로 시작하는 이전 판의 클라이언트도 받는다. 받는 판의 목록은 [`mcp_parse.py`](../../src/limn/connect/mcp_parse.py)의 `SUPPORTED`다. 등록 명령은 `limn connect --mcp`가 보인다.
 

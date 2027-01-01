@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from limn.connect.address_parse import BadAddress, home_address
+from limn.connect.checkout_service import project_here
 from limn.connect.connect_service import (
     CodeRefused,
     Connected,
@@ -21,7 +22,7 @@ from limn.connect.connect_service import (
 )
 from limn.connect.home_answer_parse import NotAHome
 from limn.connect.home_call_service import AnswerLost, ForeignListener, HomeLine, NotReached, OwnListener
-from limn.connect.install_service import agreed, install_command, installed_command, may_ask, run_install
+from limn.connect.install_service import agreed, chose_here, install_command, installed_command, may_ask, run_install
 from limn.connect.links_store import Links, Unusable
 from limn.connect.values import HomeAddress
 from limn.platform.private_token import NoTokenFile, RefusedTokenFile, StoredToken
@@ -32,7 +33,9 @@ _CODE = re.compile(r"[!-~]{1,200}")
 DESCRIPTION = """\
 Connect the agents of this computer to a Limn home, which serves many papers from one address. In the home, [내 에이전트]
 (My agents) shows the command with a one-time code. The code is exchanged for a token, which is kept in a file only this
-account can read and is never printed. The agent skill is installed as well."""
+account can read and is never printed. The agent skill is installed as well: for every folder of this computer, or only
+for the project you are in. It is one small file that sends an agent to `limn skill`, and that prints the skill as the
+newest connected home knows it, so there is nothing to update."""
 
 MORE = """\
 A home is connected once for each computer; connecting again replaces its token. Several homes may be connected.
@@ -49,7 +52,8 @@ class ConnectTools:
     version: str
     own_listener: OwnListener
     token_refusal: TokenPlaceRefusal
-    install_skills: Callable[[], Sequence[str]]  # installs the agent skill, and says in lines what it did
+    has_skill: Callable[[Path], bool]  # whether agents find the skill under this home or project folder
+    install_skills: Callable[[Path], Sequence[str]]  # installs it there, and says in lines what it did
 
 
 class ConnectOptions(argparse.Namespace):
@@ -59,7 +63,7 @@ class ConnectOptions(argparse.Namespace):
     code: str | None = None
     device: str | None = None
     mcp: bool = False
-    no_skill: bool = False
+    skill: str | None = None
     list: bool = False
     forget: str | None = None
 
@@ -67,7 +71,8 @@ class ConnectOptions(argparse.Namespace):
 def parse_connect(argv: Sequence[str]) -> ConnectOptions:
     """The options of `limn connect`; wrong usage and --help exit through argparse."""
     parser = argparse.ArgumentParser(
-        usage="limn connect <address> --code <code> [--device NAME] [--mcp] [--no-skill]\n"
+        usage="limn connect <address> --code <code> [--device NAME] [--mcp]\n"
+        "                     [--skill all|here|none]\n"
         "       limn connect --list\n"
         "       limn connect --forget <address>\n"
         "       limn connect --mcp",
@@ -81,7 +86,12 @@ def parse_connect(argv: Sequence[str]) -> ConnectOptions:
     parser.add_argument(
         "--mcp", action="store_true", help="print how to register `limn mcp` with Claude Code and Codex"
     )
-    parser.add_argument("--no-skill", action="store_true", help="do not install the agent skill")
+    parser.add_argument(
+        "--skill",
+        choices=("all", "here", "none"),
+        help="where agents get the skill: everywhere on this computer, only in this project, or not at all "
+        "(default: asked on a terminal when there is none yet, and otherwise all)",
+    )
     parser.add_argument("--list", action="store_true", help="print each connected home and its token file")
     parser.add_argument("--forget", metavar="<address>", help="remove the token of a home from this computer")
     options = parser.parse_args(argv, ConnectOptions())
@@ -92,8 +102,8 @@ def parse_connect(argv: Sequence[str]) -> ConnectOptions:
         parser.error("connecting needs both the address of the home and --code <code>")
     if options.mcp and (options.list or options.forget is not None):
         parser.error("--mcp does not go with --list or --forget")
-    if not connecting and (options.device is not None or options.no_skill):
-        parser.error("--device and --no-skill only go with an address")
+    if not connecting and (options.device is not None or options.skill is not None):
+        parser.error("--device and --skill only go with an address")
     if options.code is not None and not _CODE.fullmatch(options.code):
         parser.error("the code is one word, as the home shows it")
     if options.device is not None and not _DEVICE.fullmatch(options.device):
@@ -142,9 +152,8 @@ def cmd_connect(argv: Sequence[str], tools: ConnectTools) -> int:
                 | ForeignListener()
             ):
                 return _refused(_why_not(outcome, home, device))
-        if not options.no_skill:
-            for said in tools.install_skills():
-                print(said)
+        for said in _skill_lines(options.skill, tools):
+            print(said)
         print("Now ask your agent, in the folder of a paper:")
         print('  "Check the Limn pins of this paper and work through them."')
     if options.mcp:
@@ -155,6 +164,31 @@ def cmd_connect(argv: Sequence[str], tools: ConnectTools) -> int:
         print("    codex mcp add limn -- limn mcp")
     _offer_install(tools.version)
     return 0
+
+
+def _skill_lines(asked: str | None, tools: ConnectTools) -> Sequence[str]:
+    """Install the skill where `asked` says, or else where the person says, and say what was done. Nobody is asked where
+    agents have it already, or where nobody could answer."""
+    if asked == "none":
+        return ()
+    try:
+        home = Path.home()
+    except RuntimeError as error:
+        return ("The agent skill was not installed: %s" % error,)
+    project = project_here()
+    if asked == "here":
+        return (
+            ("The agent skill was not installed: this folder is gone",)
+            if project is None
+            else tools.install_skills(project)
+        )
+    if asked is not None or project is None or project == home.resolve():
+        return tools.install_skills(home)
+    if tools.has_skill(home):
+        return tools.install_skills(home)
+    if tools.has_skill(project) or (may_ask() and chose_here(project)):
+        return tools.install_skills(project)
+    return tools.install_skills(home)
 
 
 def _refused(why: str) -> int:

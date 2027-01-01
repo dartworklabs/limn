@@ -30,3 +30,13 @@ def checkout_here() -> Checkout | NoCheckout:
     if repository is None or not here.is_relative_to(root):
         return NoCheckout()
     return Checkout(repository, PurePosixPath(here.relative_to(root).as_posix()))
+
+
+def project_here() -> Path | None:
+    """The top folder of the project the working directory is in: its git work tree, or else the directory itself. None
+    when the directory is gone."""
+    try:
+        here = Path.cwd().resolve()
+    except OSError:
+        return None
+    return next((at for at in (here, *here.parents) if (at / ".git").exists()), here)

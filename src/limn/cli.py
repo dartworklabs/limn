@@ -27,7 +27,7 @@ limn {version} — pin a spot in a manuscript PDF and get back the source lines
   limn demo [--ui-lang ko|en] [--keep <dir>]      open a sample document with pins; Ctrl+C deletes it
   limn wait <instance> [--quiet MIN] [--timeout MIN] [--json]
                                                   wait until pins are ready for an agent; also --url <address>
-  limn connect <address> --code <code> [--device NAME] [--mcp] [--no-skill] | --list | --forget <address>
+  limn connect <address> --code <code> [--skill all|here|none] [--device NAME] [--mcp] | --list | --forget <address>
                                                   connect the agents of this computer to a home of many papers
   limn mcp                                        give an agent the pins of connected papers as MCP tools
   limn home init <name> | import <instance> | add <folder> | papers | github | roots | backup | restore ...
@@ -36,7 +36,8 @@ limn {version} — pin a spot in a manuscript PDF and get back the source lines
   limn para show|set|insert|delete <document> ... | setup
                                                   show or change one paragraph of a HWP or Word document
   limn skill [references/<name>.md] | --install <dir> [--force]
-                                                  print the agent skill of this version, or write it into <dir>
+                                                  print the agent skill, as the newest connected home knows
+                                                  it, or write this version's into <dir>
   limn version                                    print the installed version
   limn auto-update allow-viewer INSTANCE PROVIDER LOGIN [LOGIN ...] | deny-viewer
   limn auto-update enable|disable|check|status     manage hourly updates for this Linux account
@@ -129,7 +130,14 @@ def state_check(state: Path) -> list[str]:
 def serve_an_agent(cmd: str, args: Sequence[str]) -> int:
     """`limn wait`, `limn connect` or `limn mcp` -> exit status: what an agent's own computer runs to reach a server. An
     error is one `limn: ...` line and status 1, Ctrl+C status 130."""
-    from limn.administration import CliError, cmd_wait, config_dir, install_agent_skills, repository_refusal
+    from limn.administration import (
+        CliError,
+        cmd_wait,
+        config_dir,
+        has_agent_skill,
+        install_agent_skills,
+        repository_refusal,
+    )
     from limn.connect import ConnectTools, cmd_connect, cmd_mcp, connected_token
 
     config = config_dir()
@@ -138,7 +146,8 @@ def serve_an_agent(cmd: str, args: Sequence[str]) -> int:
             return cmd_wait(args, own_listener_for_token, partial(connected_token, config))
         if cmd == "mcp":
             return cmd_mcp(args, config, __version__, own_listener)
-        tools = ConnectTools(config, __version__, own_listener_for_token, repository_refusal, install_agent_skills)
+        refusal, listener = repository_refusal, own_listener_for_token
+        tools = ConnectTools(config, __version__, listener, refusal, has_agent_skill, install_agent_skills)
         return cmd_connect(args, tools)
     except (CliError, ValueError, OSError) as e:
         print(f"limn: {one_reason(e)}", file=sys.stderr)
@@ -289,10 +298,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return cmd_para(args[1:], set_up_office)
     if cmd == "skill":
-        from limn.administration import CliError, cmd_skill
+        from limn.administration import CliError, cmd_skill, config_dir
+        from limn.connect import newer_skill
 
         try:
-            return cmd_skill(args[1:])
+            return cmd_skill(args[1:], partial(newer_skill, config_dir(), __version__, own_listener_for_token))
         except (CliError, OSError) as e:
             print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1

@@ -472,7 +472,8 @@ limn url papers
 | Start, stop, update | `limn start papers`, `limn stop papers`, `limn update` |
 
 To connect an agent, choose **Connect agent** on the page of the home and run the command it shows on the computer where
-the agent works. It installs the skill and keeps a token there; with `--mcp` it also prints how to register the
+the agent works. It keeps a token there and asks whether your agents get the skill in every folder or only in this
+project. The skill follows the version of the home by itself. With `--mcp` the command also prints how to register the
 [MCP](https://modelcontextprotocol.io) server. On Linux without systemd run `limn home run`. On macOS a home runs with
 `--auth local` or behind your own login page (`--auth trusted-proxy`).
 
@@ -485,8 +486,8 @@ the source, and closes each pin with a note for a person to check.
 
 <img src="docs/assets/walkthrough/review.en.png" width="322" alt="A pin the agent closed: its reply and commit, the sentence before and after, and the Changes, Reply and Confirm buttons.">
 
-1. **Install the Limn skill.** The skill tells the agent how to read and close pins. For Claude Code,
-   run:
+1. **Install the Limn skill.** The skill tells the agent how to read and close pins. `limn connect` has done this for a
+   home. For an instance and Claude Code, run:
 
    ```bash
    limn skill --install ~/.claude/skills/limn

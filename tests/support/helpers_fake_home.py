@@ -74,6 +74,7 @@ class FakeHome:
     seen: list[Seen] = field(default_factory=list)
     instead: dict[str, Callable[[BaseHTTPRequestHandler], None]] = field(default_factory=dict)  # path -> another answer
     address: str = ""
+    version: str = "0.0.1"
 
     def answer(self, asked: Seen) -> Reply:
         """The status and the JSON body of one request."""
@@ -81,6 +82,8 @@ class FakeHome:
             return self.redeem(asked.body)
         if asked.headers.get("authorization", "").removeprefix("Bearer ") not in self.tokens:
             return 401, {"error": "토큰이 맞지 않습니다.", "reason": "bad_token"}
+        if (asked.method, asked.path) == ("GET", "/api/version"):
+            return 200, {"name": "limn", "version": self.version}
         if (asked.method, asked.path) == ("GET", "/api/papers"):
             return 200, {"papers": self.papers}
         parts = asked.path.split("/")

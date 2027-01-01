@@ -4,7 +4,7 @@ An installed skill is a copy, so an update of limn alone leaves it at the old te
 is start the new server, so a server that has started brings the copies in the usual agent folders to its own version.
 It replaces only text limn itself published, which `skill_editions.txt` lists by digest. A file somebody edited, a
 symbolic link and a folder without the skill stay as they are. An older server does not know a newer version's text
-and therefore never takes a copy back.
+and therefore never takes a copy back. A folder that holds the stub (skill_service.STUB) keeps to the stub.
 """
 
 import contextlib
@@ -15,7 +15,16 @@ from pathlib import Path
 
 from limn.administration import skill_service
 from limn.administration.instance_config_store import CliError
-from limn.administration.skill_service import ENTRY, ChangedMeanwhile, install_skill, published_editions, read_skill
+from limn.administration.skill_service import (
+    ENTRY,
+    ChangedMeanwhile,
+    digest,
+    install_skill,
+    published_editions,
+    read_skill,
+    read_stub,
+    stub_editions,
+)
 
 # Where Claude Code, Codex and the agents that share ~/.agents look for a skill named limn, under the home folder.
 AGENT_FOLDERS = (".claude/skills/limn", ".codex/skills/limn", ".agents/skills/limn")
@@ -45,6 +54,14 @@ def refresh_skill(folder: Path, files: dict[str, bytes], editions: frozenset[str
         return "kept the agent skill in %s: %s" % (folder, error)
 
 
+def holds_stub(folder: Path, stubs: frozenset[str]) -> bool:
+    """Whether the skill in folder is the stub of some version. One that cannot be read is not."""
+    try:
+        return digest((folder / ENTRY).read_bytes()) in stubs
+    except OSError:
+        return False
+
+
 def updated(folder: Path, written: int) -> str | None:
     """What to say of a folder after `written` files were written to it."""
     return "updated the agent skill in %s to this version" % folder if written else None
@@ -65,10 +82,12 @@ def refresh_installed_skills() -> None:
         return
     try:
         files, editions, home = read_skill(), published_editions(), Path.home()
+        stub, stubs = read_stub(), stub_editions()
     except (CliError, OSError, RuntimeError) as error:  # RuntimeError: this account has no home folder
         say("installed agent skills were not checked: %s" % error)
         return
     for name in AGENT_FOLDERS:
-        said = refresh_skill(home / name, files, editions)
+        folder = home / name
+        said = refresh_skill(folder, stub if holds_stub(folder, stubs) else files, editions)
         if said is not None:
             say(said)

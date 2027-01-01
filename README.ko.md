@@ -463,10 +463,10 @@ limn url papers
 | 핀 되살리기 | `limn home restore <파일>` |
 | 켜기, 끄기, 업데이트 | `limn start papers`, `limn stop papers`, `limn update` |
 
-에이전트를 연결하려면 홈 화면에서 **에이전트 연결**을 누르고, 나온 명령을 에이전트를 쓰는 컴퓨터에서 실행합니다. 스킬을
-설치하고 그 컴퓨터에 토큰을 둡니다. `--mcp`를 더하면 [MCP](https://modelcontextprotocol.io) 서버를 등록하는 명령도 보여
-줍니다. systemd가 없는 Linux에서는 `limn home run`을 씁니다. macOS에서는 `--auth local`이나 회사의 로그인 페이지
-뒤(`--auth trusted-proxy`)에서 씁니다.
+에이전트를 연결하려면 홈 화면에서 **에이전트 연결**을 누르고, 나온 명령을 에이전트를 쓰는 컴퓨터에서 실행합니다. 그
+컴퓨터에 토큰을 두고, 스킬을 모든 폴더에 둘지 이 프로젝트에만 둘지 묻습니다. 스킬은 홈의 버전을 저절로 따라갑니다.
+`--mcp`를 더하면 [MCP](https://modelcontextprotocol.io) 서버를 등록하는 명령도 보여 줍니다. systemd가 없는 Linux에서는
+`limn home run`을 씁니다. macOS에서는 `--auth local`이나 회사의 로그인 페이지 뒤(`--auth trusted-proxy`)에서 씁니다.
 
 자세한 내용은 [핸드북의 홈 장](docs/handbook/home.md)에 있습니다.
 
@@ -477,8 +477,8 @@ Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있�
 
 <img src="docs/assets/walkthrough/review.ko.png" width="322" alt="에이전트가 닫은 핀입니다. 답글과 커밋, 이전과 이후 문장이 나오고 아래에 변경 보기, 답글, 확인 버튼이 있습니다.">
 
-1. **Limn 스킬을 설치합니다.** 스킬에는 에이전트가 핀을 읽고 닫는 방법이 적혀 있습니다. Claude Code라면
-   다음 명령을 실행합니다.
+1. **Limn 스킬을 설치합니다.** 스킬에는 에이전트가 핀을 읽고 닫는 방법이 적혀 있습니다. 홈이라면
+   `limn connect`가 이미 했습니다. 인스턴스이고 Claude Code를 쓴다면 다음 명령을 실행합니다.
 
    ```bash
    limn skill --install ~/.claude/skills/limn

@@ -37,7 +37,10 @@ if TYPE_CHECKING:
         run_pairs as run_pairs,
         served_files as served_files,
     )
-    from .skill_agents_service import install_agent_skills as install_agent_skills
+    from .skill_agents_service import (
+        has_agent_skill as has_agent_skill,
+        install_agent_skills as install_agent_skills,
+    )
     from .skill_refresh_service import refresh_installed_skills as refresh_installed_skills
     from .skill_service import cmd_skill as cmd_skill
     from .state_folder_application import state_troubles as state_troubles
@@ -77,6 +80,7 @@ __all__ = [
     "config_dir",
     "docs_of",
     "earlier_lines",
+    "has_agent_skill",
     "install_agent_skills",
     "migrate_main",
     "pick_documents",
@@ -115,6 +119,7 @@ _EXPORTS = {
     "doc_start_line": ("serve_documents", "doc_start_line"),
     "CliError": ("instance_config_store", "CliError"),
     "config_dir": ("instance_config_store", "config_dir"),
+    "has_agent_skill": ("skill_agents_service", "has_agent_skill"),
     "install_agent_skills": ("skill_agents_service", "install_agent_skills"),
     "repository_refusal": ("token_files", "repository_refusal"),
     "cmd_member": ("members", "cmd_member"),

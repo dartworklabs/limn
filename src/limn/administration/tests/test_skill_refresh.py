@@ -39,6 +39,8 @@ def package(administration: Path) -> None:
     """Give a folder what the wheel carries beside the skill code: this version's skill and the list of editions, to
     which the OLD texts are added as an earlier version's."""
     shutil.copytree(SKILL, administration / "skill")
+    for name in (skill_service.STUB, skill_service.STUB_EDITIONS):
+        shutil.copy(skill_service.HERE / name, administration / name)
     listed = (skill_service.HERE / skill_service.EDITIONS).read_text()
     (administration / skill_service.EDITIONS).write_text(listed + "".join(digest(t) + "\n" for t in OLD.values()))
 
@@ -77,6 +79,19 @@ def test_a_skill_with_an_edited_file_is_kept_whole_and_named(home, capsys, name)
     assert said.count("\n") == 1
     assert str(folder / name) in said
     assert "--force" in said
+
+
+def test_a_stub_stays_a_stub_and_an_earlier_one_is_brought_to_this_versions(home, capsys):
+    """It sends the agent to `limn skill`, and a copy in its place would grow old."""
+    stubs = skill_service.HERE / skill_service.STUB_EDITIONS
+    stubs.write_text(stubs.read_text() + digest(b"earlier stub") + "\n")
+    folder = put(home / AGENT_FOLDERS[0], {"SKILL.md": b"earlier stub"})
+    refresh_installed_skills()
+    assert contents(folder) == skill_service.read_stub()
+    capsys.readouterr()
+    refresh_installed_skills()
+    assert contents(folder) == skill_service.read_stub()
+    assert capsys.readouterr().err == ""
 
 
 def test_an_account_without_the_skill_gets_none(home, capsys):

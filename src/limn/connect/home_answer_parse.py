@@ -7,12 +7,22 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from limn.connect.address_parse import paper_id
-from limn.connect.values import AgentToken, HomeAddress, KnownPaper, PaperAt, Repository, TokenText
+from limn.connect.values import (
+    AgentToken,
+    HomeAddress,
+    KnownPaper,
+    PaperAt,
+    Release,
+    ReleaseNumber,
+    Repository,
+    TokenText,
+)
 from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text
 
 _loads: Callable[[bytes], object] = json.loads
 _TOKEN = re.compile(r"limn_[A-Za-z0-9_-]{16,400}")
+_RELEASE = re.compile(r"([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})", re.ASCII)
 _SHOWN = ("state", "step", "answering", "stopped", "error", "open", "review", "updated", "building", "stale")
 
 
@@ -70,6 +80,21 @@ def redeem_answer(body: bytes) -> Redeemed | NotAHome:
     if not is_text(token) or not _TOKEN.fullmatch(token):
         return NotAHome()
     return Redeemed(AgentToken(TokenText(token)), one_line(answer.get("name")) or one_line(answer.get("login")))
+
+
+def release(text: str) -> Release | None:
+    """The released version that `text` is, or None for anything else, a version between two releases among it."""
+    found = _RELEASE.fullmatch(text)
+    if found is None:
+        return None
+    return Release((ReleaseNumber(int(found[1])), ReleaseNumber(int(found[2])), ReleaseNumber(int(found[3]))))
+
+
+def version_answer(body: bytes) -> Release | None:
+    """The answer of GET /api/version."""
+    answer = json_answer(body)
+    version = answer.get("version") if is_object(answer) and answer.get("name") == "limn" else None
+    return release(version) if is_text(version) else None
 
 
 def papers_answer(body: bytes, home: HomeAddress) -> tuple[ListedPaper, ...] | NotAHome:

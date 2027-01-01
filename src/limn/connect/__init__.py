@@ -8,13 +8,15 @@ if TYPE_CHECKING:
     from .connect_command_service import ConnectTools as ConnectTools, cmd_connect as cmd_connect
     from .links_store import connected_token as connected_token
     from .mcp_service import cmd_mcp as cmd_mcp
+    from .newer_skill_service import newer_skill as newer_skill
 
-__all__ = ["ConnectTools", "cmd_connect", "cmd_mcp", "connected_token"]
+__all__ = ["ConnectTools", "cmd_connect", "cmd_mcp", "connected_token", "newer_skill"]
 
 _EXPORTS = {
     "ConnectTools": ("connect_command_service", "ConnectTools"),
     "cmd_connect": ("connect_command_service", "cmd_connect"),
     "cmd_mcp": ("mcp_service", "cmd_mcp"),
+    "newer_skill": ("newer_skill_service", "newer_skill"),
     "connected_token": ("links_store", "connected_token"),
 }
 

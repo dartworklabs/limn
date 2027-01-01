@@ -1,45 +1,51 @@
-"""Install the agent skill where the agents of this account look for it, for a command that connects them to a server."""
+"""Put the agent skill where agents look for it, for a command that connects this computer to a server: under the user's
+home folder for every folder of the computer, or under a project's top folder for that project alone.
+
+What is put there is the stub (skill_service.STUB). It names `limn skill` and no version, so it never has to be brought
+up to date, and a project may keep it in its repository.
+"""
 
 from pathlib import Path
 
 from limn.administration.instance_config_store import CliError
 from limn.administration.skill_refresh_service import AGENT_FOLDERS, refresh_skill
-from limn.administration.skill_service import ENTRY, install_skill, published_editions, read_skill
+from limn.administration.skill_service import ENTRY, install_skill, published_editions, read_stub
 
 CLAUDE, CODEX, SHARED = AGENT_FOLDERS
 
 
-def folders_without(home: Path) -> tuple[Path, ...]:
-    """Where the skill is missing under the home folder: with Claude Code and with Codex, for each that this account
-    uses, and in the shared folder when it uses neither. Codex reads the shared folder too."""
-    there = {name for name in AGENT_FOLDERS if (home / name / ENTRY).exists() or (home / name).is_symlink()}
-    wanted: list[str] = []
-    if (home / ".claude").is_dir():
+def has_agent_skill(root: Path) -> bool:
+    """Whether some agent finds a skill named limn under root, whoever put it there."""
+    return any((root / name / ENTRY).exists() or (root / name).is_symlink() for name in AGENT_FOLDERS)
+
+
+def folders_without(root: Path) -> tuple[Path, ...]:
+    """Where the skill is missing under root: in the folder that agents share, unless Codex has one of its own, which
+    would then list it twice; and in Claude Code's, which does not read the shared one, when this account uses it."""
+    there = {name for name in AGENT_FOLDERS if (root / name / ENTRY).exists() or (root / name).is_symlink()}
+    wanted = [] if CODEX in there else [SHARED]
+    if (root / ".claude").is_dir() or (Path.home() / ".claude").is_dir():
         wanted.append(CLAUDE)
-    if (home / ".codex").is_dir() and SHARED not in there:
-        wanted.append(CODEX)
-    if not wanted and not there:
-        wanted.append(SHARED)
-    return tuple(home / name for name in wanted if name not in there)
+    return tuple(root / name for name in wanted if name not in there)
 
 
-def install_agent_skills() -> tuple[str, ...]:
-    """Install the skill for each agent of this account that lacks it and bring the copies that are there to this
-    version. What was done, and what could not be, in lines for a person; nothing here fails the caller's command. A
+def install_agent_skills(root: Path) -> tuple[str, ...]:
+    """Put the stub in each agent's folder under root that lacks the skill, and in the place of a copy that limn itself
+    published. What was done, and what could not be, in lines for a person; nothing here fails the caller's command. A
     copy that somebody edited and one behind a link stay as they are."""
     try:
-        files, editions, home = read_skill(), published_editions(), Path.home()
-    except (CliError, OSError, RuntimeError) as error:  # RuntimeError: this account has no home folder
+        stub, editions, missing = read_stub(), published_editions(), folders_without(root)
+    except (OSError, RuntimeError) as error:  # RuntimeError: this account has no home folder
         return ("The agent skill was not installed: %s" % error,)
     said: list[str] = []
-    for folder in folders_without(home):
+    for folder in missing:
         try:
-            install_skill(files, folder, force=False, editions=editions)
-            said.append("Installed the agent skill in %s." % folder)
+            if install_skill(stub, folder, force=False, editions=editions):  # 0: a link made it the folder before
+                said.append("Installed the agent skill in %s." % folder)
         except (CliError, OSError) as error:
             said.append("The agent skill was not installed in %s: %s" % (folder, error))
     for name in AGENT_FOLDERS:
-        changed = refresh_skill(home / name, files, editions)
+        changed = refresh_skill(root / name, stub, editions)
         if changed is not None:
             said.append(changed[:1].upper() + changed[1:])
     return tuple(said)
