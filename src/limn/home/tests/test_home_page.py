@@ -262,12 +262,12 @@ class AnotherZone(HomeTestCase):
     """A reader in another time zone than the server's."""
 
     def test_times_are_the_moments_they_were_whatever_zone_the_reader_is_in(self):
-        now = datetime.now(timezone.utc)
         self.stub.home["utc_offset"] = 540
-        seoul = (now + timedelta(hours=9) - timedelta(minutes=12)).strftime("%Y-%m-%d %H:%M:%S")
-        self.stub.papers = [paper("heat-pump", updated=seoul)]
-        self.stub.home["backup"] = {"at": seoul, "error": None, "same_disk": False}
         for zone in ("America/New_York", "Asia/Seoul"):
+            now = datetime.now(timezone.utc)  # for each page anew: a busy machine takes a while for one
+            seoul = (now + timedelta(hours=9) - timedelta(minutes=12)).strftime("%Y-%m-%d %H:%M:%S")
+            self.stub.papers = [paper("heat-pump", updated=seoul)]
+            self.stub.home["backup"] = {"at": seoul, "error": None, "same_disk": False}
             page = self.open(timezone_id=zone)
             self.expect(self.row(page, "heat-pump")).to_contain_text("12분 전")
             here = (now - timedelta(minutes=12)).astimezone(ZoneInfo(zone)).strftime("%H:%M")
