@@ -443,7 +443,7 @@ other branches.
 A **home** is one server for all the papers of a lab. You set it up once. After that people open one address, add a
 paper in the browser, choose one and review it, and their agents work at the same address. Each paper keeps its own
 pins. It needs [Docker](https://docs.docker.com/get-started/get-docker/), since a home builds papers only in containers,
-and one list of people for all papers: whoever is on it sees every paper.
+and keeps one list of people. They see every paper, except those you open to chosen people only.
 
 ```bash
 limn home init papers --owner alice@example.com
@@ -458,7 +458,9 @@ limn url papers
    repositories it opens. Editors can connect every one of them, so choose the repositories when you make the token.
 3. Open the address, choose **Add paper**, then a repository and its main file. Limn fetches it, makes the PDF and
    looks for new commits every minute. Code and manuscript may be in one repository.
-4. Let people in under **Settings** → **Access** of any paper, or with `limn member add papers bob@example.com --role editor`.
+4. Let people in under **People**, or with `limn member add papers bob@example.com --role editor`. To show a paper to some
+   of them only, open its **···** menu and choose **Who can see it**. Nobody else finds it in the list. A group saves you
+   from choosing the same people again.
 
 | Task | Command |
 | --- | --- |

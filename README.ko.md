@@ -434,8 +434,8 @@ systemd와 Tailscale을 쓰는 Linux에서는 원고마다 이름을 붙여 **�
 
 **홈**은 연구실의 모든 논문을 여는 서버 하나입니다. 한 번 설치하면 사람들은 주소 하나를 열어 브라우저에서 논문을 더하고
 골라서 검토하고, 에이전트도 같은 주소로 일합니다. 핀은 논문마다 따로 보관합니다. 홈은 논문을 컨테이너에서만 빌드하므로
-[Docker](https://docs.docker.com/get-started/get-docker/)가 필요합니다. 명단은 모든 논문에 하나이고, 명단에 있는 사람은
-모든 논문을 봅니다.
+[Docker](https://docs.docker.com/get-started/get-docker/)가 필요합니다. 명단은 모든 논문에 하나입니다. 명단에 있는 사람은
+모든 논문을 보고, 고른 사람만 보게 할 논문은 따로 정합니다.
 
 ```bash
 limn home init papers --owner alice@example.com
@@ -450,8 +450,9 @@ limn url papers
    연결할 수 있으므로, 토큰을 만들 때 저장소를 고르세요.
 3. 주소를 열어 **논문 추가**를 누르고 저장소와 원고 파일을 고릅니다. Limn이 저장소를 받아 PDF를 만들고, 1분마다 새 커밋을
    확인합니다. 계산 코드와 원고가 한 저장소에 있어도 됩니다.
-4. 아무 논문에서나 **설정** → **접근 관리**를 열어 사람을 들입니다. `limn member add papers bob@example.com --role editor`로도
-   됩니다.
+4. **사람**을 열어 사람을 들입니다. `limn member add papers bob@example.com --role editor`로도 됩니다. 일부만 볼 논문은 그
+   논문의 **···**에서 **볼 수 있는 사람**을 고릅니다. 다른 사람의 목록에는 나오지 않습니다. 자주 함께 고르는 사람은
+   그룹으로 묶어 둡니다.
 
 | 할 일 | 명령 |
 | --- | --- |
