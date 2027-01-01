@@ -21,6 +21,7 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 
 from limn.builds import manuscript_copy_service as service, sealed_copy_service as sealed
 from limn.builds.manuscript_copy_service import ManuscriptCopyError, copy_manuscript
+from limn.platform import files
 
 SECRET = "a token of another paper"
 
@@ -339,6 +340,22 @@ def test_a_file_or_folder_swapped_for_a_link_while_it_is_copied_brings_nothing(d
             assert SECRET not in desk.reaches()
     finally:
         end()
+
+
+def test_the_folder_of_a_settled_paper_swapped_for_a_link_while_it_is_copied_brings_nothing(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+):
+    """A pull may put a link to another paper in the place of the paper's own folder, just before the copy opens it."""
+    monkeypatch.setattr(files, "_held_roots", {desk.src})
+    desk.src.rename(desk.src.parent / "aside")
+    desk.src.symlink_to(desk.other)
+    with pytest.raises(ManuscriptCopyError):
+        desk.copy()
+    assert SECRET not in desk.reaches()
+    desk.src.unlink()
+    (desk.src.parent / "aside").rename(desk.src)
+    desk.copy()
+    assert desk.holds() == PAPER
 
 
 def test_a_file_saved_while_it_is_copied_is_copied_as_it_was_saved(desk: Desk, monkeypatch: pytest.MonkeyPatch):

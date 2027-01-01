@@ -91,10 +91,11 @@ def manuscript_at(folder: Path, main: MainFile) -> Manuscript | None:
     """The manuscript main of folder; None when there is no such file, when it lies outside the folder, and when links
     lead the folder out of its repository (led_away)."""
     try:
-        here = folder.resolve()  # before the look: should a link come after it, nothing is found here
+        here = folder.resolve()  # the place that is looked at and read, should a link come or go meanwhile
+        settled = not led_away(folder) and folder.resolve() == here
     except (OSError, RuntimeError):
         return None
-    path = None if led_away(folder) else _inside(here, main)
+    path = _inside(here, main) if settled else None
     text = None if path is None else _text(path)
     if text is None:
         return None

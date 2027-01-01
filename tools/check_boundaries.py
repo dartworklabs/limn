@@ -134,6 +134,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "connected_token",
         "config_dir",
         "has_agent_skill",
+        "has_limns_skill",
         "install_agent_skills",
         "newer_skill",
         "repository_refusal",

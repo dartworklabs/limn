@@ -135,6 +135,7 @@ def serve_an_agent(cmd: str, args: Sequence[str]) -> int:
         cmd_wait,
         config_dir,
         has_agent_skill,
+        has_limns_skill,
         install_agent_skills,
         repository_refusal,
     )
@@ -147,7 +148,9 @@ def serve_an_agent(cmd: str, args: Sequence[str]) -> int:
         if cmd == "mcp":
             return cmd_mcp(args, config, __version__, own_listener)
         refusal, listener = repository_refusal, own_listener_for_token
-        tools = ConnectTools(config, __version__, listener, refusal, has_agent_skill, install_agent_skills)
+        tools = ConnectTools(
+            config, __version__, listener, refusal, has_agent_skill, has_limns_skill, install_agent_skills
+        )
         return cmd_connect(args, tools)
     except (CliError, ValueError, OSError) as e:
         print(f"limn: {one_reason(e)}", file=sys.stderr)

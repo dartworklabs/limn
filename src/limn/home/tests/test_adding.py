@@ -14,10 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from limn.home import adding_service, credential_run, manuscript_service
+from limn.home import adding_service, credential_run, launch_service, manuscript_service
 from limn.home.adding_service import Added
-from limn.home.contracts import Chosen, Listening, OtherHome, OtherInstance, Starting, Stopped
+from limn.home.contracts import CannotLaunch, Chosen, Listening, OtherHome, OtherInstance, Starting, Stopped
 from limn.home.github_store import add_token
+from limn.home.launch_service import LED_AWAY
 from limn.home.readers_service import Adder
 from limn.home.values import InstanceName, Login, MainFile, Origin, PaperId, PinsSeen
 from limn.platform.files import hold_exclusively
@@ -351,6 +352,34 @@ def test_a_folder_that_became_a_link_after_the_look_holds_no_manuscript(
 
     monkeypatch.setattr(manuscript_service, "led_away", looked)
     assert manuscript_service.manuscript_at(folder, MainFile("main.tex")) is None
+
+
+def test_a_link_that_stood_only_before_the_look_holds_no_manuscript(
+    home: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The link is there when the folder's place is taken and gone when it is looked at; nor does a server start on it."""
+    folder, other, was = home.manuscript("mine"), home.manuscript("other"), home.papers / "was"
+    added = home.home.desk.add_folder(folder, MainFile("main.tex"), Adder(Login(ALICE)))
+    assert type(added) is Added
+    settled(home, added.paper.id)
+
+    def looked(_folder: Path, *_names: str) -> bool:
+        """Put the real folder back, and find nothing wrong."""
+        folder.unlink()
+        was.rename(folder)
+        return False
+
+    def led() -> None:
+        """Put the link in the folder's place."""
+        folder.rename(was)
+        folder.symlink_to(other)
+
+    monkeypatch.setattr(manuscript_service, "led_away", looked)
+    led()
+    assert manuscript_service.manuscript_at(folder, MainFile("main.tex")) is None
+    monkeypatch.setattr(launch_service, "led_away", looked)
+    led()
+    assert home.home.supervisor._launch(added.paper) == CannotLaunch(LED_AWAY.words, LED_AWAY.reason)
 
 
 def test_the_repository_of_a_limited_folder_is_not_there_either(home: Bench) -> None:

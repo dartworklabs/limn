@@ -13,8 +13,9 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from unittest import mock
 
+from limn.platform import files
 from limn.platform.git import run_git
-from limn.revisions import comparison, comparison_spec, pathspec_service, window_service
+from limn.revisions import comparison, comparison_spec, git_service, pathspec_service, window_service
 
 from helpers import ps
 from helpers_access import AccessBase
@@ -284,3 +285,22 @@ class NamesOfFiles(AnyRepository):
         paths = pathspec_service.revision_scope(ps.APP.docs[0])[1]
         listed = run_git(["log", "--format=", "--name-only", "-z", "HEAD", "--", *paths], self.src, 10).stdout
         self.assertEqual(sorted(filter(None, listed.split("\0"))), sorted([*yes, "main.tex"]))
+
+
+class ASettledFolder(AnyRepository):
+    """The manuscript of a home's paper, whose place is settled at the start."""
+
+    def test_what_git_read_through_a_link_in_a_settled_folder_is_dropped(self):
+        """A pull put the link there while git ran: the history may be another paper's."""
+        self.init()
+        (head,) = self.commits(1)
+        asked = (["rev-parse", "HEAD"], self.src, 30, 1000)
+        place, aside = self.src, self.src.with_name("aside")
+        with mock.patch.object(files, "_held_roots", {place.resolve()}):
+            self.assertEqual(git_service.read_git(*asked), head.encode() + b"\n")
+            place.rename(aside)
+            place.symlink_to(aside)
+            self.assertIsNone(git_service.read_git(*asked))
+        self.assertEqual(git_service.read_git(*asked), head.encode() + b"\n")
+        place.unlink()
+        aside.rename(place)

@@ -85,7 +85,7 @@ class Launcher:
         if not manuscript.is_dir():
             return CannotLaunch(Words("원고 폴더가 없습니다: %s" % manuscript))
         real = manuscript.resolve()  # the server refuses any other, should a link come in between
-        if led_away(manuscript, paper.main, paper.build_root):
+        if led_away(manuscript, paper.main, paper.build_root) or manuscript.resolve() != real:
             return CannotLaunch(LED_AWAY.words, LED_AWAY.reason)
         match paper.source:
             case GithubSource() as source if not self.settle(source, self.folders.checkout(paper.id)):

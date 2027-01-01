@@ -28,13 +28,15 @@ from limn.platform.private_token import NoTokenFile, RefusedTokenFile, StoredTok
 
 _HOME_SAYS = 3.0  # seconds a home has to tell its version: an agent waits for the skill meanwhile
 _RELEASE_COMES = 90.0  # seconds for the release, which is fetched once and then kept by uv
+_TRIED = 2  # versions asked for: a home may tell one that was never released, and another home a real one
 _MOST = 400_000  # bytes of one file of the skill
 _ASKED = "LIMN_SKILL_AS_IT_IS"  # set for the release that is asked: it prints its own text
 
 
 def newer_skill(config: Path, version: str, own_listener: OwnListener, file: str) -> bytes | None:
-    """The text of `file` of the newest version among the homes this computer is connected to, or None when none is newer
-    than `version`, or that version's text cannot be had; then one line on stderr says so."""
+    """The text of `file` of the newest version among the homes this computer is connected to, or of the next one when that
+    version's text cannot be had. None when no home is newer than `version`, or no text came; then a line on stderr says
+    so."""
     own = release(version)
     if own is None or os.environ.get(_ASKED):
         return None
@@ -44,17 +46,25 @@ def newer_skill(config: Path, version: str, own_listener: OwnListener, file: str
         return None
     with ThreadPoolExecutor(max_workers=min(len(homes), 8)) as together:
         told = list(together.map(partial(_version_of, line, links), homes))
-    newest = max((one for one in told if one is not None), default=own)
-    if newest <= own:
+    newer = sorted({one for one in told if one is not None and one > own}, reverse=True)[:_TRIED]
+    if not newer:
         return None
-    text = _released(newest, file)
-    which = "this is the skill of %s" % newest.text() if text is not None else "the skill of that one did not come"
+    for one in newer:
+        text = _released(one, file)
+        if text is not None:
+            _tell(one, own, "this is the skill of %s" % one.text())
+            return text
+    _tell(newer[0], own, "the skill of that one did not come")
+    return None
+
+
+def _tell(theirs: Release, own: Release, which: str) -> None:
+    """One line on stderr about a home that is newer than this computer."""
     print(
         "limn: a connected home runs limn %s and this computer has %s; %s. The user can bring this computer to the newest "
-        "with: limn update" % (newest.text(), own.text(), which),
+        "with: limn update" % (theirs.text(), own.text(), which),
         file=sys.stderr,
     )
-    return text
 
 
 def _version_of(line: HomeLine, links: Links, home: HomeAddress) -> Release | None:

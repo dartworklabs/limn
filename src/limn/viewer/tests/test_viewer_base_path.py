@@ -392,8 +392,8 @@ class PaperControls(PapersBase):
         """[에이전트에 부탁] copies the paper's address and the pin's number in the viewer's language."""
         number = self.pin("a", "문장을 줄여 줘")
         said = {
-            "ko": "%s/p/a/ 의 %d번 핀을 처리해 줘 (방법은 `limn skill` 실행)",
-            "en": "Please handle pin #%d at %s/p/a/ (run `limn skill` to see how)",
+            "ko": "%s/p/a/ 의 %d번 핀을 처리해 줘 (방법은 `limn skill` 실행, limn이 없으면 https://github.com/dartworklabs/limn)",
+            "en": "Please handle pin #%d at %s/p/a/ (run `limn skill` to see how; without limn: https://github.com/dartworklabs/limn)",
         }
         for lang, filled in (("ko", (self.origin, number)), ("en", (number, self.origin))):
             with self.subTest(lang=lang):

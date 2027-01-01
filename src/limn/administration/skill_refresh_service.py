@@ -57,7 +57,8 @@ def refresh_skill(folder: Path, files: dict[str, bytes], editions: frozenset[str
 def holds_stub(folder: Path, stubs: frozenset[str]) -> bool:
     """Whether the skill in folder is the stub of some version. One that cannot be read is not."""
     try:
-        return digest((folder / ENTRY).read_bytes()) in stubs
+        entry = folder / ENTRY
+        return stat.S_ISREG(entry.stat().st_mode) and digest(entry.read_bytes()) in stubs
     except OSError:
         return False
 

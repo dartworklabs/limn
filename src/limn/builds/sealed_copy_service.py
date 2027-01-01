@@ -7,7 +7,7 @@ that is installed: rsync copies a link as it is, and decides by name what it the
 
 What is read is what was checked. Every folder is held open and every name in it opened below that folder without
 following a link, in the paper and in the copy, so a link put in the place of a checked file is refused and never read
-through or written through. The copy is written by the paper's code as well, which may have left links of its own there.
+through or written through. The paper's own folder is opened the same way where it is settled (hold_root). The copy is written by the paper's code as well, which may have left links of its own there.
 """
 
 import contextlib
@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from limn.builds.source_list_queries import BUILD_EXCLUDE_DIRS
-from limn.platform.files import in_folder
+from limn.platform.files import folder_below, in_folder
 
 DEPTH_MAX = 64  # folders in folders that are copied; each level holds two open folders of the whole server's
 CHUNK = 1 << 20  # bytes copied between two looks at the clock
@@ -44,7 +44,7 @@ def sealed_copy(src: Path, dest: Path, state: Path, keep: Sequence[str], seconds
 
     Raises OSError when a file cannot be read or written, and TimeoutError, which is one, past `seconds`."""
     until = time.monotonic() + seconds
-    with _opened(src, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC) as source, _opened(dest, FOLDER_FLAGS) as copy:
+    with folder_below(src, src) as source, _opened(dest, FOLDER_FLAGS) as copy:
         base = Path(os.path.realpath(src))
         closed = {_identity(os.fstat(copy))}
         with contextlib.suppress(FileNotFoundError):

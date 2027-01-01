@@ -524,6 +524,20 @@ def hold_root(root: Path) -> None:
     _held_roots.add(root)
 
 
+def _held(folder: Path) -> bool:
+    """Whether folder is, or is named below, a manuscript folder that is to stay where it is (hold_root)."""
+    return any(folder.is_relative_to(root) for root in _held_roots)
+
+
+def led_elsewhere(folder: Path) -> bool:
+    """Whether a link stands now on the way to folder, in a manuscript that is to stay where it is (hold_root). A program
+    that was given such a folder by name asks this after it ran: what it read may be another paper's."""
+    try:
+        return _held(folder) and folder.resolve() != folder
+    except (OSError, RuntimeError):
+        return True
+
+
 def tree_bounds(root: Path, state: Path) -> TreeBounds | None:
     """The bounds of the manuscript tree `root` whose state folder is `state`, both resolved now, or None when
     either cannot be resolved or root is not where it was settled to be (hold_root) - then no path belongs to the tree
@@ -1061,16 +1075,25 @@ def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
             raise
 
 
+def _open_root(root: Path) -> int:
+    """A descriptor of the folder root, which the caller closes. In a manuscript that is to stay where it is (hold_root) no
+    part of its path may be a link, not even one that came a moment ago; any other root is opened as its path says."""
+    if not _held(root):
+        return os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    with _folder_of(root / "it") as folder:
+        return os.dup(folder)
+
+
 @contextlib.contextmanager
 def folder_below(root: Path, folder: Path) -> Generator[int, None, None]:
     """Yield a descriptor of `folder`, which is root or a folder below it by name, and close every opened one on exit.
 
     Each folder below root is opened by name from the descriptor of the one above with O_NOFOLLOW, so a link put in the
-    place of one of them fails the walk however late it came; root itself is opened as its path says. OSError for a
-    folder that is not named below root, and for whatever the system refuses."""
+    place of one of them fails the walk however late it came; root itself is opened by _open_root. OSError for a folder
+    that is not named below root, and for whatever the system refuses."""
     if ".." in folder.parts or not folder.is_relative_to(root):
         raise OSError(errno.EINVAL, "not a folder below the root", str(folder))
-    opened = [os.open(root, os.O_RDONLY | os.O_DIRECTORY)]
+    opened = [_open_root(root)]
     try:
         for part in folder.relative_to(root).parts:
             opened.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1]))

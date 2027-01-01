@@ -233,6 +233,16 @@ def install_skill(files: Mapping[str, bytes], folder: Path, force: bool, edition
             os.close(descriptor)
 
 
+def _asked(newer: NewerText, file: str) -> bytes | None:
+    """The newer version's text of file. When asking fails on this computer, one line on stderr and None: this version's
+    text is there all the same."""
+    try:
+        return newer(file)
+    except (CliError, OSError) as error:
+        print("limn: the connected homes were not asked for their version: %s" % error, file=sys.stderr)
+        return None
+
+
 def cmd_skill(argv: Sequence[str], newer: NewerText = no_newer) -> int:
     """`limn skill` -> exit status 0. What is printed is the newer version's text when `newer` has one; what is
     installed is this version's. CliError or OSError when the skill cannot be read or written, and CliError for a file
@@ -242,7 +252,7 @@ def cmd_skill(argv: Sequence[str], newer: NewerText = no_newer) -> int:
         print("limn: the agent skill is in English only now; --lang is ignored", file=sys.stderr)
     files = read_skill()
     if options.install is None:
-        text = newer(options.file) if _NAME.fullmatch(options.file) else None
+        text = _asked(newer, options.file) if _NAME.fullmatch(options.file) else None
         if text is not None:
             write_out(text)
             return 0

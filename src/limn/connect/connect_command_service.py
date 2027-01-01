@@ -52,7 +52,8 @@ class ConnectTools:
     version: str
     own_listener: OwnListener
     token_refusal: TokenPlaceRefusal
-    has_skill: Callable[[Path], bool]  # whether agents find the skill under this home or project folder
+    has_skill: Callable[[Path], bool]  # whether agents find a skill named limn under this folder
+    has_limns_skill: Callable[[Path], bool]  # the same, and limn published its text
     install_skills: Callable[[Path], Sequence[str]]  # installs it there, and says in lines what it did
 
 
@@ -168,7 +169,7 @@ def cmd_connect(argv: Sequence[str], tools: ConnectTools) -> int:
 
 def _skill_lines(asked: str | None, tools: ConnectTools) -> Sequence[str]:
     """Install the skill where `asked` says, or else where the person says, and say what was done. Nobody is asked where
-    agents have it already, or where nobody could answer."""
+    agents have it already, or where nobody could answer. A skill of another text that the project brought is no answer."""
     if asked == "none":
         return ()
     try:
@@ -186,7 +187,7 @@ def _skill_lines(asked: str | None, tools: ConnectTools) -> Sequence[str]:
         return tools.install_skills(home)
     if tools.has_skill(home):
         return tools.install_skills(home)
-    if tools.has_skill(project) or (may_ask() and chose_here(project)):
+    if tools.has_limns_skill(project) or (may_ask() and chose_here(project)):
         return tools.install_skills(project)
     return tools.install_skills(home)
 

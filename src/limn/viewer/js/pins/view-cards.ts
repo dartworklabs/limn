@@ -335,10 +335,13 @@ function cardActs(claimed: boolean, compact: boolean, canDrop = true, verdict = 
 // layout, as the pair's is. Nothing for the viewer role, who may not ask for a change.
 function agentButton(id: number): Html | string {
   if (!BASE || isViewer()) return '';
-  const request = translateTemplate('{url} 의 {n}번 핀을 처리해 줘 (방법은 `limn skill` 실행)', {
-    url: window.location.origin + at('/'),
-    n: id,
-  });
+  const request = translateTemplate(
+    '{url} 의 {n}번 핀을 처리해 줘 (방법은 `limn skill` 실행, limn이 없으면 https://github.com/dartworklabs/limn)',
+    {
+      url: window.location.origin + at('/'),
+      n: id,
+    },
+  );
   return html`<button class="btn-sm b-ask" data-copy="${request}" aria-label="에이전트에 부탁" data-tip="이 핀을 처리해 달라는 말을 이 논문의 주소와 함께 복사합니다. 에이전트와의 채팅창에 붙이세요">${lucideIcon('bot')}</button>`;
 }
 // A card's [짝 자리 보기] for pair (pairPress): it shows the pin's pair place in pair.doc (documents/flow-pair.ts

@@ -14,6 +14,7 @@ NEWER = "%d.0.0" % (int(__version__.split(".")[0]) + 1)
 UV = """#!/bin/sh
 echo "$PWD $LIMN_SKILL_AS_IT_IS $*" >> "$HOME/uv-ran"
 [ -e "$HOME/broken" ] && exit 1
+case "$*" in *@v9999.*) exit 1;; esac
 echo "the newer text"
 """
 
@@ -88,6 +89,35 @@ def test_the_newest_of_several_homes_counts_and_a_silent_one_holds_nobody_up(com
         ran = computer.limn("skill")
         assert ran.stdout == "the newer text\n"
         assert time.monotonic() - began < 4.9
+
+
+def test_a_version_that_was_never_released_hides_no_real_one(computer, home):
+    """One home tells a number that nobody released. What another one runs is asked for next, and no third."""
+    home.version = NEWER
+    with serving(FakeHome(version="9999.0.0")) as odd, serving(FakeHome(version="9999.0.1")) as odder:
+        assert computer.limn("connect", odd.address, "--code", "GOOD-CODE", "--skill", "none").returncode == 0
+        ran = computer.limn("skill")
+        assert (ran.stdout, ran.stderr.count("\n")) == ("the newer text\n", 1)
+        assert "the skill of %s" % NEWER in ran.stderr
+        assert computer.limn("connect", odder.address, "--code", "GOOD-CODE", "--skill", "none").returncode == 0
+        ran = computer.limn("skill")
+        assert ("## Processing pins" in ran.stdout, "did not come" in ran.stderr) == (True, True)
+        assert len(asked_of_uv(computer)) == 4
+
+
+@pytest.mark.parametrize("missing", ["bash", "connections"])
+def test_a_computer_that_cannot_ask_has_this_versions_text(computer, home, missing):
+    """The address is this computer's own, so who listens there is looked up with a tool; or the tokens cannot be read."""
+    home.version = NEWER
+    if missing == "connections":
+        folder = next((computer.home / ".config" / "limn").rglob("*.token")).parent
+        folder.chmod(0)
+        ran = computer.limn("skill")
+        folder.chmod(0o700)
+    else:
+        ran = computer.limn("skill", PATH=str(computer.bin))
+    assert (ran.returncode, "## Processing pins" in ran.stdout) == (0, True)
+    assert ran.stderr.count("\n") == 1
 
 
 def test_the_release_that_is_asked_asks_nobody(computer, home):

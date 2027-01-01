@@ -34,6 +34,7 @@ itself: read_git(), or read_only=True on run_git() and git_env().
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import subprocess
 import tempfile
@@ -44,6 +45,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from limn.platform.effects import is_reading
+from limn.platform.files import led_elsewhere
 from limn.platform.process import end_group, ends_with_limn
 
 GIT_TIMEOUT = 30  # seconds - one git call (a history read, a diff, a --git-pull fetch)
@@ -125,7 +127,8 @@ def run_git(
     """Run `git <args>` in cwd and wait at most timeout seconds; stdout and stderr are captured as text. The exit
     status is the caller's to read (never raises for it). Raises subprocess.TimeoutExpired when git runs out of time -
     git and every process it started (the ssh of a fetch, a remote helper) are killed first (limn.platform.process.
-    end_group) - and OSError (git missing, cwd missing), as subprocess.run does.
+    end_group) - and OSError (git missing, cwd missing), as subprocess.run does, and also when a link took cwd's place in a
+    manuscript that is to stay where it is (limn.platform.files.led_elsewhere).
 
     An isolated operation can supply its own base environ instead of inheriting os.environ. Both pass through git_env
     before launch, including its read-scope restrictions.
@@ -162,6 +165,8 @@ def run_git(
             raise
         if files:
             out, err = (_written(file) for file in files)
+    if led_elsewhere(Path(cwd)):
+        raise NotADirectoryError(errno.ENOTDIR, "a link took the folder's place", str(cwd))
     if read_only:
         texts = [data.decode("utf-8", "surrogateescape") for data in (out, err)]
     else:

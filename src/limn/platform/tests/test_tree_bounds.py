@@ -14,6 +14,7 @@ import contextlib
 import os
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -36,6 +37,7 @@ from limn.platform.files import (
     tree_bounds,
     tree_part,
 )
+from limn.platform.git import run_git
 
 from helpers_folder_names import another_name
 
@@ -482,3 +484,56 @@ class BoundsComeFromTheirFactory(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ASettledFolder(unittest.TestCase):
+    """The manuscript of a home's paper stays where it is (hold_root): a link in its place, or on the way to it, is not
+    followed by any reading below it nor by git."""
+
+    def setUp(self) -> None:
+        """Two papers in one folder, each a repository with a file of the same name; the first is settled."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.top = Path(folder.name).resolve()
+        for name in ("mine", "hidden"):
+            part = self.top / name / "paper"
+            part.mkdir(parents=True)
+            (part / "main.tex").write_text(name)
+            run_git(["init", "-q"], part, 30)
+        self.root = self.top / "mine" / "paper"
+        held = mock.patch.object(files, "_held_roots", set[Path]())
+        held.start()
+        self.addCleanup(held.stop)
+
+    def readings(self) -> list[object]:
+        """What each way to read the folder gives; an error by its kind."""
+        said: list[object] = [files.read_below(self.root, "main.tex", 100)]
+        ways: list[Callable[[], object]] = [
+            lambda: files.stat_below(self.root, self.root / "main.tex").st_size,
+            lambda: run_git(["rev-parse", "--is-inside-work-tree"], self.root, 30).stdout,
+        ]
+        for way in ways:
+            try:
+                said.append(way())
+            except OSError:
+                said.append(None)
+        return said
+
+    def test_a_link_in_its_place_or_above_it_is_followed_by_nothing(self) -> None:
+        """Before it came and after it went everything is read. A folder that is not settled is read through a link."""
+        mine, hidden = [b"mine", 4, "true\n"], [b"hidden", 6, "true\n"]
+        for name in ("mine/paper", "mine"):
+            place = self.top / name
+            target = self.top / name.replace("mine", "hidden")
+            for settled in (False, True):
+                with self.subTest(name=name, settled=settled):
+                    files._held_roots.clear()
+                    if settled:
+                        files.hold_root(self.root)
+                    self.assertEqual(self.readings(), mine)
+                    place.rename(self.top / "aside")
+                    place.symlink_to(target)
+                    self.assertEqual(self.readings(), [None] * 3 if settled else hidden)
+                    place.unlink()
+                    (self.top / "aside").rename(place)
+                    self.assertEqual(self.readings(), mine)
