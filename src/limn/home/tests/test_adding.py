@@ -97,6 +97,12 @@ def settled(home: Bench, paper: str) -> dict:
     return home.line(paper)
 
 
+def once_more(home: Bench, paper: str, what: str) -> None:
+    """Ask again for what was asked for before. What the first one did is seen a moment before its turn is over, and the
+    home answers that it is busy until then."""
+    until(lambda: home.post("/api/papers/%s/%s" % (paper, what)).status == 200)
+
+
 # ---------------------------------------------------------------- what can be added
 
 
@@ -316,7 +322,7 @@ def test_a_folder_that_a_link_leads_out_of_its_repository_is_not_started(home: B
     until(lambda: home.line(added.paper.id)["reason"] == "leads_outside")
     folder.unlink()
     (home.papers / "was").rename(folder)
-    home.post("/api/papers/%s/restart" % added.paper.id)
+    once_more(home, added.paper.id, "restart")
     until(lambda: home.line(added.paper.id)["answering"])
 
 
@@ -579,7 +585,7 @@ def test_a_paper_is_not_started_beside_another_server_of_it(home: Bench) -> None
     assert home.get("/p/%s/api/pins" % paper).status == 503
     origin = Origin(InstanceName("heat-old"), home.papers / "none", PinsSeen(""))
     home.home.desk._put(paper, lambda held: replace(held, origin=origin))
-    assert home.post("/api/papers/%s/restart" % paper).status == 200
+    once_more(home, paper, "restart")
     until(lambda: home.line(paper)["answering"])
 
 
@@ -596,10 +602,10 @@ def test_the_instance_a_paper_came_from_is_in_its_way_while_it_runs(home: Bench,
     until(lambda: home.line(paper)["stopped"])
     assert home.line(paper)["reason"] == "claimed_elsewhere"
     running.release()
-    assert home.post("/api/papers/%s/restart" % paper).status == 200
+    once_more(home, paper, "restart")
     until(lambda: home.line(paper)["answering"])
     home.others[place] = OtherInstance(InstanceName("heat-old"), tmp_path / "another")
-    assert home.post("/api/papers/%s/restart" % paper).status == 200
+    once_more(home, paper, "restart")
     until(lambda: home.line(paper)["stopped"])
 
 
@@ -617,7 +623,7 @@ def test_two_homes_do_not_have_one_manuscript(home: Bench, tmp_path: Path) -> No
     assert home.post("/api/papers/%s/restart" % paper).status == 200
     until(lambda: home.line(paper)["answering"])
     running = hold_exclusively(state / SERVE_LOCK_FILE)
-    until(lambda: home.post("/api/papers/%s/restart" % paper).status == 200)  # once the first one is done
+    once_more(home, paper, "restart")
     until(lambda: home.line(paper)["stopped"])
     running.release()
 
@@ -712,7 +718,7 @@ def test_a_fault_while_fetching_anew_leaves_the_paper_open(home: Bench, monkeypa
     sync = home.line(paper)["sync"]
     assert (sync["reason"], sync["diverged"]) == ("clone_failed", False)
     monkeypatch.setattr(adding_service, "NOTE_FOR", -1.0)
-    assert home.post("/api/papers/%s/refetch" % paper).status == 200
+    once_more(home, paper, "refetch")
     until(lambda: not home.home.desk.busy())
     assert home.line(paper)["sync"] is None
 
