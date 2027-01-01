@@ -22,7 +22,15 @@ from limn.connect.connect_service import (
 )
 from limn.connect.home_answer_parse import NotAHome
 from limn.connect.home_call_service import AnswerLost, ForeignListener, HomeLine, NotReached, OwnListener
-from limn.connect.install_service import agreed, chose_here, install_command, installed_command, may_ask, run_install
+from limn.connect.install_service import (
+    agreed,
+    chose_here,
+    install_command,
+    installed_command,
+    knows_homes,
+    may_ask,
+    run_install,
+)
 from limn.connect.links_store import Links, Unusable
 from limn.connect.values import HomeAddress
 from limn.platform.private_token import NoTokenFile, RefusedTokenFile, StoredToken
@@ -284,8 +292,13 @@ def _why_not(
 
 
 def _offer_install(version: str) -> None:
-    """When `limn` is not a command that an agent would find, offer to install it, or say how."""
-    if installed_command() is not None:
+    """When `limn` is not a command that an agent would find, offer to install it, or say how. One that is too old for
+    homes is only named: servers of this computer may run on it, and `limn update` restarts them."""
+    found = installed_command()
+    if found is not None:
+        if not knows_homes(found):
+            print("The limn of this computer (%s) is too old for a home, and agents take their instructions" % found)
+            print("from it. Bring it up to date with:\n  limn update")
         return
     command = install_command(version)
     text = " ".join(command)

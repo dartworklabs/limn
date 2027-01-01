@@ -240,6 +240,19 @@ def test_registration_is_printed_and_an_uninstalled_limn_is_named(computer, home
     assert ran.returncode == 0
     assert "limn mcp" in ran.stdout
     assert "uv tool install" not in ran.stdout
+    assert "limn update" not in ran.stdout
+
+
+def test_an_installed_limn_from_before_homes_is_named(computer, home):
+    """Agents run that one, and its skill says nothing of homes or of the token that was just kept."""
+    installed = computer.bin / "limn"
+    installed.write_text('#!/bin/sh\n[ "$1" != connect ] || { echo "limn: unknown command: connect" >&2; exit 2; }\n')
+    installed.chmod(0o755)
+    ran = computer.limn("connect", home.address, "--code", "GOOD-CODE", "--skill", "none")
+    assert (ran.returncode, ran.stderr) == (0, "")
+    assert str(installed) in ran.stdout
+    assert ran.stdout.endswith("\n  limn update\n")
+    assert "uv tool install" not in ran.stdout
 
 
 @pytest.mark.parametrize(

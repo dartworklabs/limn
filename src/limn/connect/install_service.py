@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 SOURCE = "git+https://github.com/dartworklabs/limn@v%s"  # never by its name alone: another limn has that on PyPI
+_ANSWERS = 10.0  # seconds an installed limn has to say whether it knows a command
 
 
 def installed_command() -> str | None:
@@ -18,6 +19,24 @@ def installed_command() -> str | None:
         folders = [folder for folder in path.split(os.pathsep) if folder and Path(folder).resolve().parent != own]
         path = os.pathsep.join(folders)
     return shutil.which("limn", path=path) if path else None
+
+
+def knows_homes(command: str) -> bool:
+    """Whether the installed `command` has `limn connect`. One from before it prints a skill that says nothing of homes, and
+    an agent that follows that skill finds no token. True as well when the command gives no answer in time."""
+    try:
+        asked = subprocess.run(
+            [command, "connect", "--help"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=_ANSWERS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return True
+    except OSError:
+        return False
+    return asked.returncode == 0
 
 
 def install_command(version: str) -> tuple[str, ...]:
