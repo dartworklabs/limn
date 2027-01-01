@@ -18,7 +18,7 @@ from limn.administration.home_setup_application import ACCESS, Manage, chosen_ho
 from limn.administration.instance_config_store import CliError, check_instance_name
 from limn.administration.member_state import load_people_file
 from limn.administration.targets import cli_audit, instance_state_dir
-from limn.platform.json_parse import is_object
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text
 from limn.runtime.args import ServeOptions, serve_parser
 from limn.runtime.startup import StartupRefused, git_remote_url
@@ -288,12 +288,13 @@ def cmd_home_import(argv: Sequence[str], tools: HomeTools) -> int:
             "it was. To leave it: limn home papers, and when it is not there, limn start %s" % (one.name, one.name)
         ) from lost
     except ValueError as why:
-        if ran:
-            tools.manage(["start", one.name, "--no-serve"])
-        raise CliError("%s\n      '%s' %s" % (why, one.name, "runs again" if ran else "is as it was")) from why
+        again = ran and tools.manage(["start", one.name, "--no-serve"]) == 0
+        now = "runs again" if again else "is stopped" if ran else "is as it was"
+        raise CliError("%s\n      '%s' %s" % (why, one.name, now)) from why
     _arrived(one, home, options.with_people, data, taken["paper"], tokens, people, tools)
-    if is_text(kept := taken.get("kept")):
-        print("  the pins the home had of it before are kept in %s" % kept)
+    kept = taken.get("kept")
+    for folder in kept if is_list(kept) else ():
+        print("  the pins the home had of it before are kept in %s" % folder)
     if options.pins == "home":
         print("  the instance's own pins stay in %s" % one.state)
     return 0

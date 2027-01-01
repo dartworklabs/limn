@@ -131,7 +131,8 @@ class Arrival:
 
 @dataclass(frozen=True)
 class Arrived:
-    """The paper an instance became; kept is the folder with the pins that were in the place of its own."""
+    """The paper an instance became; kept are the folders with pins that the home has of the instance and that are not
+    the paper's: those that made room for its own, and those of a paper that it was before from another source."""
 
     paper: Paper
-    kept: Path | None = None
+    kept: tuple[Path, ...] = ()

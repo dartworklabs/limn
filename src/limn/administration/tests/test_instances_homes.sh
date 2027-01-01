@@ -83,6 +83,8 @@ came_from() { printf '{"papers": [{"id": "pump", "state": "ready", "source": {"k
 came_from "$T/data/v01"
 "$PV" start v01 > "$T/out" 2> "$T/err"
 chk "...nor one that became a paper whose repository the home fetched" "grep -q \"refusing to start 'v01'\" '$T/err'"
+"$PV" run v01 > "$T/out" 2> "$T/err"
+chk "...also when its unit was left on and the machine starts again, once" "[[ $? -eq 78 ]] && grep -q \"refusing to run 'v01'\" '$T/err'"
 came_from "$T/data/v01-before"
 "$PV" start v01 > "$T/out" 2> "$T/err"
 chk "...but one that was only given the name of such an instance is another" "! grep -q 'refusing' '$T/err'"

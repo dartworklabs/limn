@@ -44,6 +44,13 @@ class _Kept:
     thread: threading.Thread | None = None
 
 
+class _NoTurn:
+    """What a paper that no other home lists has instead of a turn."""
+
+    def release(self) -> None:
+        """Nobody waits."""
+
+
 def listens(socket: Path) -> bool:
     """Whether a server takes connections at socket."""
     connection = UnixConnection(str(socket), timeout=2)
@@ -64,10 +71,17 @@ def _environment() -> dict[str, str]:
 class Supervisor:
     """The servers of the papers a home serves. Every method may be called from any thread."""
 
-    def __init__(self, launch: Launch, say: Callable[[str], None] = print) -> None:
-        """Start nothing yet. launch answers how a paper is started, each time it is; say takes each line for the log."""
+    def __init__(
+        self,
+        launch: Launch,
+        say: Callable[[str], None] = print,
+        shared: Callable[[Paper], Path | None] = lambda _paper: None,
+    ) -> None:
+        """Start nothing yet. launch answers how a paper is started, each time it is; say takes each line for the log;
+        shared names the lock file under which a paper starts that another home may start at the same moment."""
         self._launch: Launch = launch
         self._say: Callable[[str], None] = say
+        self._shared: Callable[[Paper], Path | None] = shared
         self._lock: threading.Lock = threading.Lock()
         self._kept: dict[PaperId, _Kept] = {}
         self._renewed: set[PaperId] = set()
@@ -165,16 +179,20 @@ class Supervisor:
         """Run the server of a paper until nobody wants it or it has died too often."""
         deaths: list[Seconds] = []
         while not kept.ended.is_set():
-            match self._launch(kept.paper):
-                case CannotLaunch(words=words, reason=reason):
-                    kept.condition = Stopped(words, reason)
-                    self._say("[%s] not started: %s" % (kept.paper.id, words))
+            turn = self._turn_of(kept)
+            try:
+                match self._launch(kept.paper):
+                    case CannotLaunch(words=words, reason=reason):
+                        kept.condition = Stopped(words, reason)
+                        self._say("[%s] not started: %s" % (kept.paper.id, words))
+                        return
+                    case Launched() as launched:
+                        pass
+                if not deaths and not self._folder_free(kept, launched.state):
                     return
-                case Launched() as launched:
-                    pass
-            if not deaths and not self._folder_free(kept, launched.state):
-                return
-            self._run(kept, launched)
+                self._run(kept, launched, turn.release)
+            finally:
+                turn.release()
             if kept.ended.is_set():
                 return
             deaths.append(Seconds(time.monotonic()))
@@ -190,6 +208,18 @@ class Supervisor:
                     kept.condition = Starting()
                     self._say("[%s] ended; starting it again in %d s" % (kept.paper.id, wait.count))
                     kept.ended.wait(wait.count)
+
+    def _turn_of(self, kept: _Kept) -> "FolderHold | _NoTurn":
+        """Wait for the turn to start a paper that another home lists too. It lasts until the server has its state
+        folder, by which the other home then knows that the manuscript is served."""
+        place = self._shared(kept.paper)
+        while place is not None and not kept.ended.is_set():
+            match hold_exclusively(place):
+                case FolderHold() as turn:
+                    return turn
+                case HeldElsewhere():
+                    kept.ended.wait(0.1)
+        return _NoTurn()
 
     def _folder_free(self, kept: _Kept, state: Path) -> bool:
         """Wait until no server holds the state folder: one of a home that was killed is still ending."""
@@ -214,8 +244,9 @@ class Supervisor:
                     kept.ended.wait(0.2)
         return False
 
-    def _run(self, kept: _Kept, launched: Launched) -> None:
-        """Start the server and stay until it ends. Its start has a turn: the home's machine starts a few at a time."""
+    def _run(self, kept: _Kept, launched: Launched, started: Callable[[], None]) -> None:
+        """Start the server and stay until it ends; started is called when it takes connections or is gone. Its start has
+        a turn: the home's machine starts a few at a time."""
         with self._turns:
             if kept.ended.is_set():
                 return
@@ -243,6 +274,7 @@ class Supervisor:
                     kept.condition = Listening(launched.socket)
                     break
                 time.sleep(0.05)
+        started()
         process.wait()
         if not kept.ended.is_set():
             kept.condition = Starting()

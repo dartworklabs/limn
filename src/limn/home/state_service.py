@@ -21,6 +21,7 @@ from limn.runtime.state_copy import copy_state
 BEFORE = "state.before-"  # what was in the place of one that was put back
 STAMP_LONG = len("20270101-090000")
 OLD_CHECKOUT = "checkout.old"  # the repository that is being replaced
+UNLISTED = ".arrived"  # in a state that an import put in its place and that the list does not name yet
 NO_PINS = PinsSeen(hashlib.sha256().hexdigest())
 NOBODY_KNOWS = PinsSeen("")  # no folder's pins are these: whoever compares them with some asks a person
 _loads: Callable[[str], object] = json.loads
@@ -203,9 +204,7 @@ def put_state(folders: Folders, paper: PaperId, fresh: Path, stamp: str) -> Path
         state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fresh.rename(state)
         return None
-    kept, number = state.with_name(BEFORE + stamp), 2
-    while kept.exists():
-        kept, number = state.with_name("%s%s-%d" % (BEFORE, stamp, number)), number + 1
+    kept = _free_aside(state, stamp)
     state.rename(kept)
     try:
         fresh.rename(state)
@@ -213,6 +212,42 @@ def put_state(folders: Folders, paper: PaperId, fresh: Path, stamp: str) -> Path
         kept.rename(state)
         raise
     return kept
+
+
+def _free_aside(state: Path, stamp: str) -> Path:
+    """The name that what is in state's place gets."""
+    kept, number = state.with_name(BEFORE + stamp), 2
+    while kept.exists():
+        kept, number = state.with_name("%s%s-%d" % (BEFORE, stamp, number)), number + 1
+    return kept
+
+
+def put_arrival(folders: Folders, paper: PaperId, fresh: Path, stamp: str) -> Path | None:
+    """put_state for an instance that comes in, which is undone (take_back) until the list names its paper (arrived):
+    the home may end in between."""
+    state = folders.state(paper)
+    aside = _free_aside(state, stamp).name if state.exists() else ""
+    atomic_write(fresh / UNLISTED, aside, 0o600)
+    return put_state(folders, paper, fresh, stamp)
+
+
+def arrived(folders: Folders, paper: PaperId) -> None:
+    """The list names the paper: what was put in its place stays."""
+    (folders.state(paper) / UNLISTED).unlink(missing_ok=True)
+
+
+def take_back(folders: Folders, paper: PaperId) -> None:
+    """Undo put_arrival when the list never came to name the paper; nothing for a state that was not just put there. No
+    server of paper runs."""
+    try:
+        aside = (folders.state(paper) / UNLISTED).read_text(encoding="utf-8")
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    kept = folders.paper(paper) / aside
+    if not aside:
+        put_back(folders, paper, None)
+    elif aside.startswith(BEFORE) and "/" not in aside and kept.is_dir():
+        put_back(folders, paper, kept)
 
 
 def put_back(folders: Folders, paper: PaperId, kept: Path | None) -> None:

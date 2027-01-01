@@ -44,6 +44,7 @@ TestExports: TypeAlias = Mapping[str, set[str]]
 ENTRYPOINT_IMPORTS: EntrypointImports = {
     "limn.home_server": {
         "AgentOf",
+        "config_dir",
         "instances_serving",
         "paper_claimed",
         "papers_elsewhere",

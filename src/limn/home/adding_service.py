@@ -21,7 +21,7 @@ from limn.home.manuscript_service import allowed, manuscript_at
 from limn.home.papers_store import Registry
 from limn.home.rules import counts_from_elsewhere, free_id, listed_no_more, main_below_root, paper_id, paper_of
 from limn.home.settings_parse import HomeSettings
-from limn.home.state_service import as_it_was, mend, replace_checkout, runs_over
+from limn.home.state_service import arrived, as_it_was, mend, replace_checkout, runs_over, take_back
 from limn.home.supervisor_service import Supervisor
 from limn.home.values import (
     BuildRoot,
@@ -148,7 +148,9 @@ class PaperDesk:
             case Failed(words=words, reason=reason):
                 return Stopped(words, reason)
             case Ready() | Removed():
-                return Starting() if wanted in self._beginning else self.supervisor.condition(wanted)
+                condition = self.supervisor.condition(wanted)
+                waits = wanted in self._beginning or (wanted in self._restarting and type(condition) is Stopped)
+                return Starting() if waits else condition
 
     def note(self, wanted: PaperId) -> CannotDo | None:
         """Why the last fetching of a paper again came to nothing, for a while after it did."""
@@ -169,7 +171,7 @@ class PaperDesk:
     def start(self) -> None:
         """Start every paper, and go on with what the home was fetching when it ended."""
         for paper in self.registry.now().listed:
-            self._mend(paper.id)
+            self._mend(paper)
         for paper in self.listed():
             match paper.standing:
                 case Connecting():
@@ -183,9 +185,14 @@ class PaperDesk:
             if listed_no_more(paper) and self.folders.checkout(paper.id).exists():
                 self._later(self._clear, paper.id)
 
-    def _mend(self, wanted: PaperId) -> None:
-        """Put back what the home moved aside before it was killed."""
+    def _mend(self, paper: Paper) -> None:
+        """Put back what the home moved aside before it was killed, and undo an import that the list knows nothing of."""
+        wanted = paper.id
         try:
+            if listed_no_more(paper):
+                take_back(self.folders, wanted)
+            else:
+                arrived(self.folders, wanted)
             for folder in mend(self.folders, wanted):
                 self.say("[%s] put back after an interruption: %s" % (wanted, folder))
         except OSError as error:
@@ -334,7 +341,7 @@ class PaperDesk:
                 paper = _with_what_it_had(paper, before, like is not None)
             for other in self.others(paper):
                 if not _came_from(paper, other, like):
-                    raise Refused(served_by(other))
+                    raise Refused(served_by(other) if like is None or like.paper.origin is None else beside(other))
             if type(standing) is Ready and (claimed := self.claimed(paper)) is not None:
                 raise Refused(CannotDo(ReasonCode("claimed_elsewhere"), Words(claimed)))
             if like is not None:
@@ -710,6 +717,20 @@ def _counted_from(paper: Paper) -> CannotDo:
             place = name
     words = "이 원고의 핀은 %s 를 기준으로 남아 있습니다. 그 폴더로 다시 더하세요." % place
     return CannotDo(ReasonCode("another_folder"), Words(words))
+
+
+def beside(other: Other) -> CannotDo:
+    """Something else of this account has a manuscript that is a paper here, or is just becoming one: bringing that in
+    too is no way out, as the paper is there."""
+    match other:
+        case OtherInstance(name=name, state=state):
+            words = (
+                "이 원고를 여는 다른 Limn(%s)이 이 서버에 또 있습니다. 둘 가운데 하나만 남겨야 합니다. "
+                "그것을 없애려면 서버에서: limn remove %s (핀은 %s 에 남습니다)" % (name, name, state or "그 상태 폴더")
+            )
+            return CannotDo(ReasonCode("claimed_elsewhere"), Words(words))
+        case OtherHome():
+            return served_by(other)
 
 
 def served_by(other: Other) -> CannotDo:

@@ -100,7 +100,7 @@ class Control:
                     case CannotDo() as why:
                         return _refused(why)
                     case Arrived(paper=paper, kept=kept):
-                        return {"paper": self._line(paper), "kept": None if kept is None else str(kept)}
+                        return {"paper": self._line(paper), "kept": [str(folder) for folder in kept]}
             case AskRepository(name=name):
                 return self._repository(name)
 

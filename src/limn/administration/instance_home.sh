@@ -153,6 +153,7 @@ cmd_home_config() {
 
 # not_in_a_home <manuscript> <action> <ignore 0|1> <state dir> — refuses an instance that became a paper of one of this account's homes, or whose
 # folder is one: two servers of one manuscript would split its pins. --ignore-claims goes on, for another manuscript of the same folder.
+# Without a manuscript only the first is looked at.
 not_in_a_home() {
     local o data found
     [[ "$3" == 0 ]] || return 0
@@ -168,7 +169,7 @@ for paper in papers:
     folder = paper["source"].get("folder")
     state = (paper.get("instance") or {}).get("state")
     if (state and os.path.realpath(state) == os.path.realpath(sys.argv[3])) or (
-        folder and os.path.realpath(folder) == os.path.realpath(sys.argv[2])
+        folder and sys.argv[2] and os.path.realpath(folder) == os.path.realpath(sys.argv[2])
     ):
         print(paper["id"])
         break' "$data" "$1" "$4" 2> /dev/null) || continue

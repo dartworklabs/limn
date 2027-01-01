@@ -8,12 +8,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from limn.home.access_application import Callers, HomeAccess, HomeRun, OpenedBy, Seats, home_run, may_have_agents
-from limn.home.adding_service import PaperDesk, in_the_way, served_by
+from limn.home.adding_service import PaperDesk, beside, in_the_way, is_origin, served_by
 from limn.home.agents_service import Agents, Codes
 from limn.home.backup_service import Backups
 from limn.home.catalogue_service import Catalogue
 from limn.home.clone_service import GITHUB, Cloner
-from limn.home.contracts import CannotDo, Other
+from limn.home.contracts import CannotDo, Other, OtherHome
 from limn.home.control_application import Control, ControlDoor
 from limn.home.front_http import HomeHandler, HomeWeb
 from limn.home.github_service import API, Github
@@ -29,7 +29,7 @@ from limn.home.routes import HomeAnswers, HomeParts, home_routes
 from limn.home.rules import main_below_root
 from limn.home.settings_parse import HomeSettings
 from limn.home.settings_store import SettingsUnusable, read_settings
-from limn.home.state_service import Copier, stamp_of
+from limn.home.state_service import Copier, as_it_was, stamp_of
 from limn.home.summary_parse import Summary
 from limn.home.summary_service import Summaries
 from limn.home.supervisor_service import Supervisor, python_command
@@ -88,11 +88,12 @@ class HomeNeeds:
     """What other features do for a home. claimed answers why another server has a manuscript, or None, given its folder,
     the document arguments of its server, the paper's id and its former address; others names what
     else of this account has it, given the same first two, the repository's name (None for a folder) and the main file
-    counted from the repository's root. create_token makes a token in the folder of the people for the
+    counted from the repository's root. one_start is a file that all homes of this account lock in turn. create_token makes a token in the folder of the people for the
     agent of a login on a computer, revoke_token ends one by its id; both record it with what they are given."""
 
     claimed: Callable[[Path, tuple[str, ...], str, str | None], str | None]
     others: Callable[[Path, tuple[str, ...], str | None, str], tuple[Other, ...]]
+    one_start: Path
     create_token: Callable[[Path, str, str, Recorder], tuple[TokenRow, str]]
     revoke_token: Callable[[Path, str, Recorder], TokenRow | None]
     tokens_css: str
@@ -224,7 +225,20 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         way only while it runs."""
         if (words := claimed(paper)) is not None:
             return CannotDo(ReasonCode("claimed_elsewhere"), Words(words))
-        return next((served_by(other) for other in others(paper) if in_the_way(paper, other, arriving)), None)
+        origin = paper.origin
+        for other in others(paper):
+            if in_the_way(paper, other, arriving):
+                return served_by(other) if origin is not None and is_origin(origin, other) else beside(other)
+        if origin is not None and origin.name not in arriving and not as_it_was(origin):
+            needs.say(
+                "[%s] the instance it came from may have pins that the paper lacks, in %s - limn home import %s says"
+                % (paper.id, origin.state, origin.name)
+            )
+        return None
+
+    def shared(paper: Paper) -> Path | None:
+        """The file whose lock every home of this account takes to start a manuscript that another one lists too."""
+        return needs.one_start if any(type(other) is OtherHome for other in others(paper)) else None
 
     def others(paper: Paper) -> tuple[Other, ...]:
         """What else of this account has its manuscript."""
@@ -240,7 +254,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
     hosts, turns = options.access.public_hosts, options.turns
     facts = HomeFacts(options.key, options.port, _provider(options.access), hosts, turns, options.ui_lang)
     launcher = Launcher(folders, facts, taken, cloner.settle, options.command)
-    supervisor = Supervisor(launcher, needs.say)
+    supervisor = Supervisor(launcher, needs.say, shared)
     desk = PaperDesk(
         Registry(data),
         supervisor,

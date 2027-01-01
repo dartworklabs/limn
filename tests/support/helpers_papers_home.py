@@ -129,6 +129,7 @@ class Bench:
         self.claims: dict[str, str] = {}
         self.others: dict[str, Other] = {}  # by the folder or the repository
         self.said: list[str] = []
+        self.one_start: Path = more.pop("one_start", folder / "homes.lock")
         options = ServeOptions("")
         options.auth = auth
         for name in ("trusted_proxies", "public_host", "local_user"):
@@ -169,6 +170,7 @@ class Bench:
             others=lambda folder, _args, repository, _main: tuple(
                 other for place, other in self.others.items() if place == (repository or str(folder))
             ),
+            one_start=self.one_start,
             create_token=create,
             revoke_token=token_revoke,
             tokens_css=":root{--primary:#123}",

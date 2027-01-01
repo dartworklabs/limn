@@ -1,6 +1,7 @@
 """The administrator's commands, `limn home ...`, as a person types them: over a home of this process, and over a stopped
 one. systemd and tailscale are stand-ins that write down what they are told."""
 
+import errno
 import io
 import json
 import os
@@ -15,12 +16,14 @@ from pathlib import Path
 
 import pytest
 
+from limn.home import papers_store
 from limn.home.command_application import CommandTools, cmd_home
 from limn.home.contracts import OtherInstance
 from limn.home.control_application import ask_home
 from limn.home.github_service import Github
-from limn.home.github_store import read_tokens
-from limn.home.values import FolderSource, InstanceName
+from limn.home.github_store import add_token, read_tokens
+from limn.home.state_service import put_arrival
+from limn.home.values import FolderSource, InstanceName, PaperId
 from limn.platform.files import hold_exclusively
 from limn.runtime.paths import SERVE_LOCK_FILE
 from limn.security.access import load_tokens, token_hash
@@ -91,22 +94,26 @@ class Desk:
         return next(paper for paper in papers if paper["id"] == wanted)
 
 
+def terminal(folder: Path, home: Bench) -> Desk:
+    """A terminal beside a running home called lab."""
+    made = Desk(folder, home)
+    made.config.mkdir()
+    (made.config / "lab.env").write_text(
+        "KIND=home\nPORT=%d\nTS_PORT=9443\nSTATE_DIR=%s\nADDRESS=https://limn.example.ts.net\n" % (home.port, home.data)
+    )
+    (folder / "bin").mkdir()
+    for name, text in (("systemctl", SYSTEMCTL), ("tailscale", "#!/bin/sh\nexit 1\n"), ("loginctl", "#!/bin/sh\n")):
+        (folder / "bin" / name).write_text(text)
+        (folder / "bin" / name).chmod(0o755)
+    return made
+
+
 @pytest.fixture
 def desk(tmp_path: Path) -> Iterator[Desk]:
     """A terminal beside a running home called lab."""
     with tempfile.TemporaryDirectory(prefix="lh") as run, bench(tmp_path, Path(run)) as home:
         until(lambda: (home.data / ".home.run").exists())
-        made = Desk(tmp_path, home)
-        made.config.mkdir()
-        (made.config / "lab.env").write_text(
-            "KIND=home\nPORT=%d\nTS_PORT=9443\nSTATE_DIR=%s\nADDRESS=https://limn.example.ts.net\n"
-            % (home.port, home.data)
-        )
-        (tmp_path / "bin").mkdir()
-        for name, text in (("systemctl", SYSTEMCTL), ("tailscale", "#!/bin/sh\nexit 1\n"), ("loginctl", "#!/bin/sh\n")):
-            (tmp_path / "bin" / name).write_text(text)
-            (tmp_path / "bin" / name).chmod(0o755)
-        yield made
+        yield terminal(tmp_path, home)
 
 
 @dataclass(frozen=True)
@@ -314,16 +321,108 @@ def test_the_pins_of_the_home_can_be_chosen_once_and_for_all(desk: Desk) -> None
     assert pins_of(desk) == [1, 2, 4, 5]
 
 
-def test_an_import_broken_off_between_the_pins_and_the_list_names_the_folder(desk: Desk) -> None:
-    """The home ended when the instance's pins were in their place and the list did not say so yet."""
+def test_an_import_broken_off_between_the_pins_and_the_list_is_undone(desk: Desk) -> None:
+    """The home ended when the instance's pins were in their place and the list did not say so yet: at its next start
+    the paper has its own again, and whoever asks anew chooses anew."""
     old = came_and_went(desk)
     one_more(old.state, 6)
-    papers = desk.home.data / "papers" / "pump"
-    kept = papers / "state.before-29990101-000000"
-    (papers / "state").rename(kept)
-    shutil.copytree(old.state, papers / "state")
-    assert str(kept) in desk.done("home", "import", "pump", "--yes")
+    (old.state / "summary.json").write_text(json.dumps(summary(4, 2)))
+    folders, fresh = desk.home.home.desk.folders, desk.folder / "fresh"
+    shutil.copytree(old.state, fresh)
+    put_arrival(folders, PaperId("pump"), fresh, "20270101-090000")
     assert pins_of(desk) == [1, 2, 4, 6]
+    desk.home.home.desk.start()
+    assert pins_of(desk) == [1, 2, 4, 5]
+    assert "--pins home" in desk.refused("home", "import", "pump", "--yes")
+    desk.done("home", "import", "pump", "--yes", "--pins", "instance")
+    desk.home.home.desk.start()  # once the list names it, it stays
+    assert pins_of(desk) == [1, 2, 4, 6]
+
+
+def test_an_import_the_list_has_no_room_for_changes_nothing(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neither the pins of a paper that was there, nor the folders when there was none."""
+    write = papers_store.atomic_write
+
+    def full(path: Path, *rest: object, **more: object) -> None:
+        """A disk that has no room for the list."""
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    old = instance(desk)
+    monkeypatch.setattr(papers_store, "atomic_write", full)
+    assert "No space left" in desk.refused("home", "import", "pump", "--yes")
+    assert not (desk.home.data / "papers" / "pump").exists()
+    monkeypatch.setattr(papers_store, "atomic_write", write)
+    desk.done("home", "import", "pump", "--yes")
+    one_more(desk.home.data / "papers" / "pump" / "state", 5)
+    desk.done("home", "remove", "pump", "--yes")
+    until(lambda: not desk.home.home.desk.busy())
+    one_more(old.state, 6)
+    monkeypatch.setattr(papers_store, "atomic_write", full)
+    desk.refused("home", "import", "pump", "--yes", "--pins", "instance")
+    assert pins_of(desk) == [1, 2, 4, 5]
+    assert not list((desk.home.data / "papers" / "pump").glob("state.before-*"))
+
+
+def test_a_paper_its_instance_stopped_opens_when_the_instance_is_brought_in(desk: Desk) -> None:
+    """Somebody went back to the instance, and a backup brought the paper back meanwhile. What the page says to do
+    about it works."""
+    old = instance(desk)
+    desk.done("home", "import", "pump", "--yes")
+    made = desk.done("home", "backup").removeprefix("made: ").strip()
+    desk.done("home", "remove", "pump", "--yes")
+    until(lambda: not desk.home.home.desk.busy())
+    desk.home.others[str(old.manuscript)] = OtherInstance(InstanceName("pump"), old.state)
+    running = hold_exclusively(old.state / SERVE_LOCK_FILE)
+    desk.done("home", "restore", made, "--paper", "pump", "--yes")
+    until(lambda: desk.home.line("pump")["stopped"])
+    assert "limn home import pump" in desk.home.line("pump")["error"]
+    running.release()  # what the command does by stopping its unit
+    desk.done("home", "import", "pump", "--yes")
+    assert desk.home.line("pump")["answering"]
+
+
+def test_a_second_instance_of_the_manuscript_has_to_go_first(desk: Desk) -> None:
+    """To bring that one in instead would end at the first one again."""
+    old = instance(desk)
+    desk.home.others[str(old.manuscript)] = OtherInstance(InstanceName("twin"), desk.folder / "twin")
+    said = desk.refused("home", "import", "pump", "--yes")
+    assert "limn remove twin" in said and "limn home import twin" not in said
+
+
+def test_the_commands_for_a_fetched_repository_end_the_matter(tmp_path: Path) -> None:
+    """A paper that came with --clone: what the refusal says to type keeps that source, and an import from another one
+    tells where the pins are that it passes over."""
+    with (
+        fake_github(tmp_path / "github") as github,
+        tempfile.TemporaryDirectory(prefix="lh") as run,
+        bench(tmp_path, Path(run), github_api=github.api, github=github.origin) as home,
+    ):
+        until(lambda: (home.data / ".home.run").exists())
+        add_token(home.data, "example", TOKEN, "2027-01-01 00:00:00")
+        desk = terminal(tmp_path, home)
+        old = instance(desk)
+        github.make(12, "example/pump", {"main.tex": (old.manuscript / "main.tex").read_text()})
+        subprocess.run(["git", "init", "-q", str(old.manuscript)], check=True)
+        remote = "https://github.com/example/pump.git"
+        subprocess.run(["git", "-C", str(old.manuscript), "remote", "add", "origin", remote], check=True)
+        desk.done("home", "import", "pump", "--yes", "--clone")
+        one_more(home.data / "papers" / "pump" / "state", 5)
+        one_more(old.state, 6)
+        (old.state / "summary.json").write_text(json.dumps(summary(4, 2)))
+        said = desk.refused("home", "import", "pump", "--yes", "--clone")
+        assert "limn home import pump --clone --pins home" in said
+        assert "limn home import pump --clone --pins instance" in said
+        desk.done("home", "remove", "pump", "--yes")
+        until(lambda: not home.home.desk.busy())
+        assert "--clone --pins instance" in desk.refused("home", "import", "pump", "--yes", "--clone")
+        assert "--clone --pins home" in desk.refused("home", "import", "pump", "--yes")
+        state = home.data / "papers" / "pump" / "state"
+        assert "kept in %s" % state in desk.done("home", "import", "pump", "--yes", "--pins", "instance")
+        assert pins_of(desk) == [1, 2, 4, 5]
+        desk.done("home", "remove", "pump-2", "--yes")
+        until(lambda: not home.home.desk.busy())
+        assert "kept in " in desk.done("home", "import", "pump", "--yes", "--clone", "--pins", "instance")
+        assert pins_of(desk) == [1, 2, 4, 6]
 
 
 def test_a_backup_put_back_makes_the_next_import_ask(desk: Desk) -> None:

@@ -12,7 +12,7 @@ from limn.home.contracts import CannotDo
 from limn.home.launch_service import Folders
 from limn.home.papers_store import Registry
 from limn.home.rules import listed_no_more
-from limn.home.state_service import NOBODY_KNOWS, highest_number, put_state, same_instance, stamp_of
+from limn.home.state_service import NOBODY_KNOWS, UNLISTED, highest_number, put_state, same_instance, stamp_of
 from limn.home.values import (
     Connecting,
     FolderSource,
@@ -90,6 +90,7 @@ class Restorer:
         and is asked for by name."""
         state = _state_in(fresh, wanted)
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (state / UNLISTED).unlink(missing_ok=True)  # a backup made in the moment before an import was done
         pins, stamp = pin_lines(state / "pins.jsonl"), stamp_of(self.now())
         saved, added = backed_up.named(wanted), list[Paper]()
 

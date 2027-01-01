@@ -20,7 +20,15 @@ from pathlib import Path
 if __package__ in (None, ""):
     # Run as a file (python .../limn/home_server.py, how instances start): make the sibling modules importable as limn.*.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from limn.administration import AgentOf, instances_serving, paper_claimed, papers_elsewhere, token_create, token_revoke
+from limn.administration import (
+    AgentOf,
+    config_dir,
+    instances_serving,
+    paper_claimed,
+    papers_elsewhere,
+    token_create,
+    token_revoke,
+)
 from limn.home import (
     Home,
     HomeNeeds,
@@ -88,6 +96,7 @@ def needs(address: str | None, data: Path) -> HomeNeeds:
     return HomeNeeds(
         claimed=partial(paper_claimed, address),
         others=partial(others, data),
+        one_start=config_dir() / ".homes.lock",
         create_token=lambda folder, login, device, record: token_create(folder, None, record, AgentOf(login, device)),
         revoke_token=token_revoke,
         tokens_css=look.tokens,

@@ -15,12 +15,13 @@ from types import SimpleNamespace
 import pytest
 
 from limn.home import adding_service, credential_run
-from limn.home.contracts import OtherHome, OtherInstance
+from limn.home.contracts import Listening, OtherHome, OtherInstance, Starting, Stopped
 from limn.home.github_store import add_token
 from limn.home.values import InstanceName, Origin, PaperId, PinsSeen
 from limn.platform.files import hold_exclusively
 from limn.runtime.paths import SERVE_LOCK_FILE
 
+import helpers_papers_home
 from helpers_fake_github import TOKEN, FakeGithub, fake_github, git
 from helpers_papers_home import ALICE, BOB, CAROL, Bench, bench, until
 
@@ -313,6 +314,43 @@ def test_two_homes_do_not_have_one_manuscript(home: Bench, tmp_path: Path) -> No
     assert home.post("/api/papers/%s/restart" % paper).status == 200
     until(lambda: home.line(paper)["stopped"])
     running.release()
+
+
+def test_two_homes_that_start_together_do_not_both_serve_one_manuscript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a reboot, when both lists have it. The stand-in servers take their state folder as the real ones do."""
+    take = (
+        "import fcntl, os, sys\n"
+        "state = sys.argv[sys.argv.index('--state-dir') + 1]\n"
+        "lock = os.open(state + '/.serve.lock', os.O_RDWR | os.O_CREAT)\n"
+        "fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+    )
+    monkeypatch.setattr(helpers_papers_home, "CHILD", take + helpers_papers_home.CHILD)
+    shared, wanted = {"one_start": tmp_path / "homes.lock"}, PaperId("heat")
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    with (
+        tempfile.TemporaryDirectory(prefix="lh") as one,
+        tempfile.TemporaryDirectory(prefix="lh") as two,
+        bench(tmp_path / "a", Path(one), **shared) as a,
+        bench(tmp_path / "b", Path(two), **shared) as b,
+    ):
+        for home in (a, b):
+            home.add("heat")
+        for home, other, name in ((a, b, "lab-b"), (b, a, "lab-a")):
+            state = other.data / "papers" / "heat" / "state"
+            home.others[str(home.papers / "heat")] = OtherHome(InstanceName(name), wanted, state)
+            home.home.supervisor.stop(wanted)
+        for _ in range(3):
+            for home in (a, b):
+                home.home.desk.begin(wanted)
+            until(lambda: not any(type(home.home.desk.reach(wanted)) is Starting for home in (a, b)))
+            kinds = {type(home.home.desk.reach(wanted)) for home in (a, b)}
+            assert kinds == {Listening, Stopped}
+            for home in (a, b):
+                home.home.supervisor.stop(wanted)
+                until(lambda home=home: not home.home.desk.busy())
 
 
 def test_a_fault_while_fetching_is_told_and_can_be_tried_again(home: Bench, monkeypatch: pytest.MonkeyPatch) -> None:

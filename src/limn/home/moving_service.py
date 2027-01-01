@@ -20,11 +20,19 @@ from limn.home.contracts import (
     PinsOfInstance,
     Starting,
     Stopped,
-    WhosePins,
 )
 from limn.home.launch_service import Folders
 from limn.home.rules import counts_alike
-from limn.home.state_service import NO_PINS, pins_seen, put_aside_since, put_back, put_state, same_instance
+from limn.home.state_service import (
+    NO_PINS,
+    arrived,
+    pins_seen,
+    put_arrival,
+    put_aside_since,
+    put_back,
+    same_instance,
+    take_back,
+)
 from limn.home.summary_parse import Summary
 from limn.home.values import (
     Failed,
@@ -44,26 +52,26 @@ from limn.runtime.state_copy import copy_state
 
 PATIENCE = 2400.0  # seconds: its repository may be fetched, and its first build may take as long as a build may
 FREE_IN = 60.0  # seconds: the server of a paper that was just taken off the list may still be ending
+# {home} and {instance} are the commands that settle whose pins the paper gets (_choices).
 AHEAD = (
-    "%s 은(는) 이미 이 홈의 논문 %s 인데, 그 뒤에 원래 인스턴스의 핀이 바뀌었습니다. "
-    "홈의 핀을 계속 쓰려면: limn home import %s --pins home. "
-    "원래 인스턴스의 핀으로 바꾸려면: limn home remove %s, 그다음 limn home import %s --pins instance"
+    "{name} 은(는) 이미 이 홈의 논문 {paper} 인데, 그 뒤에 원래 인스턴스의 핀이 바뀌었습니다. "
+    "홈의 핀을 계속 쓰려면: {home}. 원래 인스턴스의 핀으로 바꾸려면: limn home remove {paper}, 그다음 {instance}"
 )
 HERE = (
-    "%s 은(는) 이미 이 홈의 논문 %s 입니다. 홈의 핀을 그대로 쓰려면 --pins 없이 다시 하고, "
-    "원래 인스턴스의 핀으로 바꾸려면: limn home remove %s, 그다음 limn home import %s --pins instance"
+    "{name} 은(는) 이미 이 홈의 논문 {paper} 입니다. 홈의 핀을 그대로 쓰려면: {home}. "
+    "원래 인스턴스의 핀으로 바꾸려면: limn home remove {paper}, 그다음 {instance}"
 )
 APART = (
-    "이 홈에서 뺀 논문 %s 과(와) 원래 인스턴스의 핀이 서로 다릅니다. "
-    "홈에 있던 핀을 쓰려면: limn home import %s --pins home. 원래 인스턴스의 핀을 쓰려면: limn home import %s --pins instance"
+    "이 홈에서 뺀 논문 {paper} 과(와) 원래 인스턴스의 핀이 서로 다릅니다. "
+    "홈에 있던 핀을 쓰려면: {home}. 원래 인스턴스의 핀을 쓰려면: {instance}"
 )
 HIDDEN = (
-    "이 인스턴스는 전에 다른 원고 자리(%s)의 논문 %s 였고, 거기서 단 핀이 원래 인스턴스에 없습니다. "
-    "%s 원래 인스턴스의 핀으로 새 논문을 만들려면 같은 명령에 --pins instance 를 더하세요."
+    "이 인스턴스는 전에 다른 원고 자리({place})의 논문 {paper} 였고, 거기서 단 핀이 원래 인스턴스에 없습니다. "
+    "그 핀을 쓰려면: {home}. 원래 인스턴스의 핀으로 새 논문을 만들려면: {instance}"
 )
 MISPLACED = (
-    "이 홈에서 뺀 논문 %s 의 핀은 %s 를 기준으로 남아 있어, 이 인스턴스의 폴더로는 위치가 맞지 않습니다. "
-    "원래 인스턴스의 핀을 쓰려면: limn home import %s --pins instance"
+    "이 홈에서 뺀 논문 {paper} 의 핀은 {place} 를 기준으로 남아 있어, 이 인스턴스의 폴더로는 위치가 맞지 않습니다. "
+    "원래 인스턴스의 핀을 쓰려면: {instance}"
 )
 ENDING = CannotDo(
     ReasonCode("busy"),
@@ -76,10 +84,16 @@ PEOPLE_AND_TOKENS = frozenset({"people.json", "access.json", "tokens.json"})
 @dataclass(frozen=True)
 class _Settled:
     """What became of the pins of a paper that an instance came as: own when those that were there stayed, kept the
-    folder they are in when they made room."""
+    folder they are in when they made room, and passed the pins of papers that it was before from another source."""
 
     own: bool
     kept: Path | None
+    passed: tuple[Path, ...]
+
+    @property
+    def told(self) -> tuple[Path, ...]:
+        """Every folder whoever asks has to hear of."""
+        return self.passed if self.kept is None else (self.kept, *self.passed)
 
 
 @dataclass
@@ -119,7 +133,7 @@ class Mover:
             origin = Origin(arrival.instance, arrival.state, pins_seen(arrival.state))
             for paper in self.desk.listed():
                 if paper.origin is not None and same_instance(paper.origin, origin):
-                    return self._finished(paper, paper.origin.pins, origin, arrival.whose)
+                    return self._finished(paper, paper.origin.pins, origin, arrival)
             return self._moved(replace(arrival, paper=replace(arrival.paper, origin=origin)), origin)
         except OSError as error:
             return _not_moved("핀을 읽을 수 없습니다: %s" % error)
@@ -127,24 +141,26 @@ class Mover:
             self.arriving.discard(arrival.instance)
             held.release()
 
-    def _finished(self, paper: Paper, known: PinsSeen, origin: Origin, whose: WhosePins) -> Arrived | CannotDo:
+    def _finished(self, paper: Paper, known: PinsSeen, origin: Origin, arrival: Arrival) -> Arrived | CannotDo:
         """The instance is a paper already. Either whoever brought it in did not hear so, because the home ended: then
         it came, once its server answers, and its pins have gone on since, so they are not counted again. Or it got pins
         of its own since, and whoever asks says that the paper's are the ones to keep."""
-        name, kept = origin.name, put_aside_since(self.folders, paper.id, paper.added_at)
-        match whose:
+        kept = put_aside_since(self.folders, paper.id, paper.added_at)
+        match arrival.whose:
             case PinsOfHome():
                 self.desk.decided(paper.id, origin)
             case PinsNotSaid() | PinsOfInstance() if origin.pins != known:
-                return _not_moved(AHEAD % (name, paper.id, name, paper.id, name))
+                return _asked(AHEAD, paper, arrival, paper)
             case PinsOfInstance() if kept is None and pins_seen(self.folders.state(paper.id)) != known:
-                return _not_moved(HERE % (name, paper.id, paper.id, name))
+                return _asked(HERE, paper, arrival, paper)
             case PinsNotSaid() | PinsOfInstance():
                 pass
         if type(paper.standing) is Failed:
             self.desk.retry(paper.id, None)
+        elif type(self.desk.reach(paper.id)) is Stopped:  # it may have been the instance that was in its way
+            self.desk.restart(paper.id)
         why = self._compared(paper.id, None)
-        return Arrived(paper, kept) if why is None else why
+        return Arrived(paper, () if kept is None else (kept,)) if why is None else why
 
     def _keeps_its_own(self, before: Paper, arrival: Arrival, origin: Origin) -> bool:
         """Whether a paper that was taken off the list comes back with the pins it had here: whoever asks says so, or the
@@ -156,46 +172,52 @@ class Mover:
             case PinsNotSaid() if origin.pins != known:
                 if pins_seen(self.folders.state(before.id)) in (NO_PINS, known):
                     return False
-                raise Refused(_not_moved(APART % (before.id, origin.name, origin.name)))
+                raise Refused(_asked(APART, before, arrival, arrival.paper))
             case PinsNotSaid() | PinsOfHome():
                 pass
         if not counts_alike(before, arrival.paper):
-            raise Refused(_not_moved(MISPLACED % (before.id, _place(before), origin.name)))
+            raise Refused(_asked(MISPLACED, before, arrival, arrival.paper))
         return True
 
-    def _nothing_hidden(self, wanted: PaperId, arrival: Arrival, origin: Origin) -> None:
-        """Refuse a new paper beside one that the instance was before, from another source, and that has pins of its own."""
-        if type(arrival.whose) is PinsOfInstance:
-            return
+    def _passed(self, wanted: PaperId, before: Paper | None, arrival: Arrival, origin: Origin) -> tuple[Path, ...]:
+        """The states with pins of their own of papers that the instance was before from another source. Refused while
+        nobody chose: then they would be hidden behind the paper that comes."""
+        found: list[Path] = []
         for past in self.desk.registry.now().listed:
             if past.id == wanted or past.origin is None or not same_instance(past.origin, origin):
                 continue
-            if pins_seen(self.folders.state(past.id)) not in (NO_PINS, past.origin.pins):
-                how = _how_to_have(past, arrival)
-                raise Refused(_not_moved(HIDDEN % (_place(past), past.id, how)))
+            state = self.folders.state(past.id)
+            if pins_seen(state) in (NO_PINS, past.origin.pins):
+                continue
+            match arrival.whose:
+                case PinsNotSaid():
+                    raise Refused(_asked(HIDDEN, past, arrival, past))
+                case PinsOfHome() if before is None:  # there is no other paper whose pins could be meant
+                    raise Refused(_asked(HIDDEN, past, arrival, past))
+                case PinsOfHome() | PinsOfInstance():
+                    found.append(state)
+        return tuple(found)
 
     def _settled(self, wanted: PaperId, before: Paper | None, arrival: Arrival, origin: Origin) -> "_Settled":
         """Put the copy in the paper's place, unless what is there is wanted. Nobody writes what is there meanwhile."""
-        self._nothing_hidden(wanted, arrival, origin)
+        passed = self._passed(wanted, before, arrival, origin)
         copy, state = self._copies / arrival.instance, self.folders.state(wanted)
         if before is None or not state.is_dir():
-            return _Settled(False, put_state(self.folders, wanted, copy, self.stamp()))
+            return _Settled(False, put_arrival(self.folders, wanted, copy, self.stamp()), passed)
         match hold_exclusively(state / SERVE_LOCK_FILE):
             case HeldElsewhere():
                 raise Refused(ENDING)
             case FolderHold() as hold:
                 try:
-                    if pins_seen(state) == origin.pins:  # they are in place, as after an import that was broken off
-                        return _Settled(True, put_aside_since(self.folders, wanted, before.added_at))
                     if self._keeps_its_own(before, arrival, origin):
-                        return _Settled(True, None)
-                    return _Settled(False, put_state(self.folders, wanted, copy, self.stamp()))
+                        return _Settled(True, None, passed)
+                    return _Settled(False, put_arrival(self.folders, wanted, copy, self.stamp()), passed)
                 finally:
                     hold.release()
 
     def _moved(self, arrival: Arrival, origin: Origin) -> Arrived | CannotDo:
         """Copy, list, start and compare."""
-        copy, done = self._copies / arrival.instance, list[_Settled]()
+        copy, done, place = self._copies / arrival.instance, list[_Settled](), list[tuple[PaperId, Paper | None]]()
         clear(copy)
         try:
             copy_state(arrival.state, copy, PEOPLE_AND_TOKENS.__contains__)
@@ -204,6 +226,7 @@ class Mover:
 
             def settle(wanted: PaperId, before: Paper | None) -> None:
                 """Have the paper's pins in their place before the list names it."""
+                place[:] = [(wanted, before)]
                 done.append(self._settled(wanted, before, arrival, origin))
 
             match self._put(arrival.paper, settle):
@@ -211,8 +234,11 @@ class Mover:
                     return why
                 case Added(paper=paper) as added:
                     pass
+            arrived(self.folders, paper.id)
         except (OSError, ValueError) as error:
-            return _not_moved("상태 폴더를 복사하지 못했습니다: %s" % error)
+            for wanted, before in place:
+                self._taken_back(wanted, before)
+            return _not_moved("상태 폴더를 옮기지 못했습니다: %s" % error)
         finally:
             clear(copy)
         settled = done[0]
@@ -220,7 +246,7 @@ class Mover:
         why = self._compared(paper.id, None if settled.own else arrival)
         if why is None:
             self.desk.moved()
-            return Arrived(self.desk.paper(paper.id) or paper, settled.kept)
+            return Arrived(self.desk.paper(paper.id) or paper, settled.told)
 
         def undo() -> None:
             """What was there before takes its place again, also when that was nothing."""
@@ -229,6 +255,15 @@ class Mover:
 
         self.desk.forget(added, undo)
         return why
+
+    def _taken_back(self, wanted: PaperId, before: Paper | None) -> None:
+        """Undo what was put in a paper's place when the list could not be told of it: it may have no room to be written
+        in. A paper that had never been here leaves nothing."""
+        if self.desk.paper(wanted) is not None:
+            return
+        take_back(self.folders, wanted)
+        if before is None:
+            clear(self.folders.paper(wanted))
 
     def _put(self, paper: Paper, settle: Callable[[PaperId, Paper | None], None]) -> Added | CannotDo:
         """PaperDesk.put, once the server of a paper that was just taken off the list has ended."""
@@ -278,15 +313,32 @@ def _place(paper: Paper) -> str:
             return name
 
 
-def _how_to_have(past: Paper, arrival: Arrival) -> str:
-    """What brings back a paper that has another source than the one that arrives, with its pins."""
-    match past.source, arrival.paper.source:
-        case FolderSource(), GithubSource():
-            return "그 핀을 쓰려면 --clone 없이: limn home import %s --pins home." % arrival.instance
-        case GithubSource(), FolderSource():
-            return "그 핀을 쓰려면: limn home import %s --clone --pins home." % arrival.instance
-        case ((GithubSource() | FolderSource()), (GithubSource() | FolderSource())):
-            return "그 핀을 쓰려면 그 원고를 목록에 다시 더하세요."
+def _asked(words: str, paper: Paper, arrival: Arrival, home: Paper) -> CannotDo:
+    """The refusal words about paper, with the commands that end the matter: an import takes the source that the paper
+    whose pins are meant has. home is the one that has the home's pins."""
+    command = "limn home import %s" % arrival.instance
+    hidden = words is HIDDEN
+    again = "%s%s --pins home" % (command, _cloned(home))
+    if hidden and _cloned(home) == _cloned(arrival.paper):  # the same kind of source, at another place
+        again = "그 원고를 목록에 다시 더하세요"
+    return _not_moved(
+        words.format(
+            name=arrival.instance,
+            paper=paper.id,
+            place=_place(paper),
+            home=again,
+            instance="%s%s --pins instance" % (command, _cloned(arrival.paper if hidden else home)),
+        )
+    )
+
+
+def _cloned(paper: Paper) -> str:
+    """The option that makes an import take the paper's source."""
+    match paper.source:
+        case GithubSource():
+            return " --clone"
+        case FolderSource():
+            return ""
 
 
 def _differs(state: Path, copy: Path) -> str | None:
