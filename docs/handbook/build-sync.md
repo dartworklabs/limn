@@ -477,7 +477,8 @@ TeX 패키지를 제자리에서 업데이트한 경우(같은 경로의 `.sty` 
    - `git merge-base --is-ancestor HEAD @{u}` 가 1로 끝난다(HEAD가 업스트림의 조상이 아니다): `skipped:diverged`. 정말 갈라졌을 때만 이 사유다.
    - 그 검사가 0으로 끝나고(fast-forward가 가능했다) `git rev-parse --git-path index.lock` 이 가리키는 파일이 있다: `error:locked`. 죽은 git이나 다른 git이 남긴 잠금이다. 연결된 워크트리는 자기 잠금을 본다.
    - 그 밖(넘어갈 수 있는 이력인데 git이 거절했다 — 덮어쓸 추적 안 된 파일이나 무시된 파일, 권한 — 또는 조상 검사가 실패했다): `error:merge_failed`.
-6. 결과 `{"state": "ok"|"up_to_date"|"skipped"|"error", "reason", "head_before", "head_after"}` 를 빌드 결과의 `pull` 필드에 싣는다. 빌드 결과란 `/api/rebuild` 응답, `/api/build`, `builds.json` 의 마지막 결과다.
+6. 여러 논문을 여는 홈의 논문이면 당길 커밋에서 원고 폴더, 각 문서의 빌드 폴더와 주 파일의 자리를 따라가 본다([`sync/link_service.py`](../../src/limn/sync/link_service.py)). 링크가 그 자리를 저장소 밖이나 `.git`으로 돌리거나 git이 답하지 못하면 체크아웃을 그대로 두고 `skipped:leads_outside`. merge는 확인한 바로 그 커밋으로 한다. 까닭은 [home.md](home.md) §빌드 격리에 있다.
+7. 결과 `{"state": "ok"|"up_to_date"|"skipped"|"error", "reason", "head_before", "head_after"}` 를 빌드 결과의 `pull` 필드에 싣는다. 빌드 결과란 `/api/rebuild` 응답, `/api/build`, `builds.json` 의 마지막 결과다.
 
 `state` 가 `ok` 면 fast-forward로 커밋이 바뀐 것이다. `up_to_date` 는 저장소는 정상이지만 새 커밋이 없었다는 뜻이다. LaTeX 재빌드의 pull이 `ok`·`up_to_date` 로 끝나면 명령이 밀린 그림 문서마다 명령 빌드를 건다(§그림 문서의 빌드 명령). 그 pull이 그림 소스를 함께 당겼어도 그림이 옛것으로 남지 않게 하려는 것이다.
 `git rev-parse HEAD`가 성공 상태로 끝나도 해시를 출력하지 않으면 HEAD를 읽지 못한 것으로 보고 빈 해시를 결과에 싣지 않는다.

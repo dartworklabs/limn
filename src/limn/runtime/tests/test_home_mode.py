@@ -291,6 +291,29 @@ class PaperServer(Started):
             file.unlink()
         self.assertEqual(self.call("GET", "/api/meta", bob)[0], 200)
 
+    def test_a_manuscript_that_a_link_leads_away_answers_nothing(self) -> None:
+        """The link could show another paper's files, which this server's account can read. Who may not see the paper is
+        still told that there is none."""
+        secret, main = self.folder / "secret", self.folder / "m" / "paper.typ"
+        secret.mkdir()
+        (secret / "paper.typ").write_text("= Another paper\n", encoding="utf-8")
+        whole = self.folder / "m"
+        for place in (main, whole):
+            place.rename(self.folder / "was")
+            place.symlink_to(secret / "paper.typ" if place == main else secret)
+            try:
+                for path in ("/", "/api/meta", "/api/source?file=paper.typ", "/pins.md"):
+                    code, body = self.call("GET", path, home_headers(ALICE))
+                    self.assertEqual((code, json.loads(body)["reason"]), (503, "manuscript_strays"), path)
+                self.assertEqual(self.call("POST", "/api/rebuild", home_headers(ALICE), {})[0], 503)
+                self.assertEqual(
+                    self.call("GET", "/api/meta", home_headers({"login": "eve@example.com", "name": "E"}))[0], 403
+                )
+            finally:
+                place.unlink()
+                (self.folder / "was").rename(place)
+        self.assertEqual(self.call("GET", "/api/meta", home_headers(ALICE))[0], 200)
+
     def test_an_agent_is_named_by_its_person_and_its_machine(self) -> None:
         """A pin made with a connected person's token says whose agent made it."""
         pin = {"file": "paper.typ", "lo": 1, "hi": 1, "page": 1, "note": "n"}

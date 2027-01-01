@@ -44,7 +44,24 @@ def _inside(folder: Path, name: str) -> Path | None:
         real = (folder / name).resolve(strict=True)
     except (OSError, RuntimeError):
         return None
-    return real if real.is_file() and real.is_relative_to(folder.resolve()) else None
+    return real if real.is_file() and _holds(folder.resolve(), real) else None
+
+
+def _holds(top: Path, real: Path) -> bool:
+    """Whether real is top or below it, and no part of what git keeps there. Both are without links."""
+    return real.is_relative_to(top) and ".git" not in map(str.casefold, real.relative_to(top).parts)
+
+
+def led_away(folder: Path, *names: str) -> bool:
+    """Whether links lead folder, or one of names below it, out of the repository that folder is written below. Whoever
+    can push to the repository can put a link there, and a paper of it would show what it leads to."""
+    tops = [place for place in folder.parents if (place / ".git").exists()]
+    try:
+        here = folder.resolve()
+        below = [(folder / name).resolve() for name in names]
+        return not all(_holds(top.resolve(), here) for top in tops) or not all(_holds(here, one) for one in below)
+    except (OSError, RuntimeError):  # a circle of links
+        return True
 
 
 def _sources(folder: Path, main: MainFile) -> Iterator[tuple[str, str]]:

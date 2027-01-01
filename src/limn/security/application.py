@@ -173,6 +173,15 @@ class RequestGuards(DoorGuards):
     authority_scope: Callable[[str], AuthorityScope]
     trash_days: int
 
+    def admit(self, principal: access.Principal, host: str | None, headers: Message | None = None) -> None:
+        """The same, and of a home's paper nothing while a folder of it leads elsewhere: the home's account can read
+        every other paper there, and the tokens."""
+        super().admit(principal, host, headers)
+        if self.config.access_settings.paper is not None and any(doc.strays() for doc in self.documents()):
+            raise HTTPError(
+                503, "원고 폴더가 다른 곳을 가리키는 링크로 바뀌어 열지 않습니다.", reason="manuscript_strays"
+            )
+
     def check_role(self, principal: access.Principal, path: str) -> None:
         """Apply the role rule for a mutation path."""
         access.check_role(principal, path, self.trash_days)

@@ -35,11 +35,13 @@ from limn.builds.office_build_service import draw_office
 from limn.builds.office_container_service import tools_signature
 from limn.builds.source_scan_queries import ScannedSource
 from limn.builds.values import (
+    STRAYS,
     BuildAborted,
     BuildBusy,
     BuildOk,
     BuildSkipped,
     BuildStarted,
+    CopyFailed,
     Describe,
     FinishedBuild,
     ViewOnlyNoRebuild,
@@ -186,6 +188,8 @@ class BuildRequests:
         def step() -> FinishedBuild:
             """The build, once it has its turn."""
             with self.turn():
+                if self.sealed and doc.strays():  # a pull of the build itself is looked at again before the copy
+                    return CopyFailed(STRAYS, 0.0, None, 0.0)
                 return self.build_step(doc, ready, force)
 
         return run.run_tracked(doc, self.settings().state, step, self.now(), self.describe)

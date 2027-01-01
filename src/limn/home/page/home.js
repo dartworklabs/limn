@@ -2007,7 +2007,7 @@ async function openReaders(paper) {
   box('readers-of').textContent = paper.title;
   box('readers-trouble').textContent = '';
   box('readers-choice').replaceChildren(make('p', { class: 'hint' }, say('불러오고 있습니다.')));
-  box('readers-shared').hidden = button('readers-save').disabled = true;
+  box('readers-shared').hidden = box('readers-unread').hidden = button('readers-save').disabled = true;
   dialog('readers').dataset.of = paper.id;
   dialog('readers').showModal();
   box('readers-title').focus();
@@ -2021,6 +2021,7 @@ async function openReaders(paper) {
   try {
     seeing = { paper: paper.id, choice: new Choice(now.body.readers), all };
     box('readers-shared').hidden = !asFlag(now.body.shared);
+    box('readers-unread').hidden = !asFlag(now.body.unread);
   } catch {
     box('readers-trouble').textContent = failure(new Lost());
     return;

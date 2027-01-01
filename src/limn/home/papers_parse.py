@@ -58,6 +58,7 @@ _PAPER_FIELDS = frozenset(
         "former",
         "inside",
         "instance",
+        "clones",
     ]
 )
 
@@ -163,6 +164,9 @@ def _paper(held: object) -> Paper:
     args = held.get("serve_args", [])
     if not is_list(args):
         raise _Unusable("serve_args is no list")
+    clones = held.get("clones", [])
+    if not is_list(clones) or not all(is_text(name) for name in clones):
+        raise _Unusable("clones is no list of repositories")
     kept = [arg for arg in args if is_text(arg)]
     if len(kept) != len(args):
         raise _Unusable("serve_args holds something that is no text")
@@ -180,6 +184,7 @@ def _paper(held: object) -> Paper:
             _former(held.get("former")),
             Inside(_path(held, "inside") if "inside" in held else "."),
             _origin(held.get("instance")),
+            tuple(RepositoryName(name) for name in clones if is_text(name)),
             Unknown({key: value for key, value in held.items() if key not in _PAPER_FIELDS}),
         )
     except _Unusable as wrong:
@@ -254,6 +259,7 @@ def paper_fields(paper: Paper) -> dict[str, object]:
         **({"former": {"url": paper.former.url, "port": paper.former.port}} if paper.former is not None else {}),
         **({"inside": paper.inside} if paper.inside != "." else {}),
         **_origin_fields(paper.origin),
+        **({"clones": list(paper.clones)} if paper.clones else {}),
         **paper.unknown,
     }
 

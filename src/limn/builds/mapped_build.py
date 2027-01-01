@@ -21,7 +21,15 @@ from limn.builds import (
 )
 from limn.builds.compiler_run import CompilerFailed, CompilerLate, CompilerRun, Produced
 from limn.builds.page_publication_service import Checkout, checked_out_head, commit_pages, render_pages
-from limn.builds.values import BuildFailed, BuildOk, FinishedBuild, LineMapPhase, PagesNotRendered
+from limn.builds.values import (
+    STRAYS,
+    BuildFailed,
+    BuildOk,
+    CopyFailed,
+    FinishedBuild,
+    LineMapPhase,
+    PagesNotRendered,
+)
 from limn.platform.files import read_below
 from limn.platform.process import run_logged
 from limn.runtime.documents import Doc as Manuscript
@@ -145,6 +153,8 @@ def compile_mapped(
             document_store.state_update(doc, phase="pull")
         with pull() if pull else contextlib.nullcontext(None) as pulled:
             document_store.state_update(doc, phase="copy")
+            if cfg.sealed and doc.strays():  # the pull may have put a link there
+                return CopyFailed(STRAYS, round(time.monotonic() - start, 1), pulled, 0.0)
             head = checked_out_head(doc)
             try:
                 # Sample after pulling, before reading. An edit during the copy must trigger another build.

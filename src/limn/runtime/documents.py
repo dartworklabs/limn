@@ -594,6 +594,23 @@ class Doc:
         (limn.revisions.pathspec_service.dot_named_document)."""
         return self._registered_manuscript
 
+    def strays(self) -> bool:
+        """Whether the manuscript, or the document's folder or main file, leads elsewhere now than into the manuscript that
+        was registered, which held them all at startup. Whoever can push to a repository can put a link in the place of a
+        folder, and what it leads to would be read, built and shown as the manuscript. What git keeps of the repository
+        (.git) is no manuscript either."""
+        root = self.registered_manuscript
+        try:
+            if self.paths.src.resolve() != root:
+                return True
+            places = (self.src.resolve(), self.main.resolve())
+        except (OSError, RuntimeError):  # a circle of links is a RuntimeError before Python 3.13
+            return True
+        return any(
+            not place.is_relative_to(root) or ".git" in map(str.casefold, place.relative_to(root).parts)
+            for place in places
+        )
+
     @property
     def dir(self) -> Path:
         """Per-document state folder - page images, build history, built_at, etc."""

@@ -48,7 +48,6 @@ from limn.web.app import Json as Body, Principal
 from limn.web.reply import Reply, json_reply
 
 DONE: Json = {"ok": True}
-NO_NUMBER = RepositoryNumber(0)  # no repository has it: what is answered of one that is not there
 CRASHED = Words("")
 NO_BACKUP = "핀을 백업하지 못했습니다. 이 서버의 소유자에게 알리세요."
 
@@ -276,10 +275,8 @@ class HomeAnswers:
         nobody ever looked through."""
         number = accepted(asked_repository(asked.query))
         source = self._repository(number)
-        closed = self._closed(source, asked)
-        if closed:
-            source = GithubSource(NO_NUMBER, RepositoryName(""), Branch(""))
-        searched = Searched() if closed else self.parts.catalogue.searched(number)
+        there = self.parts.catalogue.known(number) is not None and not self._closed(source, asked)
+        searched = self.parts.catalogue.searched(number) if there else Searched()
         found = searched.found
         return json_reply(
             {
@@ -288,7 +285,7 @@ class HomeAnswers:
                 "truncated": found is not None and found.truncated,
                 "error": None if searched.why is None else searched.why.words,
                 "reason": None if searched.why is None else searched.why.reason,
-                "readers": self._starts_with(source, asked),
+                "readers": self._starts_with(source, asked) if there else None,
                 "manuscripts": [
                     {"main": one.main, "title": one.title, **self._placed(source, one.main)}
                     for one in (() if found is None else found.manuscripts)

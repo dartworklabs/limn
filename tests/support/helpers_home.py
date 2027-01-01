@@ -185,7 +185,7 @@ class Stub:
             "neighbours": [{"login": "erin@example.com", "name": "Erin"}],
             "can": {"change": True},
         }
-        self.readers: dict[str, object] = {"readers": None, "shared": False}  # of every paper
+        self.readers: dict[str, object] = {"readers": None, "shared": False, "unread": False}  # of every paper
         self.expires_in = 600
         self.posts: list[tuple[str, dict[str, object]]] = []
         # What a path answers instead: (status, body), or "drop" for a connection closed without an answer.

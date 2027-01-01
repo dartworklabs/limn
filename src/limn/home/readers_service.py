@@ -2,7 +2,7 @@
 comes onto the list, and who it is that may change it. The rule itself is limn.security.readers_service.Sight."""
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from limn.home.contracts import CannotDo, Chosen, Everybody, NotSaid, Wanted
@@ -16,6 +16,7 @@ from limn.home.values import (
     PaperId,
     Papers,
     ReasonCode,
+    RepositoryName,
     Source,
     Words,
 )
@@ -103,24 +104,58 @@ class PaperReaders:
                 below = frozenset[str]() if main is None else self.repositories((folder / main).parent)
                 return None if here is None or below is None else here | below
 
+    def _named_by(self, paper: Paper) -> frozenset[str] | None:
+        """The repositories paper's files are of: those its folder names now, and those it named when it was last read."""
+        now = self._named(paper.source, main_below_root(paper))
+        return None if now is None else now.union(paper.clones)
+
+    def clones_of(self, paper: Paper) -> tuple[RepositoryName, ...]:
+        """The repositories paper's folder is a clone of, to be kept with it: as it says now, or as it said before when
+        it says nothing any more."""
+        match paper.source:
+            case GithubSource():
+                return ()
+            case FolderSource():
+                now = self._named(paper.source, main_below_root(paper))
+                return tuple(RepositoryName(name) for name in sorted(now)) if now else paper.clones
+
+    def unread(self, paper: Paper) -> bool:
+        """Whether nobody can say which repository the files of a limited paper are of. Every repository is then closed to
+        who may not see the paper."""
+        return self.limits(paper.id) and self._named_by(paper) is None
+
+    def surely_shares(self, paper: Paper, other: Paper) -> bool:
+        """Whether two papers are known to show the same files."""
+        if share_files(paper.source, other.source):
+            return True
+        named, others = self._named_by(paper), self._named_by(other)
+        return named is not None and others is not None and not named.isdisjoint(others)
+
     def shares(self, paper: Paper, source: Source, main: MainFile | None = None) -> bool:
         """Whether paper shows files of source: one repository or one folder, or a folder that is a clone of the other's
         repository. A clone that cannot be read may be one of it. main is the main file in source, where it is known."""
         if share_files(paper.source, source):
             return True
-        named, other = self._named(source, main), self._named(paper.source, main_below_root(paper))
+        named, other = self._named(source, main), self._named_by(paper)
         return named is None or other is None or not named.isdisjoint(other)
 
-    def look_ahead(self, papers: Papers, source: Source, main: MainFile) -> None:
-        """Have the folders read that `closed` and `settle` will ask about. git may take its time over one, and nobody
-        else's change of the list is to wait for it."""
-        match self.book():
-            case ReadersUnusable():
-                pass
-            case ReaderBook(papers=limited):
-                for paper in papers.listed:
-                    if paper.id in limited:
-                        self.shares(paper, source, main)
+    def look_ahead(self, papers: Papers, source: Source, main: MainFile) -> "PaperReaders":
+        """These readers with every folder read already that `closed` and `settle` will ask about. git may take its time
+        over one, and nobody else's change of the list is to wait for it."""
+        read: dict[Path, frozenset[str] | None] = {}
+
+        def once(folder: Path) -> frozenset[str] | None:
+            """What the folder was found to be a clone of the first time."""
+            if folder not in read:
+                read[folder] = self.repositories(folder)
+            return read[folder]
+
+        ahead = replace(self, repositories=once)
+        ahead._named(source, main)
+        for paper in papers.listed:
+            if self.limits(paper.id):
+                ahead._named_by(paper)
+        return ahead
 
     def limits(self, paper: PaperId) -> bool:
         """Whether somebody the home lets in may not see the paper."""

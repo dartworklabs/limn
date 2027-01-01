@@ -256,7 +256,7 @@ def test_on_a_computer_of_one_s_own_nobody_signs_in(folder: Path) -> None:
     try:
         assert made.ask("GET", "/api/home", None)[1]["me"]["role"] == "owner"
     finally:
-        assert made.end() == 0
+        assert made.end() == 0, (folder / "log").read_text()
 
 
 @pytest.mark.parametrize(

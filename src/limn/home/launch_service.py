@@ -7,14 +7,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from limn.home.contracts import CannotDo, CannotLaunch, Launched
+from limn.home.manuscript_service import led_away
 from limn.home.supervisor_service import python_command
-from limn.home.values import FolderSource, GithubSource, Paper, PaperId, ServeArg, Words
+from limn.home.values import FolderSource, GithubSource, Paper, PaperId, ReasonCode, ServeArg, Words
 from limn.platform.files import atomic_write
 from limn.runtime.home_launch import HomeLaunch
 from limn.security.values import AuthProvider, HostEntry
 
 SOCKET_PATH_MAX = 100  # what every system takes of a unix socket's address (104 bytes on macOS, 108 on Linux)
 BODY = "본문"  # a single document's name, as a server of its own calls it
+
+LED_AWAY = CannotDo(
+    ReasonCode("leads_outside"), Words("원고 폴더가 저장소 밖을 가리키는 링크입니다. 저장소의 링크를 고치세요.")
+)
 
 Command = Callable[..., tuple[str, ...]]
 
@@ -75,6 +80,8 @@ class Launcher:
         manuscript = self.folders.manuscript(paper)
         if not manuscript.is_dir():
             return CannotLaunch(Words("원고 폴더가 없습니다: %s" % manuscript))
+        if led_away(manuscript):
+            return CannotLaunch(LED_AWAY.words, LED_AWAY.reason)
         match paper.source:
             case GithubSource() as source if not self.settle(source, self.folders.checkout(paper.id)):
                 return CannotLaunch(Words("받은 저장소의 설정을 쓸 수 없습니다: %s" % manuscript))

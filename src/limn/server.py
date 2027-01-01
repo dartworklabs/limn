@@ -415,6 +415,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             writing=resources().writing_checkout,
             build_timeout=settings().timeout,
             followed=followed_branch(settings()),
+            confined=() if settings().home is None else confined_paths(settings(), docs),
         )
     )
     documents_subsystem = assemble_documents(
@@ -531,6 +532,11 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         activity,
     )
     return ServerAssembly(environment, pins, builds, collaboration, documents_subsystem, revisions, sync, security, web)
+
+
+def confined_paths(config: RunConfig, docs: Sequence[Doc]) -> tuple[Path, ...]:
+    """What a pull of a home's paper may not lead elsewhere: the manuscript, and each document's folder and main file."""
+    return (config.src, *(path for doc in docs for path in (doc.src, doc.main)))
 
 
 def followed_branch(config: RunConfig) -> Followed:

@@ -183,12 +183,125 @@ def test_a_repository_one_may_not_see_is_not_there(home: Bench) -> None:
     assert home.get("/api/papers/%s/readers" % second, BOB).json == {
         "readers": {"people": [BOB], "groups": []},
         "shared": True,
+        "unread": False,
     }
     assert home.get("/api/papers", DAVE).json["papers"] == []
     home.home.desk.free = lambda _folder: 0  # a full disk is no way to tell either
     assert add(home, "notes/main.tex", DAVE) == other
     (home.data / "access" / "readers.json").write_text("{")
     assert home.get(path, DAVE).body == home.get(missing, DAVE).body
+
+
+def test_a_hidden_repository_looks_like_none_while_a_folder_cannot_be_read(home: Bench) -> None:
+    """Nobody then knows what is limited, and the answer does not say so. The owner is told where it lies."""
+    folder = home.manuscript("clone")
+    git(folder, "init", "-q")
+    (folder / ".git" / "config").write_text("[remote")
+    added = home.home.desk.add_folder(folder, MainFile("main.tex"), Adder(Login(ALICE), None, Chosen()))
+    assert type(added) is Added
+    listed(home)
+    paths = ["/api/sources/github/manuscripts?repository=%d" % number for number in (12, 99)]
+    assert home.get(paths[0], BOB).body == home.get(paths[1], BOB).body
+    other = connected(home, login=ALICE)
+    for paper, unread in ((added.paper.id, True), (other, False)):
+        said = home.get("/api/papers/%s/readers" % paper).json
+        assert (said["shared"], said["unread"]) == (False, unread)
+
+
+@pytest.mark.parametrize("what", ["moved", "no longer a clone"])
+def test_a_limited_folder_stays_known_for_its_repository_when_it_is_gone(home: Bench, what: str) -> None:
+    """A disk that is not there, a folder somebody moved: the files are of the same repository."""
+    folder = home.manuscript("clone")
+    git(folder, "init", "-q")
+    git(folder, "remote", "add", "origin", "https://github.com/example/heat_pump")
+    added = home.home.desk.add_folder(folder, MainFile("main.tex"), Adder(Login(ALICE), None, Chosen()))
+    assert type(added) is Added and added.paper.clones == ("example/heat_pump",)
+    (folder if what == "moved" else folder / ".git").rename(home.papers.parent / "away")
+    home.forget_clones()
+    listed(home)
+    assert home.get("/api/sources/github", BOB).json["repositories"] == []
+    assert add(home, "notes/main.tex", BOB)["reason"] == "token_missing"
+
+
+def test_the_folders_are_read_once_for_an_addition(home: Bench) -> None:
+    """git is asked before the list is held, and nothing is asked again while it is."""
+    first = home.manuscript("first")
+    home.home.desk.add_folder(first, MainFile("main.tex"), Adder(Login(ALICE), None, Chosen()))
+    desk, asked = home.home.desk, list[tuple[Path, bool]]()
+    change, holding = desk.registry.change, [False]
+
+    def look(folder: Path) -> frozenset[str]:
+        """Note who waits for the answer."""
+        asked.append((folder, holding[0]))
+        return frozenset()
+
+    def held(step: object) -> object:
+        """Change the list, and know it."""
+        holding[0] = True
+        try:
+            return change(step)
+        finally:
+            holding[0] = False
+
+    desk.readers = replace(desk.readers, repositories=look)
+    desk.registry.change = held
+    second = home.manuscript("second")
+    assert type(desk.add_folder(second, MainFile("main.tex"), Adder(Login(ALICE), None, Chosen()))) is Added
+    assert {folder for folder, _ in asked} >= {first, second}
+    assert not [folder for folder, waiting in asked if waiting]
+
+
+def test_a_repository_that_was_renamed_into_a_hidden_one_is_not_fetched(home: Bench, github: FakeGithub) -> None:
+    """The home's list still had its older name, which says nothing of the hidden paper. Who sees that one may add it."""
+    folder = home.manuscript("clone")
+    git(folder, "init", "-q")
+    git(folder, "remote", "add", "origin", "https://github.com/example/new")
+    home.home.desk.add_folder(folder, MainFile("main.tex"), Adder(Login(ALICE), None, Chosen()))
+    listed(home)
+    github.rename(12, "example/New")
+    failed = settled(home, add(home)["paper"]["id"])
+    assert (failed["state"], failed["reason"]) == ("failed", "token_missing")
+    assert not list((home.data / "papers" / failed["id"]).glob("checkout*"))
+    assert settled(home, add(home, "notes/main.tex", ALICE)["paper"]["id"])["state"] == "ready"
+
+
+@pytest.mark.parametrize("place", ["paper", "paper/main.tex", ".git"])
+def test_a_repository_whose_manuscript_is_a_link_out_of_it_is_not_opened(
+    home: Bench, github: FakeGithub, place: str
+) -> None:
+    """Every other paper lies beside the folder it is fetched to."""
+    work = github.make(13, "example/trap", {"other/main.tex": TEX % "Trap", "paper/x.tex": "x"})
+    if place == "paper/main.tex":
+        (work / place).symlink_to("../../../other/checkout/main.tex")
+    else:
+        git(work, "rm", "-q", "-r", "paper")
+        (work / "paper").symlink_to("../../other/checkout" if place == "paper" else ".git")
+    github.commit(work, {}, push=True)
+    other = home.data / "papers" / "other" / "checkout"
+    other.mkdir(parents=True)
+    (other / "main.tex").write_text(TEX % "Hidden")
+    listed(home)
+    made = home.post("/api/papers/add", {"source": "github", "repository": 13, "main": "paper/main.tex"}, BOB).json
+    line = settled(home, made["paper"]["id"])
+    assert (line["state"], line["reason"]) == ("failed", "leads_outside")
+    assert "Hidden" not in json.dumps(line)
+
+
+def test_a_folder_that_a_link_leads_out_of_its_repository_is_not_started(home: Bench) -> None:
+    """Somebody pushed the link, and somebody else pulled it. The same paper opens again when it is gone."""
+    folder = home.manuscript("clone/paper")
+    git(folder.parent, "init", "-q")
+    added = home.home.desk.add_folder(folder, MainFile("main.tex"), Adder(Login(ALICE)))
+    assert type(added) is Added
+    settled(home, added.paper.id)
+    folder.rename(home.papers / "was")
+    folder.symlink_to(home.data)
+    home.post("/api/papers/%s/restart" % added.paper.id)
+    until(lambda: home.line(added.paper.id)["reason"] == "leads_outside")
+    folder.unlink()
+    (home.papers / "was").rename(folder)
+    home.post("/api/papers/%s/restart" % added.paper.id)
+    until(lambda: home.line(added.paper.id)["answering"])
 
 
 def test_the_repository_of_a_limited_folder_is_not_there_either(home: Bench) -> None:

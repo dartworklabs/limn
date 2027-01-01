@@ -27,8 +27,8 @@ from limn.home.contracts import (
     Wanted,
 )
 from limn.home.github_parse import Repository
-from limn.home.launch_service import Folders
-from limn.home.manuscript_service import allowed, manuscript_at
+from limn.home.launch_service import LED_AWAY, Folders
+from limn.home.manuscript_service import allowed, led_away, manuscript_at
 from limn.home.papers_store import Registry
 from limn.home.readers_service import Adder, PaperReaders
 from limn.home.rules import counts_from_elsewhere, free_id, listed_no_more, main_below_root, paper_id, paper_of
@@ -42,6 +42,7 @@ from limn.home.values import (
     FolderSource,
     GithubSource,
     InstanceName,
+    Login,
     MainFile,
     Moment,
     Origin,
@@ -57,6 +58,7 @@ from limn.home.values import (
     Title,
     Words,
 )
+from limn.security.readers_service import Sight
 
 AT_ONCE = 2  # repositories fetched side by side
 NOTE_FOR = 600.0  # seconds that the list says why a fetching anew failed
@@ -102,7 +104,7 @@ class Refused(Exception):
 class PaperDesk:
     """The papers of a running home. claimed answers why another server has a manuscript, or None; others names
     what else of this account has its main file; settings reads what the administrator allows; say takes a line for
-    the log."""
+    the log; sight_of is what somebody may see now."""
 
     registry: Registry
     supervisor: Supervisor
@@ -114,6 +116,7 @@ class PaperDesk:
     settings: Callable[[], HomeSettings]
     now: Callable[[], Moment]
     readers: PaperReaders
+    sight_of: Callable[[Login], Sight]
     say: Callable[[str], None] = print
     free: Callable[[Path], int] | None = None
     moved: Callable[[], None] = lambda: None  # called when a paper's address before the home came or went
@@ -227,11 +230,14 @@ class PaperDesk:
         self._ending.set()
 
     def _titled(self, paper: Paper) -> Paper:
-        """paper with the title its source has now."""
-        found = manuscript_at(self.folders.manuscript(paper), paper.main)
-        if found is None or found.title is None or found.title == paper.title:
+        """paper with the title its source has now, and the repositories its folder is a clone of."""
+        folder = self.folders.manuscript(paper)
+        found = None if led_away(folder) else manuscript_at(folder, paper.main)
+        title = (None if found is None else found.title) or paper.title
+        clones = self.readers.clones_of(paper)
+        if title == paper.title and clones == paper.clones:
             return paper
-        return self._put(paper.id, lambda held: replace(held, title=found.title or held.title)) or paper
+        return self._put(paper.id, lambda held: replace(held, title=title, clones=clones)) or paper
 
     # ------------------------------------------------------------ adding
 
@@ -355,7 +361,7 @@ class PaperDesk:
 
         def step(papers: Papers) -> Papers:
             """Add the paper, or refuse."""
-            if self.readers.closed(papers, source, adder.sight):
+            if readers.closed(papers, source, adder.sight):
                 raise Refused(MISSING)
             before = paper_of(papers, source, main if like is None else main_below_root(like.paper))
             if before is not None and not listed_no_more(before):
@@ -371,21 +377,22 @@ class PaperDesk:
                 paper = Paper(wanted, standing, source, main, build_root, called, adder.login, self.now())
             if before is not None:
                 paper = _with_what_it_had(paper, before, like is not None)
-                if self.readers.limits(before.id) and not adder.rules(before):
+                if readers.limits(before.id) and not adder.rules(before):
                     paper = replace(paper, added_by=before.added_by)  # who chooses its readers
+            paper = replace(paper, clones=readers.clones_of(paper))
             for other in self.others(paper):
                 if not _came_from(paper, other, like):
                     raise Refused(served_by(other) if like is None or like.paper.origin is None else beside(other))
             if type(standing) is Ready and (claimed := self.claimed(paper)) is not None:
                 raise Refused(CannotDo(ReasonCode("claimed_elsewhere"), Words(claimed)))
-            if (unsaid := self.readers.settle(papers, paper, before, adder)) is not None:
+            if (unsaid := readers.settle(papers, paper, before, adder)) is not None:
                 raise Refused(unsaid)
             if like is not None:
                 like.settle(wanted, before)
             placed.append(Added(paper, before))
             return papers.with_paper(paper)
 
-        self.readers.look_ahead(self.registry.now(), source, main)
+        readers = self.readers.look_ahead(self.registry.now(), source, main)
         try:
             self.registry.change(step)
         except Refused as refused:
@@ -435,16 +442,35 @@ class PaperDesk:
                     return self._why_not(source, why)
                 case Cloned():
                     pass
-        found = manuscript_at(fresh / paper.inside, paper.main)
-        if found is None:
+        if self._became_hidden(paper, source):
             shutil.rmtree(fresh, ignore_errors=True)
-            return NO_MAIN
+            return MISSING
+        found = None if led_away(fresh / paper.inside) else manuscript_at(fresh / paper.inside, paper.main)
+        if found is None:
+            away = led_away(fresh / paper.inside, paper.main)
+            shutil.rmtree(fresh, ignore_errors=True)
+            return LED_AWAY if away else NO_MAIN
         root = found.build_root if find_root else paper.build_root
+        if led_away(fresh / paper.inside, root):
+            shutil.rmtree(fresh, ignore_errors=True)
+            return LED_AWAY
         ready = replace(paper, source=source, title=found.title or paper.title, build_root=root)
         if (claimed := self.claimed_in(ready, fresh / paper.inside)) is not None:
             shutil.rmtree(fresh, ignore_errors=True)
             return CannotDo(ReasonCode("claimed_elsewhere"), Words(claimed))
         return ready
+
+    def _became_hidden(self, paper: Paper, source: GithubSource) -> bool:
+        """Whether the repository, by the name that GitHub has only now told, holds the files of another paper that who
+        added this one may not see. It was added by an older name, which said nothing of that."""
+        match paper.source:
+            case GithubSource(name=name) if name.lower() != source.name.lower():
+                pass
+            case GithubSource() | FolderSource():
+                return False
+        if self.folders.checkout(paper.id).exists() or paper.origin is not None:
+            return False  # they have read it already, or its administrator brought it
+        return self.readers.closed(self.registry.now().without(paper.id), source, self.sight_of(paper.added_by))
 
     def claimed_in(self, paper: Paper, checkout: Path) -> str | None:
         """Why another server has the manuscript, as the copy in checkout says: a repository just fetched is judged

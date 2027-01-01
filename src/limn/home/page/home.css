@@ -706,6 +706,7 @@ dialog h2 {
 #readers-choice > :first-child {
   margin-top: var(--space-4);
 }
+#readers-unread,
 #readers-shared,
 #readers-trouble,
 #group-trouble {

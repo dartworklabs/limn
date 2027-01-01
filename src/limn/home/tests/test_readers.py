@@ -386,6 +386,7 @@ def test_another_clone_of_a_limited_paper_s_repository_begins_as_limited(home: B
         (folder / "main.tex").write_text(TEX)
         subprocess.run(["git", "init", "-q", folder], check=True)
         subprocess.run(["git", "-C", folder, "remote", "add", "origin", remote], check=True)
+    home.forget_clones()
     limit(home, "heat")
     offered = {one["folder"]: one["readers"] for one in home.get("/api/sources/folders").json["folders"]}
     assert offered[str(home.papers / "copy")] == {"people": [], "groups": []}

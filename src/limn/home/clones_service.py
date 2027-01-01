@@ -61,22 +61,35 @@ def _addresses(git_folder: Path) -> tuple[str, ...] | None:
 
 
 def _here(addresses: tuple[str, ...], top: Path) -> Iterator[Path]:
-    """The folders of this machine among the addresses; top is the clone's own."""
+    """The folders of this machine among the addresses; top is the clone's own. git finds /srv/paper.git by /srv/paper
+    too."""
     for address in addresses:
         path = address.removeprefix("file://")
         if path.startswith(("/", "./", "../")):
-            yield (top / path).resolve()
+            place = (top / path).resolve()
+            yield place if place.exists() else place.with_name(place.name + ".git")
 
 
 def repositories_at(folder: Path) -> frozenset[str] | None:
     """The repositories that the remotes of the clone around folder name, and those of a clone on this machine that it was
-    cloned from; empty where there is no clone. None when git cannot say: nobody then knows whose files they are. Settings
-    are looked at, and nothing in the clone is run."""
-    waiting, seen, named = [folder.resolve()], set[Path](), set[str]()
-    while waiting and len(seen) < CLONES_MOST:
+    cloned from; empty where there is no clone. None when that cannot be said, because git does not, the links go round in
+    a circle or the clones are too many: nobody then knows whose files they are. Settings are looked at, and nothing in
+    the clone is run."""
+    try:
+        return _followed(folder.resolve())
+    except (OSError, RuntimeError):  # a circle of links is a RuntimeError before Python 3.13
+        return None
+
+
+def _followed(folder: Path) -> frozenset[str] | None:
+    """repositories_at of a folder without links."""
+    waiting, seen, named = [folder], set[Path](), set[str]()
+    while waiting:
         git_folder = _git_folder(waiting.pop())
         if git_folder is None or git_folder in seen:
             continue
+        if len(seen) == CLONES_MOST:
+            return None
         seen.add(git_folder)
         addresses = _addresses(git_folder)
         if addresses is None:
@@ -88,12 +101,14 @@ def repositories_at(folder: Path) -> frozenset[str] | None:
 
 @dataclass
 class Clones:
-    """repositories_at, remembered for a moment."""
+    """repositories_at, remembered for a moment. say takes a line for the log, once for a folder that cannot be read."""
 
     look: Callable[[Path], frozenset[str] | None] = repositories_at
     clock: Callable[[], float] = time.monotonic
+    say: Callable[[str], None] = print
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _held: dict[Path, tuple[float, frozenset[str] | None]] = field(default_factory=dict)
+    _told: set[Path] = field(default_factory=set)
 
     def at(self, folder: Path) -> frozenset[str] | None:
         """The repositories folder is a clone of, or None when git cannot say."""
@@ -107,4 +122,11 @@ class Clones:
         with self._lock:
             self._held = {one: held for one, held in self._held.items() if then < held[0]}
             self._held[folder] = (then + GOOD_FOR, found)
+            news = found is None and folder not in self._told
+            self._told = self._told | {folder} if found is None else self._told - {folder}
+        if news:
+            self.say(
+                "git cannot say which repository %s is a clone of: who may not see a limited paper of it, or of"
+                " another, finds no repository to add" % folder
+            )
         return found

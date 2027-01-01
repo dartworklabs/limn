@@ -789,7 +789,7 @@ class LanguageAndAccount(HomeTestCase):
         self.assertEqual(korean(), set())
         page.keyboard.press("Escape")
         self.stub.people["groups"] = [{"id": "g", "name": "Team", "people": [], "papers": 1}]
-        self.stub.readers = {"readers": {"people": [], "groups": ["g"]}, "shared": True}
+        self.stub.readers = {"readers": {"people": [], "groups": ["g"]}, "shared": True, "unread": False}
         page.locator("#people-open").click()
         self.expect(page.locator("#people-list .agent-row")).to_have_count(4)
         self.assertEqual(korean(), set())
@@ -1009,12 +1009,20 @@ class ThePeople(HomeTestCase):
             [{"readers": {"people": ["dave@example.com"], "groups": ["g1"]}}],
         )
 
+    def test_an_owner_is_told_of_a_folder_nobody_can_tell_the_repository_of(self):
+        """Editors then find no repository to add, and do not know why."""
+        self.stub.readers = {"readers": {"people": [], "groups": []}, "shared": False, "unread": True}
+        page = self.readers_page()
+        self.expect(page.locator("#readers-unread")).to_be_visible()
+        self.expect(page.locator("#readers-shared")).to_be_hidden()
+
     def test_a_paper_is_opened_to_everybody_again(self):
-        self.stub.readers = {"readers": {"people": ["bob@example.com"], "groups": []}, "shared": True}
+        self.stub.readers = {"readers": {"people": ["bob@example.com"], "groups": []}, "shared": True, "unread": False}
         page = self.readers_page()
         self.expect(page.locator("#readers input[value=some]")).to_be_checked()
         self.expect(page.locator("[data-key='readers/person/bob@example.com']")).to_be_checked()
         self.expect(page.locator("#readers-shared")).to_contain_text("같은 파일을 쓰는 다른 논문")
+        self.expect(page.locator("#readers-unread")).to_be_hidden()
         page.locator("#readers label", has_text="이 서버에 들어오는 사람 모두").click()
         page.locator("#readers-save").click()
         self.expect(page.locator("#readers")).to_be_hidden()
@@ -1107,7 +1115,7 @@ class Shape(HomeTestCase):
         ]
         self.stub.people["people"].append(person("a-long-login-" * 5 + "@example.com", "editor", "E" * 60))
         self.stub.people["groups"][0]["name"] = "A group with a long name of sixty characters, as many as may"
-        self.stub.readers = {"readers": {"people": [], "groups": ["g1"]}, "shared": True}
+        self.stub.readers = {"readers": {"people": [], "groups": ["g1"]}, "shared": True, "unread": False}
         self.stub.manuscripts["truncated"] = True
         self.stub.manuscripts["readers"] = {"people": [], "groups": ["g1"]}
         self.stub.manuscripts["manuscripts"][0].update(title=LONG_TITLE, main="paper/" + "long-name-" * 12 + "main.tex")

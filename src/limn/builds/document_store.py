@@ -57,6 +57,10 @@ class BuildDoc(BuildStateHolder, Protocol):
         """The manuscript root as startup resolved it, the folder registered_main is below."""
         ...
 
+    def strays(self) -> bool:
+        """Whether its folders lead out of the manuscript now (limn.runtime.documents.Doc.strays)."""
+        ...
+
     @property
     def paths(self) -> RunPaths:
         """The instance's run paths, its state folder among them."""

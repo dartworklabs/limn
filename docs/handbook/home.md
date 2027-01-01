@@ -91,7 +91,10 @@
 - **볼 수 없는 논문은 없는 논문과 똑같다.** 목록에 나오지 않고, 주소를 알아도 표지·PDF·핀·`pins.md`·옛 주소가 모두 없는 논문의 404(`no_such_paper`)로 답한다. 이미 연 화면도 다음 요청부터 막히고, 그 브라우저에 받아 둔 원고 사본도 지운다.
 - 그 논문의 저장소는 추가하는 화면에도 나오지 않고 더할 수도 없다. 같은 파일을 여는 다른 논문을 만들면 가려 둔 원고가 그대로 보이기 때문이다. 저장소 하나에 원고가 여럿이면 하나만 제한해도 그 저장소가 통째로 그렇다.
 - 이 서버의 폴더에 있는 원고는 `owner`만 더한다. 폴더에는 가려 둔 원고의 사본이 들 수 있고, 파일만 보고는 사본인지 다 가려낼 수 없기 때문이다. `editor`에게는 어느 폴더든 같은 말로 거절한다.
-- 제한한 논문이 폴더 원고이면 그 폴더가 어느 저장소의 사본인지 Git 원격 주소의 `소유자/이름`으로 알아, 그 저장소를 가린다. 이 컴퓨터의 다른 사본에서 받은 것이면 그 사본의 원격까지 따라간다. Git이 읽지 못하는 사본은 어느 저장소의 것일지 몰라 모든 저장소를 가린다. 원격이 없는 사본과, GitHub에서 이름을 바꿨는데 원격은 옛 이름인 사본은 알아보지 못한다. 그런 논문을 제한할 때는 그 저장소를 토큰의 범위에서도 뺀다.
+- 제한한 논문이 폴더 원고이면 그 폴더가 어느 저장소의 사본인지 Git 원격 주소의 `소유자/이름`으로 알아, 그 저장소를 가린다. 이 컴퓨터의 다른 사본에서 받은 것이면 그 사본의 원격까지 다섯 개를 따라간다. 알아낸 이름은 논문 기록(`clones`)에 적어 두어, 폴더를 옮기거나 지운 뒤에도 가린다.
+- Git이 읽지 못하거나 사본이 다섯 개보다 길게 이어지면 어느 저장소의 것일지 몰라, 그 논문을 볼 수 없는 `editor`에게 모든 저장소를 가린다. 서버 기록에 그 폴더를 한 번 적고, `owner`에게는 그 논문의 [볼 수 있는 사람]에서 알린다.
+- 알아보지 못하는 것도 있다. 원격이 없는 사본, 이 컴퓨터에서 원격으로 둔 폴더가 이미 없어진 사본, GitHub에서 이름을 바꿨는데 원격은 옛 이름인 사본, GitHub에서 fork하거나 따로 올려 번호와 이름이 다른 저장소다. 그런 논문을 제한할 때는 그 저장소를 토큰의 범위에서도 뺀다.
+- 홈이 아는 이름이 낡아 저장소를 더한 뒤에야 새 이름을 알았으면, 받은 것을 열기 전에 그 이름으로 한 번 더 본다. 가려 둔 논문의 저장소였으면 없는 저장소로 답하고 받은 것을 지운다.
 - 역할은 서버 전체에 하나다. 이 선택은 볼 수 있는지만 정하고, 본 논문에서 할 수 있는 일은 역할이 정한다.
 - 에이전트는 만든 사람이 지금 보는 논문만 본다. 만든 사람이 없는 토큰은 모두에게 열린 논문만 보고, 한 논문에만 통하는 토큰은 그 논문을 본다.
 - 그 논문에서 `@`로 부르거나 맡길 수 있는 사람도 볼 수 있는 사람뿐이다.
@@ -195,7 +198,8 @@
 원고 저장소에 올릴 수 있는 사람은 빌드에서 코드를 돌릴 수 있다. 홈에서는 여러 사람이 저장소를 연결하고 한 계정이 모든 논문과 GitHub 토큰을 가지므로 단독 서버보다 엄하다.
 
 - LaTeX 빌드와 PDF 도구와 HWP·Word 도구는 **컨테이너에서만** 돈다. 네트워크와 홈 폴더가 없고 빌드 사본만 본다. 컨테이너를 쓸 수 없으면 격리 없이 빌드하지 않고 거절한다.
-- 빌드 사본에는 `.git`이 없고, 저장소 밖을 가리키는 링크도 없다.
+- 빌드 사본에는 `.git`이 없고, 빌드 폴더 밖을 가리키는 링크도 없다.
+- **원고 폴더 자체가 링크로 바뀌어도 따라가지 않는다.** 저장소에 올릴 수 있는 사람은 원고 폴더, 빌드 폴더, 주 파일의 자리에 링크를 넣을 수 있고, 홈의 계정은 그 링크로 다른 논문과 토큰까지 읽을 수 있다. 그래서 새 커밋은 당기기 전에 그 자리들이 저장소 안에 남는지 커밋만 보고 확인하고(`leads_outside`, [build-sync.md](build-sync.md) §pull 단계), 빌드는 사본을 만들기 직전에, 논문 서버는 요청마다 지금 자리가 등록한 원고 안인지 본다(`Doc.strays`, `503` `manuscript_strays`). 처음 받은 저장소와 서버를 켤 때의 폴더도 홈이 같은 눈으로 본다(`manuscript_service.led_away`). 저장소 안의 다른 자리를 가리키는 링크는 괜찮다. 저장소의 `.git`은 원고로 치지 않는다.
 - Typst는 전용 컴파일러가 사본의 파일만 읽는다.
 - 비교 PDF는 단독 서버처럼 `bwrap` 안에서 만든다. `bwrap`이 없으면 그 기능만 쉰다.
 - 서버에 따로 깐 글꼴과 `.sty`는 보이지 않는다. 그런 원고는 필요한 파일을 저장소에 넣는다.
@@ -346,12 +350,12 @@ limn url papers                                   # 사람들이 여는 주소
 | `POST /api/papers/add` | `editor` 이상 | `{"source": "github", "repository": <번호>, "main", "build_root"?}` 또는 `{"source": "folder", "folder", "main"}` → 202 `{"ok", "paper", "restored"}`. 둘 다 `readers`를 받는다: `null`은 모두, `{"people": [<로그인>], "groups": [<그룹의 id>]}`는 고른 사람만. 없으면 [논문을 볼 수 있는 사람](#논문을-볼-수-있는-사람)의 표를 따른다 |
 | `POST /api/papers/{id}/retry` · `/restart` · `/refetch` | `editor` 이상 | `{"ok": true}`. `retry`는 `build_root`를 받는다 |
 | `POST /api/papers/{id}/remove` | `owner`, 또는 핀이 없을 때 추가한 사람 | `{"ok": true}` |
-| `GET /api/papers/{id}/readers` | `owner`, 그 논문을 추가한 `editor` | `readers`(위와 같은 모양), `shared`(같은 파일을 여는 다른 논문이 있는지) |
+| `GET /api/papers/{id}/readers` | `owner`, 그 논문을 추가한 `editor` | `readers`(위와 같은 모양), `shared`(같은 파일을 여는 다른 논문이 있는지), `unread`(폴더가 어느 저장소의 것인지 알 수 없는 제한한 논문인지. `owner`에게만 참이 된다) |
 | `POST /api/papers/{id}/readers` | 위와 같다 | `{"readers"}` → `{"ok": true}` |
 | `GET /api/people` | `editor` 이상 | `people`(`login`, `name`, `role`, `picture`, `last_seen`), `groups`(`id`, `name`, `people`), `can.change`. `owner`에게는 그룹마다 고른 논문의 수 `papers`와, 더할 만한 사람 `neighbours`도 준다 |
 | `POST /api/people/add` · `/role` · `/remove` | `owner` | 본문과 답은 논문의 멤버 관리([api.md](api.md) §인증)와 같다 |
 | `POST /api/groups/add` · `/api/groups/{id}/change` · `/remove` | `owner` | `{"name", "people"}` → `{"ok", "group"}`. `change`는 이름과 사람을 통째로 바꾼다. `remove`는 본문이 없다 |
-| `GET /api/sources/github` · `/api/sources/github/manuscripts?repository=` · `/api/sources/folders` | `editor` 이상, 폴더는 `owner` | 고를 수 있는 저장소, 그 원고, 폴더. 기억한 것만 답한다. 볼 수 없는 논문의 저장소는 없는 것으로 답한다. 원고와 폴더에는 다시 더하면 제한이 이어지는지 `limited`와, 아무것도 고르지 않았을 때의 `readers`가 있다 |
+| `GET /api/sources/github` · `/api/sources/github/manuscripts?repository=` · `/api/sources/folders` | `editor` 이상, 폴더는 `owner` | 고를 수 있는 저장소, 그 원고, 폴더. 기억한 것만 답한다. 볼 수 없는 논문의 저장소는 홈이 모르는 저장소와 똑같이 답한다. 원고와 폴더에는 다시 더하면 제한이 이어지는지 `limited`와, 아무것도 고르지 않았을 때의 `readers`가 있다 |
 | `POST /api/sources/refresh` | `editor` 이상 | GitHub에 다시 묻기 시작한다. 202 |
 | `GET /api/agents` · `POST /api/agents/{id}/revoke` | 사람 | 내 에이전트. `owner`에게는 모두 |
 | `POST /api/agents/code` | `editor` 이상 | `code`, `expires_in`, `address`, `command` |
@@ -365,7 +369,7 @@ limn url papers                                   # 사람들이 여는 주소
 | 요청 | `400` `bad_field`, `404` `no_such_paper`(없거나 볼 수 없는 논문)·`not_found`(그 밖의 없는 것), `409` `busy`, `413` `body_too_large`, `500` `internal`. 그 밖의 요청 경계 코드는 [api.md](api.md) §오류 응답과 같다 |
 | 추가 | `404` `repository_not_found`·`main_not_found`, `403` `folder_not_allowed`, `409` `already_added`·`claimed_elsewhere`·`another_folder`, `507` `disk_full` |
 | GitHub | `502` `github_unreachable`, `token_missing`·`token_expired`·`clone_failed`·`clone_timeout` |
-| 새 커밋 | `diverged`·`sync_blocked` |
+| 새 커밋 | `diverged`·`sync_blocked`·`leads_outside`(링크가 원고 폴더를 저장소 밖으로 돌린다. 추가할 때와 서버를 켤 때도 쓴다) |
 | 논문 서버 | `503` `starting`·`crashed`·`cannot_start`, `build_failed`. 다른 서버가 맡은 원고면 여기서도 `claimed_elsewhere`이고 `503`이다 |
 | 빼기 | `403` `has_pins` |
 | 사람·그룹 | `400` `bad_login`·`role_not_settable`, `409` `already_member`·`not_a_member`·`last_owner`·`people_unreadable`·`name_taken` |
@@ -386,6 +390,7 @@ limn url papers                                   # 사람들이 여는 주소
 | GitHub에 닿지 않음 | 이전 PDF와 이유 | 60초마다 저절로 다시 한다 |
 | 토큰 만료, 승인 대기 | `owner`에게는 어느 소유자의 토큰인지 | `limn home github add <소유자>` |
 | 이력이 갈라짐 | 이유와 [다시 받기] | [다시 받기] |
+| 저장소의 링크가 원고를 밖으로 돌림 | 이유. 이미 열린 논문은 이전 커밋 그대로다 | 저장소에서 그 링크를 고쳐 올린다. 처음 추가할 때였으면 [다시 시도]한다 |
 | 논문 서버가 계속 죽거나 답하지 않음 | 그 논문에 이유와 [다시 시작] | `journalctl --user -u limn@<홈>`. 줄 앞에 논문의 `<id>`가 있다 |
 | `people.json`·`access.json`을 읽을 수 없음 | 아무도 들어오지 못한다는 안내 | 파일을 고치거나 `limn home restore --access` |
 | `readers.json`을 읽을 수 없음 | `owner`만 논문을 본다. 다른 사람의 목록은 빈다 | 파일을 고친다. 지우면 모든 논문이 모두에게 열린다 |

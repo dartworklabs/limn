@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from limn.home.clones_service import GOOD_FOR, Clones, named_in, repositories_at
+from limn.home.clones_service import CLONES_MOST, GOOD_FOR, Clones, named_in, repositories_at
 
 
 def clone(folder: Path, *remotes: str) -> Path:
@@ -50,6 +50,26 @@ def test_clones_of_clones_are_followed_and_a_circle_ends(tmp_path: Path) -> None
     assert found is not None and "example/heat" in found
 
 
+def test_an_address_without_its_ending_is_found(tmp_path: Path) -> None:
+    """git finds paper.git by the name paper."""
+    clone(tmp_path / "paper.git", "https://github.com/example/heat")
+    found = repositories_at(clone(tmp_path / "copy", str(tmp_path / "paper")))
+    assert found is not None and "example/heat" in found
+
+
+def test_more_clones_than_are_followed_and_links_in_a_circle_are_told_from_none(tmp_path: Path) -> None:
+    """Whose files they are is then not known."""
+    last = clone(tmp_path / "0", "https://github.com/example/heat")
+    for number in range(1, CLONES_MOST + 1):
+        last = clone(tmp_path / str(number), str(last))
+        found = repositories_at(last)
+        assert (found is not None and "example/heat" in found) == (number < CLONES_MOST), number
+    for name, other in (("x", "y"), ("y", "x")):
+        (tmp_path / name).symlink_to(tmp_path / other)
+    circle = repositories_at(clone(tmp_path / "circle", str(tmp_path / "x")))
+    assert circle is None or "example/heat" not in circle  # a RuntimeError before Python 3.13; later it leads nowhere
+
+
 def test_a_clone_that_git_cannot_read_is_told_from_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Settings that are broken, a folder that is shut, and settings that never end."""
     broken = clone(tmp_path / "broken")
@@ -78,16 +98,17 @@ def test_a_clone_of_another_account_is_read(tmp_path: Path, monkeypatch: pytest.
 
 
 def test_an_answer_is_remembered_from_when_it_came(tmp_path: Path) -> None:
-    """A slow one is not asked for again at once."""
-    clock, asked = [0.0], list[Path]()
+    """A slow one is not asked for again at once, and the log has it once while nothing changes."""
+    clock, asked, said = [0.0], list[Path](), list[str]()
 
     def look(folder: Path) -> None:
         """Take longer than an answer holds."""
         asked.append(folder)
         clock[0] += GOOD_FOR + 1
 
-    clones = Clones(look, lambda: clock[0])
+    clones = Clones(look, lambda: clock[0], said.append)
     assert (clones.at(tmp_path), clones.at(tmp_path), len(asked)) == (None, None, 1)
     clock[0] += GOOD_FOR
     clones.at(tmp_path)
-    assert len(asked) == 2
+    assert (len(asked), len(said)) == (2, 1)
+    assert str(tmp_path) in said[0]

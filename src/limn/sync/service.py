@@ -51,6 +51,7 @@ class SyncContext:
     build_timeout: float = 0.0
     command_due: Callable[[Doc], bool] = lambda doc: False
     worth_building: Callable[[Doc], bool] = lambda doc: True
+    confined: Sequence[Path] = ()  # the paths that no pull may lead out of the repository (run.pull)
     followed: Followed = MAIN  # the branch the watch and a close fast-forward
 
 
@@ -73,7 +74,9 @@ class SyncService:
         pulled: dict[str, object] | None = None
         try:
             with run.held_checkout(
-                c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git, writing=c.writing)
+                c.share,
+                len(c.docs) > 1,
+                lambda: run.pull(c.manuscript, main_only=False, git=c.git, writing=c.writing, confined=c.confined),
             ) as record:
                 pulled = record
                 yield record
@@ -99,7 +102,9 @@ class SyncService:
         return c.watch.once(
             c.docs,
             c.enabled,
-            lambda: run.pull(c.manuscript, main_only=True, git=c.git, writing=c.writing, followed=c.followed),
+            lambda: run.pull(
+                c.manuscript, main_only=True, git=c.git, writing=c.writing, followed=c.followed, confined=c.confined
+            ),
             c.share,
             c.start_build,
             c.stamp,
@@ -133,7 +138,14 @@ class SyncService:
             lambda: c.watch.once(
                 c.docs,
                 c.enabled,
-                lambda: run.pull(c.manuscript, main_only=True, git=bounded, writing=c.writing, followed=c.followed),
+                lambda: run.pull(
+                    c.manuscript,
+                    main_only=True,
+                    git=bounded,
+                    writing=c.writing,
+                    followed=c.followed,
+                    confined=c.confined,
+                ),
                 c.share,
                 c.start_build,
                 c.stamp,

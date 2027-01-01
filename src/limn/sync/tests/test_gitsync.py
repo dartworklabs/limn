@@ -48,12 +48,15 @@ class ModuleBoundary(unittest.TestCase):
     """gitsync.py sits below the server: settings, documents, runner and clock come in as arguments."""
 
     def test_imports_no_server_or_http_layer(self):
-        """Of limn only limn.sync.rules (the rules) and common build state;
+        """Of limn only the rules, where a commit's links lead and the undoing of a merge;
         no HTTP import. It runs git only through the runner it is given."""
         tree = ast.parse(GITSYNC_PY.read_text(encoding="utf-8"))
         modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         modules |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        self.assertEqual({m for m in modules if m.startswith("limn")}, {"limn.sync.rules", "limn.sync.undo_service"})
+        self.assertEqual(
+            {m for m in modules if m.startswith("limn")},
+            {"limn.sync.link_service", "limn.sync.rules", "limn.sync.undo_service"},
+        )
         self.assertFalse({"http", "http.server", "urllib", "subprocess"} & modules)
 
     def test_reads_no_server_global(self):

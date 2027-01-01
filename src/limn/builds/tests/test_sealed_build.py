@@ -11,9 +11,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import assemble_builds, latex_build
+from limn.builds import assemble_builds, latex_build, mapped_build
 from limn.builds.service import BuildRequests
-from limn.builds.values import BuildAborted, FinishedBuild
+from limn.builds.values import BuildAborted, CopyFailed, FinishedBuild
 from limn.platform.build_turns import BuildTurns
 from limn.runtime.documents import Doc
 
@@ -49,6 +49,48 @@ class SealedBuild(Base):
             self.requests(sealed=True).build_all(ps.APP.docs[0])
         self.assertIn("main.tex", self.files())
         self.assertFalse({".git", ".git/config", "other.tex"} & self.files())
+
+    def test_a_sealed_run_builds_nothing_a_link_leads_to(self):
+        """The folder was the manuscript's own at startup. A link that a pull puts in its place leads to the other papers:
+        also when it is the pull of this very build, and for a compiler with a line map."""
+        doc, secret = ps.APP.docs[0], self.src.parent / "secret"
+        secret.mkdir()
+        (secret / "main.tex").write_text("another paper", encoding="utf-8")
+        typst = Doc("t", "", "typst", self.src / "t", self.src / "t" / "main.typ", paths=ps.APP.C.paths)
+        (self.src / "t").mkdir()
+        (self.src / "t" / "main.typ").write_text("mine", encoding="utf-8")
+        typst.dir.mkdir(parents=True)
+
+        @contextmanager
+        def pulls() -> Generator[None, None, None]:
+            """Put the links in place."""
+            for folder in (self.src / "t", self.src):
+                folder.rename(folder.with_name(folder.name + "-was"))
+                folder.symlink_to(secret)
+            yield
+
+        sealed = self.requests(sealed=True)
+        taken = latex_build.compile_tex(doc, sealed.config(), pulls, False, lambda _: None, lambda _: None)
+        self.assertIsInstance(taken, CopyFailed)
+        for one in (doc, typst):
+            self.assertTrue(one.strays())
+            self.assertIsInstance(sealed.build_all(one), CopyFailed)
+        mapped = mapped_build.compile_typst(typst, sealed.config(), None, lambda _: None)
+        self.assertIsInstance(mapped, CopyFailed)
+        self.assertNotIn("another paper", "".join(p.read_text("utf-8") for p in doc.build.rglob("*.tex")))
+
+    def test_what_strays(self):
+        """A link within the manuscript is no way out of it; its repository's own files are."""
+        folder = self.src / "paper"
+        folder.mkdir()
+        (folder / "main.tex").write_text("x", encoding="utf-8")
+        doc = Doc("p", "", "tex", folder, folder / "main.tex", paths=ps.APP.C.paths)
+        self.assertFalse(doc.strays())
+        folder.rename(self.src / "moved")
+        for target, strays in (("moved", False), (".git/x", True), ("..", True), ("/etc", True)):
+            folder.symlink_to(target)
+            self.assertEqual(doc.strays(), strays, target)
+            folder.unlink()
 
     def test_a_sealed_run_runs_no_build_command(self):
         """--doc-build runs a program of the repository on this machine as this account."""

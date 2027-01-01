@@ -46,6 +46,7 @@ from limn.builds.run_reads import (
 )
 from limn.builds.tex_container_service import lacking_advice
 from limn.builds.values import (
+    STRAYS,
     BuildAborted,
     BuildFailed,
     BuildOk,
@@ -428,6 +429,8 @@ def _take_copy(
     with pull() if pull is not None else contextlib.nullcontext(None) as pulled:
         if pull is not None:
             document_store.state_update(D, phase="copy")
+        if cfg.sealed and D.strays():  # the pull may have put a link there
+            return CopyFailed(STRAYS, _elapsed(t0), pulled, 0.0)
         head = checked_out_head(D)
         # mtime of the manuscript this build will actually compile - after the pull if there was one (a
         # fast-forward can bump the .tex mtime), otherwise measured now (right before the copy). run_tracked()

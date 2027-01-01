@@ -61,7 +61,7 @@ from limn.security.application import DoorGuards, SecurityApplication
 from limn.security.audit import audit_action
 from limn.security.http import MemberDesk, tailnet_rows
 from limn.security.people_store import PeopleUnreadable
-from limn.security.readers_service import Readership
+from limn.security.readers_service import Readership, Sight
 from limn.security.token_parse import TokenRow
 from limn.web.errors import Messages
 from limn.web.reply import Reply
@@ -276,10 +276,14 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
             case Mapping() as roles:
                 return roles
 
+    def sight_of(login: Login) -> Sight:
+        """Which papers somebody may see now."""
+        return Sight(security.readers(), (members() or {}).get(login) == "owner", login)
+
     change = Readership(
         run.access_dir, members, lambda action, by, details: security.http_audit(audit_action(action), by, details)
     )
-    readers, tailnet = PaperReaders(security.readers, change, members, Clones().at), DirectoryCache()
+    readers, tailnet = PaperReaders(security.readers, change, members, Clones(say=needs.say).at), DirectoryCache()
     cloner = Cloner(data / TOKEN_FILE, options.github)
     catalogue = Catalogue(Github(options.github_api), lambda: read_tokens(data), lambda: Moment(needs.now()))
     hosts, turns = options.access.public_hosts, options.turns
@@ -297,6 +301,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         settings,
         lambda: Moment(needs.now()),
         readers,
+        sight_of,
         needs.say,
     )
     summaries = Summaries(supervisor.condition, options.key)

@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, TypeAlias, TypeVar, final
 
+from limn.sync.link_service import any_leads_outside
 from limn.sync.rules import (
     MAIN,
     MAIN_TRACKING,
@@ -166,7 +167,12 @@ def git_words(err: str) -> GitWords:
 
 
 def pull(
-    manuscript: Path, main_only: bool, git: Git, writing: Writing = _UNWATCHED, followed: Followed = MAIN
+    manuscript: Path,
+    main_only: bool,
+    git: Git,
+    writing: Writing = _UNWATCHED,
+    followed: Followed = MAIN,
+    confined: Sequence[Path] = (),
 ) -> PullOutcome:
     """Fast-forward the repository that holds `manuscript` to its upstream, or say why not.
 
@@ -176,7 +182,8 @@ def pull(
     name (skipped:not_main) -> check that the
     remote still has the upstream (skipped:no_upstream; fetched_no_upstream) -> check for a dirty tree
     (error:status_failed, skipped:dirty) -> look for a lock the merge would meet only after writing files
-    (error:locked; ref_locked) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
+    (error:locked; ref_locked) -> with confined, look whether the new commit would lead one of these paths out of the
+    repository (skipped:leads_outside; any_leads_outside), and merge the very commit that was looked at -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
     error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
     ignored or not, and what one that broke off had written is put back (limn.sync.undo_service). The options a person set for
     their own merges into the branch do not count: with a strategy among them git makes a merge commit in spite of
@@ -216,9 +223,18 @@ def pull(
     branch = out.strip()
     if ref_locked(git, root, branch):
         return PullFailed("locked", head)
+    new = "@{u}"
+    if confined:
+        rc, out, err = git(["-C", root, "rev-parse", "--verify", "@{u}^{commit}"], root)
+        seen = head_of(rc, out)
+        if seen is None:
+            return PullFailed("merge_failed", head, git_words(err))
+        if seen != head and any_leads_outside(git, root, seen, confined):
+            return PullSkipped("leads_outside", head)
+        new = seen
     own = ["-c", "branch.%s.mergeOptions=" % branch.removeprefix("refs/heads/"), "-c", "merge.autoStash=false"]
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
-    merge = [*own, *TIDYING_IN_FRONT, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
+    merge = [*own, *TIDYING_IN_FRONT, "merge", "--ff-only", "--no-overwrite-ignore", new]
     with writing():
         before = before_merge(git, root, head)
         rc, _, err = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)

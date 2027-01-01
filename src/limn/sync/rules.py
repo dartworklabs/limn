@@ -21,7 +21,7 @@ NO_WORDS = GitWords("")
 Followed = NewType("Followed", str)  # the branch the watch fast-forwards, as git names it in full
 MAIN = Followed("refs/heads/main")
 
-SkipReason: TypeAlias = Literal["not_git", "no_upstream", "not_main", "dirty", "diverged"]
+SkipReason: TypeAlias = Literal["not_git", "no_upstream", "not_main", "dirty", "diverged", "leads_outside"]
 FailReason: TypeAlias = Literal[
     "fetch_timeout", "fetch_failed", "status_failed", "merge_timeout", "locked", "merge_failed"
 ]
@@ -49,8 +49,9 @@ class UpToDate:
 @dataclass(frozen=True)
 class PullSkipped:
     """The pull stopped before changing anything, for a reason of the checkout: not a repository, no upstream (or one the
-    remote no longer has), not on a main that follows a remote's main (not_main, the watch only), a dirty tree, or a
-    history that cannot fast-forward. head is HEAD as it stays (None for not_git, or when HEAD is unreadable). said is what git said about it (git_words), for the server's log alone."""
+    remote no longer has), not on a main that follows a remote's main (not_main, the watch only), a dirty tree, a
+    history that cannot fast-forward, or a new commit whose link leads the manuscript out of its repository
+    (leads_outside, a home's papers only). head is HEAD as it stays (None for not_git, or when HEAD is unreadable). said is what git said about it (git_words), for the server's log alone."""
 
     reason: SkipReason
     head: str | None

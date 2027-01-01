@@ -10,7 +10,6 @@ from limn.home.front_http import HomeRequest, HomeRoute, editors, owners
 from limn.home.papers_answer import Json, Reader, may_choose_readers
 from limn.home.readers_service import NOT_YOURS, PEOPLE_UNUSABLE, UNUSABLE, Adder, PaperReaders, why_not
 from limn.home.request_parse import group_request, readers_request
-from limn.home.rules import main_below_root
 from limn.home.values import GroupId, Login, PaperId, Papers
 from limn.security.http import MemberDesk
 from limn.security.people_parse import PersonRow
@@ -152,7 +151,8 @@ class PeopleAnswers:
 
     def readers(self, asked: HomeRequest) -> Reply | CannotDo:
         """GET /api/papers/<id>/readers. shared says whether another paper on the list shows the same files: whoever
-        sees that one can read this one's sources there."""
+        sees that one can read this one's sources there. unread tells an owner that the paper's folder does not say which
+        repository it is a clone of, which closes every repository to the editors who may not see the paper."""
         if (refused := self._refused(asked)) is not None:
             return refused
         match self._book():
@@ -163,12 +163,11 @@ class PeopleAnswers:
         papers = self.parts.papers()
         paper = papers.named(PaperId(asked.id))
         shared = paper is not None and any(
-            one.id != paper.id
-            and asked.sight.sees(one.id)
-            and self.parts.readers.shares(one, paper.source, main_below_root(paper))
+            one.id != paper.id and asked.sight.sees(one.id) and self.parts.readers.surely_shares(one, paper)
             for one in papers.listed
         )
-        return json_reply({"readers": readers_fields(limited.get(asked.id)), "shared": shared})
+        unread = asked.sight.owns and paper is not None and self.parts.readers.unread(paper)
+        return json_reply({"readers": readers_fields(limited.get(asked.id)), "shared": shared, "unread": unread})
 
     def choose(self, asked: HomeRequest) -> Reply | CannotDo:
         """POST /api/papers/<id>/readers."""

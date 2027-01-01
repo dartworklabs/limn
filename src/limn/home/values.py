@@ -99,7 +99,8 @@ class Origin:
 class Paper:
     """One paper. serve_args is what an imported instance served besides its main file (documents, pairs, label), and
     inside the folder of the repository that was its manuscript folder, which its pins count paths from. origin is the
-    instance it came from, whose own config goes on naming the same manuscript."""
+    instance it came from, whose own config goes on naming the same manuscript. clones are the repositories its folder was
+    a clone of when it could last be read: the folder may be moved or deleted, and the paper's readers stay limited."""
 
     id: PaperId
     standing: Standing
@@ -113,6 +114,7 @@ class Paper:
     former: Former | None = None
     inside: Inside = field(default_factory=lambda: Inside("."))
     origin: Origin | None = None
+    clones: tuple[RepositoryName, ...] = ()
     unknown: Unknown = field(default_factory=lambda: Unknown({}))
 
 

@@ -253,6 +253,10 @@ class Bench:
         self.summary(paper.id, **(summary or {}))
         return paper.id
 
+    def forget_clones(self) -> None:
+        """Have the folders looked at anew, as they are some seconds later."""
+        self.home.desk.readers.repositories.__self__._held.clear()
+
     def summary(self, paper: str, **said: object) -> None:
         """What a paper's server says of it from now on."""
         whole = {
