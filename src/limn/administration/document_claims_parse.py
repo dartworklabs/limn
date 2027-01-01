@@ -96,8 +96,8 @@ def parse_host(text: str) -> Host | None:
 
 def parse_origin(text: object) -> Origin | ClaimsMalformed:
     """The origin a claim URL names - scheme, lower-case host, port (the scheme's default when absent) - or why it is
-    not one. A paper's path at a home (/p/<id>/) is part of it, any other path and a trailing slash are ignored; user information, a query or a fragment are refused, and so is
-    a host that is not a DNS name or an IP address."""
+    not one. A paper's path at a home (/p/<id>/) is part of it, any other path and a trailing slash are ignored; user
+    information, a query or a fragment are refused, and so is a host that is not a DNS name or an IP address."""
     if not isinstance(text, str) or not text.strip():
         return ClaimsMalformed("a url is a non-empty string")
     if not _printable(text) or any(ch.isspace() for ch in text.strip()):
