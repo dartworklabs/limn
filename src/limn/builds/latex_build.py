@@ -441,7 +441,7 @@ def _take_copy(
         taken = copied_signature(D, cfg.state)  # before the copy: an edit during it is another input
         attempted(taken)
         try:
-            copy_manuscript(D.src, D.build, cfg.state, kept)
+            copy_manuscript(D.src, D.build, cfg.state, kept, sealed=cfg.sealed)
         except ManuscriptCopyError as e:
             return CopyFailed(str(e), _elapsed(t0), pulled, src_mtime)
     return _Copy(pulled, head, src_mtime, apart_mtimes, taken, kept)

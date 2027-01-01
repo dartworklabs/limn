@@ -22,7 +22,7 @@
 
 ## 컨테이너의 TeX 확인
 
-`src/limn/builds/tests/test_tex_container.py`에서 실제 컨테이너를 띄우는 테스트는 `LIMN_TEST_TEX_IMAGE`가 이미지를 가리킬 때만 돌고, 없으면 건너뛴다. 로컬에서는 `docker build -t limn-tex:test - < src/limn/builds/tex_image/Dockerfile`로 이미지를 만들고 `LIMN_TEST_TEX_IMAGE=limn-tex:test uv run pytest -q -rs src/limn/builds/tests/test_tex_container.py`를 실행한다. CI의 `tex-container` 작업이 패키지에 든 Dockerfile로 같은 일을 한다. 컨테이너가 빌드 사본만 보는지, 시간을 넘긴 빌드가 컨테이너 안에서도 멈추는지, 서버가 강제로 끝나면 컨테이너가 사라지는지 확인한다. 세션은 Docker 없이 `test_tex_sessions.py`가 검사한다. 다른 테스트가 띄운 서버는 Docker에 닿지 않는다. 루트 `conftest.py`가 `DOCKER_HOST`를 없는 주소로 두고, 실제 컨테이너 테스트만 원래 값을 되돌린다.
+`src/limn/builds/tests/test_tex_container.py`에서 실제 컨테이너를 띄우는 테스트는 `LIMN_TEST_TEX_IMAGE`가 이미지를 가리킬 때만 돌고, 없으면 건너뛴다. 로컬에서는 `docker build -t limn-tex:test - < src/limn/builds/tex_image/Dockerfile`로 이미지를 만들고 `LIMN_TEST_TEX_IMAGE=limn-tex:test uv run pytest -q -rs src/limn/builds/tests/test_tex_container.py`를 실행한다. CI의 `tex-container` 작업이 패키지에 든 Dockerfile로 같은 일을 한다. 봉인한 빌드([build-sync.md](build-sync.md) §봉인한 빌드)는 `test_sealed_containers.py`가 같은 변수로 확인한다. 토큰 파일, 저장소, 다른 논문, 소켓, 네트워크를 읽으려는 원고가 아무것도 얻지 못하는지 보고, 같은 물음을 호스트에서 돌려 물음 자체가 맞는지도 본다. HWP·Word와 Typst의 봉인은 각각 `LIMN_TEST_OFFICE_IMAGE`와 PATH의 `limn-typst`가 있을 때 돈다. 컨테이너가 빌드 사본만 보는지, 시간을 넘긴 빌드가 컨테이너 안에서도 멈추는지, 서버가 강제로 끝나면 컨테이너가 사라지는지 확인한다. 세션은 Docker 없이 `test_tex_sessions.py`가 검사한다. 다른 테스트가 띄운 서버는 Docker에 닿지 않는다. 루트 `conftest.py`가 `DOCKER_HOST`를 없는 주소로 두고, 실제 컨테이너 테스트만 원래 값을 되돌린다.
 
 ## HWP·Word 도구 확인
 

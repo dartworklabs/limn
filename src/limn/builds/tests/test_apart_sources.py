@@ -1070,10 +1070,10 @@ class Compile(Compiling):
         copy keeps every mtime whole, also where the machine's rsync cuts them to seconds (macOS). A context manager."""
         real = manuscript_copy_service.copy_manuscript
 
-        def copy(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = ()) -> None:
+        def copy(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = (), *, sealed: bool = False) -> None:
             """The real copy between the two calls."""
             before_copy()
-            real(src, dest, state, keep)
+            real(src, dest, state, keep, sealed=sealed)
             for copied in dest.rglob("*"):
                 name = copied.relative_to(dest)
                 original = src / name
@@ -1089,10 +1089,10 @@ class Compile(Compiling):
         `after_copy` (when given) once the copy is made. A context manager."""
         real = manuscript_copy_service.copy_manuscript
 
-        def copy(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = ()) -> None:
+        def copy(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = (), *, sealed: bool = False) -> None:
             """The real copy (keeping the warm byproducts it is told to), then every file of the copy truncated to a whole
             second."""
-            real(src, dest, state, keep)
+            real(src, dest, state, keep, sealed=sealed)
             for p in dest.rglob("*"):
                 if p.is_file() and not p.is_symlink():
                     whole = int(p.stat().st_mtime)

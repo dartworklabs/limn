@@ -1787,7 +1787,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         pulls: list = []
         racer: list[threading.Thread] = []
 
-        def copy_while_another_pulls(src, dest, state, keep=()):
+        def copy_while_another_pulls(src, dest, state, keep=(), *, sealed=False):
             """A holds the shared lock as it copies. With upstream already moved, start B's pull and wait until B asks
             for that lock; B is still waiting for it a second later and HEAD has not moved. Then make A's copy."""
             share = ps.APP.RT.pull_share
@@ -1801,7 +1801,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
             racer[0].join(1.0)
             self.assertTrue(racer[0].is_alive(), "B's pull did not wait for A's copy")
             self.assertEqual(self._git(self.src, "rev-parse", "--short", "HEAD"), before)
-            original(src, dest, state, keep)
+            original(src, dest, state, keep, sealed=sealed)
 
         lock = ps.APP.RT.pull_share.lock
         try:
