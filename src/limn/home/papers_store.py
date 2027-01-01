@@ -14,7 +14,7 @@ LOCK = "papers"
 _loads: Callable[[str], object] = json.loads
 
 
-class PapersUnusable(Exception):
+class PapersUnusable(ValueError):
     """papers.json is there and cannot be used. Nothing was written."""
 
 

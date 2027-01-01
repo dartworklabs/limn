@@ -208,6 +208,35 @@ usage: limn doc suggest --manuscript <dir> [--stage auto|initial|revision]
 Print the documents `limn add` would detect in a folder laid out as manuscript/<round>/<main>.tex. For any other folder
 it fails, although `limn add` can still find a single main file at the top. It only reads.
 """,
+    "home": """\
+usage: limn home <command> ... [--home NAME]
+
+One address for many papers: people open it, choose a paper and review it there. One list of people decides who comes
+in. Each paper keeps its own pins. --home names the home when this account has several.
+
+  init <name> [--owner LOGIN] [--auth tailscale|local|trusted-proxy] [--data DIR]
+                              set a home up and start it; afterwards limn start, stop, status, url, update and
+                              limn member, token take its name as they take an instance's
+  run [<name>]                serve it in this terminal until Ctrl+C, where there is no systemd
+  papers                      the papers, and whether each is up
+  import <instance> [--with-people] [--clone] [--yes]
+                              bring an instance of this account in with its pins; its old address keeps working
+  settle <paper>              close that old address, once the repository names the new one
+  add <folder> [--main FILE] [--doc '<key>=<name>:<path>'] [--git-pull]
+                              put a folder of this machine on the list
+  remove <paper> [--yes]      take a paper off the list; its pins are kept
+  github [add <owner> | remove <owner>]
+                              the GitHub tokens with which repositories are read; a token is asked for, or read from
+                              standard input, never from the command line
+  roots [add <folder> | remove <folder>]
+                              the folders of this machine whose manuscripts people may add from the page
+  backup [--to DIR] [--at HH:MM] [--keep-days N]
+                              make a backup now, or change when and where the daily one is made
+  restore <file> [--paper <id> | --access] [--yes]
+                              put pins back from a backup; --access puts back people, when their list was lost
+
+`limn home <command> --help` prints the options of one command.
+""",
     "token": """\
 usage: limn token <subcommand> <instance> ...
 
@@ -236,5 +265,7 @@ def command_help(args: Sequence[str]) -> str | None:
     that prints its own usage, or a name nobody knows (the dispatcher refuses that one)."""
     if len(args) < 2 or not HELP_FLAGS.intersection(args[1:]):
         return None
+    if args[0] == "home" and args[1] not in HELP_FLAGS:
+        return None  # each command of it prints its own
     name = f"{args[0]} {args[1]}" if args[0] in GROUPS and args[1] not in HELP_FLAGS else args[0]
     return COMMAND_HELP.get(ALIASES.get(name, name))

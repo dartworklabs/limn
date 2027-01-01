@@ -15,11 +15,25 @@ if TYPE_CHECKING:
         HomeOptions as HomeOptions,
         assemble_home as assemble_home,
     )
+    from .command_application import CommandTools as CommandTools, asked as asked, cmd_home as cmd_home
     from .start_application import Opened as Opened, open_home as open_home
 
-__all__ = ["Home", "HomeNeeds", "HomeOptions", "Opened", "assemble_home", "open_home"]
+__all__ = [
+    "CommandTools",
+    "asked",
+    "cmd_home",
+    "Home",
+    "HomeNeeds",
+    "HomeOptions",
+    "Opened",
+    "assemble_home",
+    "open_home",
+]
 
 _EXPORTS = {
+    "CommandTools": ("command_application", "CommandTools"),
+    "asked": ("command_application", "asked"),
+    "cmd_home": ("command_application", "cmd_home"),
     "Home": ("application", "Home"),
     "HomeNeeds": ("application", "HomeNeeds"),
     "HomeOptions": ("application", "HomeOptions"),

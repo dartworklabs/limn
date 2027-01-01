@@ -73,8 +73,8 @@ def test_pins_are_told_of_only_for_the_releases_whose_writes_they_stop(pins, tmp
 def test_going_back_names_each_document_and_pin_and_what_to_do_first(pins, tmp_path, capsys):
     """v0.5.3 did not start with the Word document and, without it, answered every pin write with a server error."""
     pins({"id": 1, "file": "/paper/main.tex"}, {"id": 2, "file": "/paper/docs/Report.DOCX"})
-    other = ["notes", str(tmp_path / "none"), "", "plan.typ"]
-    assert main(["v0.5.3", "0.8.0", "paper", str(tmp_path), WORD_TOO, "", *other]) == 1
+    other = ["notes", str(tmp_path / "none"), "", "plan.typ", ""]
+    assert main(["v0.5.3", "0.8.0", "paper", str(tmp_path), WORD_TOO, "", "", *other]) == 1
     assert capsys.readouterr().err.splitlines() == [
         "limn: 0.5.3 cannot go on with everything that is here:",
         "  paper: it saves no pin at all while pins on HWP or Word files are open (#2) - close or delete them",
@@ -91,7 +91,7 @@ def test_pins_that_the_old_version_loses_are_named(pins, tmp_path, capsys):
     )
     trash = json.dumps({"id": 5, "note": "a\x85b"}, ensure_ascii=False)
     (tmp_path / "pins.dropped.jsonl").write_text(trash + "\n", encoding="utf-8")
-    here = ["0.8.0", "paper", str(tmp_path), "", "main.tex"]
+    here = ["0.8.0", "paper", str(tmp_path), "", "main.tex", ""]
     assert main(["v0.5.0", *here]) == 1
     assert "U+2028, U+2029 or U+0085 (#3, #5) - keep a copy of their text" in capsys.readouterr().err
     assert main(["v0.5.1", *here]) == 0
@@ -101,5 +101,12 @@ def test_pins_that_the_old_version_loses_are_named(pins, tmp_path, capsys):
 def test_nothing_is_said_of_a_version_that_can_go_on(pins, tmp_path, capsys, ref):
     """An update, the same version, a release that serves it all, and a branch."""
     pins({"id": 2, "file": "/paper/docs/Report.DOCX"})
-    assert main([ref, "0.8.0", "paper", str(tmp_path), WORD_TOO, ""]) == 0
+    assert main([ref, "0.8.0", "paper", str(tmp_path), WORD_TOO, "", ""]) == 0
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(("ref", "status"), [("v0.8.6", 1), ("v0.9.0", 0), ("main", 0)])
+def test_a_version_before_homes_cannot_serve_one(tmp_path, capsys, ref, status):
+    """It finds no manuscript in such a config."""
+    assert main([ref, "0.9.0", "lab", str(tmp_path), "", "", "home"]) == status
+    assert ("lab" in capsys.readouterr().err) is bool(status)

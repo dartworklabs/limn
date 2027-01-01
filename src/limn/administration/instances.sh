@@ -303,6 +303,13 @@ load() { # load <name>
     [[ -f "$f" ]] || f=$(src_of "$1")
     [[ -f "$f" ]] || return 1
     C_FILE=$f
+    C_KIND=$(env_get "$f" KIND)
+    if [[ -n "$C_KIND" && "$C_KIND" != home ]]; then
+        warn "this limn does not know KIND=$C_KIND — a newer one wrote $f"
+        return 1
+    fi
+    C_ADDRESS=$(env_get "$f" ADDRESS)
+    C_BUILDS=$(env_get "$f" BUILDS)
     C_LABEL=$(env_get "$f" LABEL)
     C_ACCENT=$(env_get "$f" ACCENT)
     C_UI_LANG=$(env_get "$f" UI_LANG)
@@ -1407,6 +1414,9 @@ with_timeout() {
     fi
 }
 
+# shellcheck source=src/limn/administration/instance_home.sh
+. "$_HERE/instance_home.sh"
+
 # shellcheck source=src/limn/administration/instance_inspection.sh
 . "$_HERE/instance_inspection.sh"
 
@@ -1436,6 +1446,7 @@ main() {
         _auto-refresh-unit) ensure_unit ;;
         _auto-ready) auto_ready "$@" ;;
         _own-listener) own_listener "$@" ;;
+        _home-config) cmd_home_config "$@" ;;
         list | ls) cmd_list "$@" ;;
         status) cmd_status "$@" ;;
         url) cmd_url "$@" ;;

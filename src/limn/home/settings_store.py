@@ -11,7 +11,7 @@ FILE = "settings.json"
 _loads: Callable[[str], object] = json.loads
 
 
-class SettingsUnusable(Exception):
+class SettingsUnusable(ValueError):
     """settings.json is there and cannot be used."""
 
 

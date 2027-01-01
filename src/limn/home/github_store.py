@@ -13,7 +13,7 @@ FILE = "github.json"
 _loads: Callable[[str], object] = json.loads
 
 
-class TokensUnusable(Exception):
+class TokensUnusable(ValueError):
     """github.json is there and cannot be used. The text says nothing of what it holds."""
 
 

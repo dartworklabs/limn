@@ -7,6 +7,10 @@ cmd_run() {
     local n=${1:-}
     need_name "$n"
     load "$n" || die "no config found: $(conf_of "$n")"
+    if is_home; then
+        run_home "$n"
+        return
+    fi
     [[ -f "$SERVER" ]] || die "limn server not found: $SERVER — reinstall limn"
     need_manuscript "$n"
     [[ -z "$C_DOCS" || -z "$C_MAIN" ]] || die "config error: MAIN and DOCS cannot be used together: $C_FILE"
@@ -163,7 +167,14 @@ start_instance() { # start_instance <name> <serve 0|1>
     case $rc in
         0) say "127.0.0.1:$C_PORT 200" ;;
         2) die "the unit failed: journalctl --user -u $(unit_of "$n") -n 50" ;;
-        3) warn "127.0.0.1:$C_PORT is up but answers 401: $(refused_hint "$n" "$READY_HOW")" ;;
+        3)
+            # A home tells a request without a person or a token no more than that.
+            if is_home; then
+                say "127.0.0.1:$C_PORT is up"
+            else
+                warn "127.0.0.1:$C_PORT is up but answers 401: $(refused_hint "$n" "$READY_HOW")"
+            fi
+            ;;
         *) warn "not 200 yet (may still be building) — limn status $n" ;;
     esac
     if [[ "$serve" == 1 ]]; then
@@ -358,17 +369,20 @@ cmd_start() {
     done
     [[ "$ignore" == 0 ]] || with_lock # it may rewrite the config
     load "$n" || die "no config found — limn add $n ..."
-    need_manuscript "$n"
+    if is_home; then need_home_data "$n"; else need_manuscript "$n"; fi
     need_service_manager
     if [[ "$(sysu is-active "$(unit_of "$n")" 2> /dev/null)" != active ]] && listening "$C_PORT"; then
         refuse_taken_port "$n" "$TS_QUERY_S"
         die "local port $C_PORT is already in use — is an old unit still running? (ss -ltnp 'sport = :$C_PORT')"
     fi
     # Document claims (ADR-0058): refused here, before the unit is enabled, when another instance claims a document.
-    config_server_args
-    claims_args "$n" "$C_TS_PORT" "$C_AUTH" claimed "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
-    claims_check "$n" "start '$n'" "$ignore" "$C_EXTRA_ARGS"
-    if [[ "$ignore" == 1 ]] && ! ignores_claims "$C_EXTRA_ARGS"; then
+    # A home looks at the claims of each paper itself.
+    if ! is_home; then
+        config_server_args
+        claims_args "$n" "$C_TS_PORT" "$C_AUTH" claimed "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
+        claims_check "$n" "start '$n'" "$ignore" "$C_EXTRA_ARGS"
+    fi
+    if [[ "$ignore" == 1 ]] && ! is_home && ! ignores_claims "$C_EXTRA_ARGS"; then
         C_EXTRA_ARGS="${C_EXTRA_ARGS:+$C_EXTRA_ARGS }--ignore-claims"
         rewrite_conf "$n" start "$C_MAIN" "$C_DOCS"
         say "EXTRA_ARGS now holds --ignore-claims — the server ignores document claims until it is removed: $C_FILE"
@@ -441,6 +455,10 @@ cmd_remove() {
     say "freed the port reservation: $port/$ts (config deleted)"
     sysu reset-failed "$(unit_of "$n")" > /dev/null 2>&1 || true
     say "state dir was not deleted: $state"
+    if is_home; then
+        say "  its papers, people and pins come back with: limn home init <name> --data $(printf '%q' "$state")"
+        return 0
+    fi
     say "  its pins come back, under this name or another, with: limn add <name> --manuscript <dir> --state-dir $(printf '%q' "$state")"
     f=$(token_file_of "$n")
     [[ ! -e "$f" && ! -L "$f" ]] || say "token file was not deleted: $f (its token works again once an instance uses that state dir)"

@@ -127,7 +127,7 @@ cmd_update() {
         # What an older release cannot do with the documents and pins of an instance is told before it is installed.
         local here=() each
         for each in $(instances); do
-            load "$each" && here+=("$each" "$C_STATE_DIR" "$C_DOCS" "$C_MAIN")
+            load "$each" && here+=("$each" "$C_STATE_DIR" "$C_DOCS" "$C_MAIN" "$C_KIND")
         done
         if ! "$PYTHON" -I -X utf8 -c 'import sys
 sys.path.insert(0, sys.argv[1])
@@ -207,6 +207,16 @@ print(os.path.join(os.path.dirname(limn.__file__), "administration", "systemd", 
         fi
         rc=0
         wait_ready "$n" "$C_PORT" || rc=$?
+        # A home answers 401 to whoever does not say who they are. That it is this one, in this version, its unit proves.
+        if [[ $rc -eq 3 ]] && is_home; then
+            if auto_ready "$n" "$(sysu show -p MainPID --value "$(unit_of "$n")" 2> /dev/null)" "${now#limn }"; then
+                say "  $n restarted → up"
+            else
+                warn "  $n: port $C_PORT is answered, but not by limn ${now#limn } — limn status $n"
+                failed+=("$n (port answered by another)")
+            fi
+            continue
+        fi
         # A 200 is an answer of whoever has the port. While the unit was down, that may have become another program.
         if [[ $rc -eq 0 ]]; then
             runs=$(running_version "$n")

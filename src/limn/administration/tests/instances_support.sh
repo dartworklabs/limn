@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# What the three parts of the instance manager's tests share, for `source`: fakes of systemctl, tailscale, ss, uv and
+# What the four parts of the instance manager's tests share, for `source`: fakes of systemctl, tailscale, ss, uv and
 # curl, so the real host is never touched, the folders of one part, and the count of its checks. Each part ends with `finish`.
 #
 # Why stubs: most of what this CLI does is side effects (enabling units, opening tailnet ports,

@@ -7,6 +7,7 @@ CLI writes under the tokens store lock and never persists or audits a plaintext 
 import json
 import re
 import secrets
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -43,10 +44,19 @@ class AgentOf:
     device: str
 
 
-def token_create(state: Path, name: str | None, audit: AuditSink, whose: AgentOf | None = None) -> tuple[TokenRow, str]:
+@dataclass(frozen=True)
+class ForPaper:
+    """The one paper of a home a token is good for."""
+
+    paper: str
+
+
+def token_create(
+    state: Path, name: str | None, audit: AuditSink, whose: AgentOf | ForPaper | None = None
+) -> tuple[TokenRow, str]:
     """Creates a token -> (entry, plaintext). Only the hash is stored; the plaintext is returned once and never again.
     With whose the entry says so, and the name of a token nobody named comes from the computer's. Records
-    `token_created` {id, name} (and owner, device) through audit - never the token or its hash. Raises ValueError for a bad or
+    `token_created` {id, name} (and owner, device, or paper) through audit - never the token or its hash. Raises ValueError for a bad or
     taken name, or an unreadable tokens.json (nothing is written then)."""
     state = Path(state)
     if name is not None and not TOKEN_NAME_RE.fullmatch(name):
@@ -56,7 +66,8 @@ def token_create(state: Path, name: str | None, audit: AuditSink, whose: AgentOf
         rows = load_tokens(state, strict=True)
         names = {t["name"] for t in rows}
         if name is None:
-            named = re.sub(r"[^A-Za-z0-9._-]+", "-", "" if whose is None else whose.device).strip("-._")[:30]
+            device = whose.device if type(whose) is AgentOf else ""
+            named = re.sub(r"[^A-Za-z0-9._-]+", "-", device).strip("-._")[:30]
             base = name = named or "agent"
             n = 1
             while name in names:
@@ -71,12 +82,47 @@ def token_create(state: Path, name: str | None, audit: AuditSink, whose: AgentOf
         plain = TOKEN_PREFIX + secrets.token_urlsafe(32)
         entry: TokenRow = {"id": tid, "name": name, "hash": token_hash(plain), "created": now_str()}
         said = {"id": tid, "name": name}
-        if whose is not None:
-            entry.update(owner=whose.owner, device=whose.device)
-            said.update(owner=whose.owner, device=whose.device)
+        match whose:
+            case AgentOf(owner=owner, device=device):
+                entry.update(owner=owner, device=device)
+                said.update(owner=owner, device=device)
+            case ForPaper(paper=paper):
+                entry.update(paper=paper)
+                said.update(paper=paper)
+            case None:
+                pass
         _write_tokens(state, rows + [entry])
         audit("token_created", said)
     return entry, plain
+
+
+def tokens_adopt(state: Path, rows: Sequence[TokenRow], paper: str, audit: AuditSink) -> int:
+    """Takes the tokens of an instance that became a paper of a home into the home's tokens.json, each good for that
+    paper alone -> how many are good there now. One that is there already is left as it is; a name that is taken gets a
+    number. Records `token_created` {id, name, paper} for each. Raises ValueError for an unreadable tokens.json."""
+    if not rows:
+        return 0
+    with store_lock(state, "tokens"):
+        held = load_tokens(state, strict=True)
+        names, ids, hashes = ({str(t[key]) for t in held} for key in ("name", "id", "hash"))
+        for row in rows:
+            if row["hash"] in hashes:
+                continue
+            name, n = row["name"], 1
+            while name in names:
+                n += 1
+                name = "%s-%d" % (row["name"], n)
+            tid = row["id"]
+            while tid in ids:
+                tid = secrets.token_hex(4)
+            entry = row.copy()
+            entry.update(id=tid, name=name, paper=paper)
+            held.append(entry)
+            names.add(name)
+            ids.add(tid)
+            audit("token_created", {"id": tid, "name": name, "paper": paper})
+        _write_tokens(state, held)
+    return sum(t.get("paper") == paper for t in held)
 
 
 def token_revoke(state: Path, ref: str, audit: AuditSink) -> TokenRow | None:

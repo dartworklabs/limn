@@ -546,8 +546,5 @@ class PaperDesk:
 
 def _served_by(name: str) -> CannotDo:
     """Another instance of this account serves the manuscript."""
-    words = "이 원고는 이 서버의 다른 Limn(%s)이 열고 있습니다. 옮기려면 서버에서: limn home import <홈> %s" % (
-        name,
-        name,
-    )
+    words = "이 원고는 이 서버의 다른 Limn(%s)이 열고 있습니다. 옮기려면 서버에서: limn home import %s" % (name, name)
     return CannotDo(ReasonCode("claimed_elsewhere"), Words(words))

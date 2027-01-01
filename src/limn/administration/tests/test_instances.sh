@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Tests for the Limn instance manager (`limn add|start|…`, src/limn/administration/instances.sh): runs its three parts at the
+# Tests for the Limn instance manager (`limn add|start|…`, src/limn/administration/instances.sh): runs its four parts at the
 # same time, each in a temp dir of its own, then prints what they printed, in order, and how many checks passed in all. One part
 # runs alone as `bash src/limn/administration/tests/test_instances_<part>.sh`.
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-parts="commands documents hosts"
+parts="commands documents hosts homes"
 said=$(mktemp -d)
 trap 'rm -rf "$said"' EXIT
 

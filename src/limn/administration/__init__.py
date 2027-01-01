@@ -11,6 +11,16 @@ if TYPE_CHECKING:
     from .document_claims_service import startup_claims as startup_claims
     from .earlier_state_service import earlier_lines as earlier_lines
     from .home_claims_application import instance_serving as instance_serving, paper_claimed as paper_claimed
+    from .home_import_application import (
+        HomeTools as HomeTools,
+        cmd_home_import as cmd_home_import,
+        confirmed as confirmed,
+    )
+    from .home_setup_application import (
+        chosen_home as chosen_home,
+        cmd_home_init as cmd_home_init,
+        instance_at as instance_at,
+    )
     from .instance_config_store import CliError as CliError, config_dir as config_dir
     from .members import cmd_member as cmd_member
     from .migrate import main as migrate_main
@@ -37,6 +47,12 @@ if TYPE_CHECKING:
     from .wait_command_service import cmd_wait as cmd_wait
 
 __all__ = [
+    "HomeTools",
+    "chosen_home",
+    "cmd_home_import",
+    "cmd_home_init",
+    "confirmed",
+    "instance_at",
     "AgentOf",
     "instance_serving",
     "paper_claimed",
@@ -73,6 +89,12 @@ __all__ = [
 ]
 
 _EXPORTS = {
+    "HomeTools": ("home_import_application", "HomeTools"),
+    "chosen_home": ("home_setup_application", "chosen_home"),
+    "cmd_home_import": ("home_import_application", "cmd_home_import"),
+    "cmd_home_init": ("home_setup_application", "cmd_home_init"),
+    "confirmed": ("home_import_application", "confirmed"),
+    "instance_at": ("home_setup_application", "instance_at"),
     "AgentOf": ("token_state", "AgentOf"),
     "instance_serving": ("home_claims_application", "instance_serving"),
     "paper_claimed": ("home_claims_application", "paper_claimed"),

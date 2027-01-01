@@ -12,6 +12,12 @@ cmd_list() {
         code=""
         [[ "$state" == active ]] && code=$(http_code "$n" "$C_PORT")
         [[ -n "$code" && "$code" != 200 ]] && state="$state/$code"
+        if is_home; then
+            # It answers 401 to a check without a person, which says that it is up.
+            printf '%-14s %-16s %-6s %-6s %-9s %-5s %-4s %s\n' "$n" "${C_LABEL:--}" "$C_PORT" "$C_TS_PORT" \
+                "${state%/401}" - "$(home_papers "$C_STATE_DIR")" "(home) $C_STATE_DIR"
+            continue
+        fi
         printf '%-14s %-16s %-6s %-6s %-9s %-5s %-4s %s\n' "$n" "${C_LABEL:--}" "$C_PORT" "$C_TS_PORT" \
             "$state" "$(open_pins "$C_STATE_DIR")" "$(doc_count "$C_DOCS")" "$C_MANUSCRIPT"
     done
@@ -49,6 +55,10 @@ cmd_status() {
         say ""
         say "[$n] ${C_LABEL:-}"
         say "  unit         $unit  $(sysu is-active "$unit" 2> /dev/null) / $(sysu is-enabled "$unit" 2> /dev/null)  pid=$(sysu show -p MainPID --value "$unit" 2> /dev/null)"
+        if is_home; then
+            status_home "$n"
+            continue
+        fi
         local how tok="" code f
         f=$(token_file_of "$n")
         read -r how tok <<< "$(probe_auth "$n" "$C_PORT")"
@@ -87,6 +97,11 @@ cmd_status() {
 # publish it there, else its first public host (claims_py address), else this machine's own address, which no other
 # device can open.
 address_of() {
+    if is_home; then
+        home_address
+        ADDRESS=${HOME_ADDRESS:-http://127.0.0.1:$C_PORT}/
+        return
+    fi
     if serve_allowed_for "$C_AUTH"; then
         ADDRESS=$(url_of "$C_TS_PORT")
         return
@@ -120,6 +135,7 @@ cmd_snippet() {
     need_name "$n"
     (($# == 1)) || misuse "unknown argument: $2"
     load "$n" || die "no config found: $n; limn list shows the instances there are"
+    ! is_home || die "'$n' is a home of many papers: each person connects their own agents with [에이전트 연결] on its page"
     local url origin tokfile viewer far far_list
     # The address agents are given is the one the claim entry names (claims_py address: the tailnet URL of an instance
     # published on the tailnet, else the first public host); the placeholder only when it has no address at all.
