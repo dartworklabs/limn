@@ -350,7 +350,7 @@ class RefusalBodies(AccessBase):
         with (
             mock.patch.object(PinLocationService, "overlaps", side_effect=RuntimeError(text)),
             mock.patch(
-                "limn.web.handler.diagnostics",
+                "limn.web.guarded.diagnostics",
                 BoundedDiagnostics(),
             ),
             contextlib.redirect_stderr(err),

@@ -194,7 +194,7 @@ class TestReadContract(Base):
         from contextlib import redirect_stderr
 
         stderr = io.StringIO()
-        with mock.patch("limn.web.handler.diagnostics", BoundedDiagnostics()), redirect_stderr(stderr):
+        with mock.patch("limn.web.guarded.diagnostics", BoundedDiagnostics()), redirect_stderr(stderr):
             for headers in (
                 ALICE,
                 BOB,
