@@ -202,6 +202,8 @@ class HomeHandler(GuardedHandler):
                 moved = self._moved(paper)
                 if moved is not None:
                     self._redirect(302, moved)
+                elif self.only is not None and paper.path == "/sw.js":
+                    self._own(work, principal, paper.path, "")  # ends the worker the instance left in the browser
                 else:
                     self._paper(work, principal, paper)
             case PaperWithoutSlash(paper=paper):

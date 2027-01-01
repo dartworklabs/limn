@@ -40,18 +40,18 @@ from limn.security.people_parse import PersonRow
 from limn.security.people_store import PeopleUnreadable, add_member, load_people, people_text
 
 SECRET = re.compile(r"[!-~]{10,500}")
-# English for answers of the home whose Korean says a name or a number, by their reason.
-REASONS = {
-    "already_added": "it is on the list already",
-    "claimed_elsewhere": "another Limn serves it",
-    "main_not_found": "there is no manuscript file at that path",
-    "repository_not_found": "no GitHub token of the home can read that repository",
-    "import_failed": "the instance could not be brought in",
-    "restore_failed": "the backup could not be put back",
-    "backup_failed": "the backup could not be made",
-    "bad_field": "the running home is of another version: limn stop and limn start it",
-    "not_found": "there is no such paper",
-}
+# Reasons whose Korean words name what it is about, which the English of the page does not.
+NAMING = frozenset(
+    {
+        "already_added",
+        "claimed_elsewhere",
+        "repository_not_found",
+        "not_found",
+        "backup_failed",
+        "restore_failed",
+        "import_failed",
+    }
+)
 
 
 class HomeCommandRefused(ValueError):
@@ -93,13 +93,12 @@ class Options(argparse.Namespace):
 
 
 def in_english(answer: Json) -> str:
-    """Why the home refused: its page's English where there is one, else what the reason means and the home's words."""
-    words, reason = str(answer.get("error")), answer.get("reason")
-    english = home_messages().get(words)
-    if is_text(english):
-        return english
-    meant = REASONS.get(reason) if is_text(reason) else None
-    return words if meant is None else "%s (%s)" % (meant, words)
+    """Why the home refused, in the English of its page, with the home's words where they say of what."""
+    words, reason = str(answer.get("error")), str(answer.get("reason"))
+    english = home_messages().get("reason:" + reason)
+    if not is_text(english):
+        return words
+    return "%s (%s)" % (english.rstrip("."), words) if reason in NAMING else english
 
 
 def asked(data: Path, question: Json) -> Json:

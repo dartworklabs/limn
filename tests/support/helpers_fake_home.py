@@ -23,6 +23,7 @@ def paper(name: str, repository: str | None = "example/heat-pump", main: str = "
         "repository": repository,
         "state": "ready",
         "answering": True,
+        "starting": False,
         "stopped": False,
         "error": None,
         "open": 1,

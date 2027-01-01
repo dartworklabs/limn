@@ -31,7 +31,7 @@ GET /api/home
    "can": {"add": bool, "access": bool, "connect": bool},
    "sources": {"github": bool, "folders": bool},
    "agents": n,                                   # 내 에이전트 수
-   "backup": {"at": t|null, "error": "<한국어>"|null, "same_disk": bool}}   # same_disk는 owner에게만 true
+   "backup": {"at": t|null, "error": "<한국어>"|null, "reason": code|null, "same_disk": bool}}   # same_disk는 owner에게만 true
 
 GET /api/papers  {"papers": [Paper]}              # 확인할 것이 있는 논문 먼저, 그다음 최근 갱신 순
 Paper
@@ -39,7 +39,7 @@ Paper
    "source": "github|folder", "repository": "example/heat-pump"|null, "branch": "main"|null, "folder": "/srv/papers/x"|null,
    "state": "connecting|failed|ready",
    "step": "fetch|build|link"|null,               # 첫 PDF가 나오기 전에만
-   "answering": bool,                             # false면 "지금 불러오지 못했습니다"
+   "answering": bool, "starting": bool,           # 둘 다 false면 "지금 불러오지 못했습니다", starting이면 "논문을 여는 중입니다"
    "stopped": bool,                               # 여러 번 죽어 멈췄다. [다시 시작]
    "reason": code|null, "error": "<한국어>"|null,  # failed이거나 stopped일 때
    "updated": t|null, "by": name|null, "review": n, "open": n, "cover": "/p/<id>/…png"|null,

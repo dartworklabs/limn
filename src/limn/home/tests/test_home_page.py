@@ -668,6 +668,14 @@ class Connecting(HomeTestCase):
         self.expect(page.locator("#connect")).to_be_hidden()
         self.expect(page.locator("#connect-open")).to_be_focused()
 
+    def test_a_paper_whose_server_starts_is_no_trouble(self):
+        self.stub.papers = [paper("opening", answering=False, starting=True)]
+        page = self.open()
+        line = page.locator('[data-paper="opening"]')
+        self.expect(line.locator(".note")).to_have_text("논문을 여는 중입니다")
+        self.expect(line.locator(".note.bad")).to_have_count(0)
+        self.expect(line.get_by_role("button", name="다시 시작")).to_have_count(0)
+
 
 class LanguageAndAccount(HomeTestCase):
     """The account panel, and the page in English."""

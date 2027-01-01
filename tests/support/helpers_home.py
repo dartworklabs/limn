@@ -50,6 +50,7 @@ def paper(name: str, **fields: object) -> dict[str, object]:
         "state": "ready",
         "step": None,
         "answering": True,
+        "starting": False,
         "stopped": False,
         "reason": None,
         "error": None,

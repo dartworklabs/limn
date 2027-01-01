@@ -154,6 +154,7 @@ class Ready {
   /** @param {Record<string, unknown>} entry */
   constructor(entry) {
     this.answering = asFlag(entry.answering);
+    this.starting = asFlag(entry.starting);
     this.building = asFlag(entry.building);
     this.stale = asFlag(entry.stale);
     const sync = entry.sync === null || entry.sync === undefined ? null : asRecord(entry.sync);
@@ -537,7 +538,8 @@ function newsOf(paper) {
     notes.append(warning(condition.stoppedBy.sentence(say('이 논문의 서버가 여러 번 꺼져 멈췄습니다.'))));
     if (paper.may.restart) actions.append(actionButton(paper, 'restart', say('다시 시작'), true));
   } else {
-    if (!condition.answering) notes.append(warning(say('지금 불러오지 못했습니다')));
+    if (condition.starting) notes.append(make('p', { class: 'note' }, say('논문을 여는 중입니다')));
+    else if (!condition.answering) notes.append(warning(say('지금 불러오지 못했습니다')));
     if (condition.building) notes.append(make('p', { class: 'note' }, say('PDF를 만들고 있습니다')));
     if (condition.stale) notes.append(warning(say('PDF를 만들지 못해 이전 PDF를 보여 줍니다')));
     if (condition.sync) {
@@ -545,7 +547,7 @@ function newsOf(paper) {
       if (condition.sync.diverged && paper.may.refetch)
         actions.append(actionButton(paper, 'refetch', say('다시 받기'), true));
     }
-    if (!condition.answering && paper.may.restart)
+    if (!condition.answering && !condition.starting && paper.may.restart)
       actions.append(actionButton(paper, 'restart', say('다시 시작'), true));
   }
   return [notes, actions.childElementCount ? actions : null];

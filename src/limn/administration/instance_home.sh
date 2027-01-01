@@ -148,6 +148,26 @@ cmd_home_config() {
     say "ports  local 127.0.0.1:$port · tailnet :$ts (the config file is the reservation)"
 }
 
+# not_in_a_home <manuscript> <action> <ignore 0|1> — refuses an instance of a folder that is a paper of one of this account's homes:
+# two servers of one manuscript would split its pins. --ignore-claims goes on, for another manuscript of the same folder.
+not_in_a_home() {
+    local o data found
+    [[ "$3" == 0 ]] || return 0
+    for o in $(instances); do
+        [[ "$(env_get "$(conf_of "$o")" KIND 2> /dev/null)" == home ]] || continue
+        data=$(env_get "$(conf_of "$o")" STATE_DIR)
+        found=$("$PYTHON" -I -c 'import json, os, sys
+with open(sys.argv[1] + "/papers.json", encoding="utf-8") as file:
+    papers = json.load(file)["papers"]
+for paper in papers:
+    folder = paper["source"].get("folder")
+    if paper["state"] != "removed" and folder and os.path.realpath(folder) == os.path.realpath(sys.argv[2]):
+        print(paper["id"])
+        break' "$data" "$1" 2> /dev/null) || continue
+        [[ -z "$found" ]] || die "refusing to $2: its folder is the paper '$found' of the home '$o', where its pins are now — to go back: limn home remove $found --home $o (--ignore-claims for another manuscript of that folder)"
+    done
+}
+
 home_papers() { # home_papers <data folder> → how many papers its list shows
     "$PYTHON" -I -c 'import json, sys
 try:

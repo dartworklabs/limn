@@ -5049,6 +5049,14 @@ async function loadAccess(keep = false) {
   redraw();
   return true;
 }
+const ASKED_FOR = typeof window !== 'undefined' && window.location.hash === '#access';
+async function bootAccess() {
+  const here = window.location;
+  if (ASKED_FOR && here.hash === '#access')
+    window.history.replaceState(window.history.state, '', here.pathname + here.search);
+  await loadAccess();
+  if (ASKED_FOR) openAccess();
+}
 function openAccess() {
   if (!ACCESS) return;
   setTransitionOpen(false);
@@ -50938,7 +50946,7 @@ async function boot() {
   }
   if (visitedBefore()) digestBegin(translate('지난 방문 뒤'));
   drawMeta();
-  void loadAccess();
+  void bootAccess();
   applySideWidth();
   applyOutlineState();
   const hadWidth = applyViewWidth(view);

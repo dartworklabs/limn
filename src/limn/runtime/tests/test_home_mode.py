@@ -23,6 +23,7 @@ from limn.security.access import home_headers, token_hash
 from limn.security.access_store import access_text
 
 from helpers import ROOT
+from helpers_docker import fake_docker
 
 KEY = "k" * 43
 ALICE = {"login": "alice@example.com", "name": "앨리스 Kim"}
@@ -169,6 +170,10 @@ class Started(unittest.TestCase):
     @classmethod
     def start(cls) -> "subprocess.Popen[str]":
         """Start the server and wait until it listens."""
+        tools = cls.folder / "bin"
+        if not tools.exists():
+            tools.mkdir()
+            fake_docker(tools, "sha256:tools", cls.folder / "docker.log")  # nothing is built here
         command = [sys.executable, "-m", "limn", "serve", "--home", str(cls.folder / "launch.json"), "--no-build"]
         command += ["--manuscript", str(cls.folder / "m"), "--state-dir", str(cls.folder / "state")]
         cls.log = (cls.folder / "log").open("w+")
@@ -179,7 +184,7 @@ class Started(unittest.TestCase):
             stdout=cls.log,
             stderr=subprocess.STDOUT,
             text=True,
-            env=dict(os.environ, PYTHONPATH=str(ROOT / "src")),
+            env=dict(os.environ, PYTHONPATH=str(ROOT / "src"), PATH="%s:%s" % (tools, os.environ["PATH"])),
         )
         while not cls.listens():
             if process.poll() is not None or time.monotonic() > until:
@@ -294,6 +299,9 @@ class PaperServer(Started):
         self.assertIn("carol", (self.folder / "access" / "people.json").read_text(encoding="utf-8"))
         self.assertIn("carol", (self.folder / "access" / "audit.jsonl").read_text(encoding="utf-8"))
         self.assertFalse((self.folder / "state" / "people.json").exists())
+        seen = json.loads(self.call("GET", "/api/access", home_headers(ALICE))[1])
+        self.assertTrue(seen["managed"])
+        self.assertNotIn("off_preview", seen)
         off = {"managed": False, "confirm": "manage access from the viewer"}
         code, body = self.call("POST", "/api/access/managed", home_headers(ALICE), off)
         self.assertEqual((code, json.loads(body).get("reason")), (409, "always_managed"))

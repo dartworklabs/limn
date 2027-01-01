@@ -66,6 +66,19 @@ chk "...which never loses its last owner" "grep -q 'alice@example.com' '$data/ac
 "$PV" token create lab --name ci > "$T/out" 2> "$T/err"
 chk "token makes one of the home" "grep -q '\"ci\"' '$data/access/tokens.json'"
 
+echo "── one manuscript, one server ──"
+v01_config
+paper() { printf '{"schema": "limn-papers/1", "papers": [{"id": "pump", "state": "%s", "source": {"kind": "folder", "folder": "%s"}}]}' "$1" "$ms" > "$data/papers.json"; }
+paper ready
+"$PV" start v01 > "$T/out" 2> "$T/err"
+chk "an instance does not start while its folder is a paper of a home" "grep -q \"refusing to start 'v01'.*paper 'pump' of the home 'lab'\" '$T/err'"
+"$PV" add again --manuscript "$ms" --no-start > "$T/out" 2> "$T/err"
+chk "...nor is another one made of it" "grep -q \"refusing to add 'again'\" '$T/err' && [[ ! -e '$T/src/again.env' ]]"
+paper removed
+"$PV" start v01 > "$T/out" 2> "$T/err"
+chk "...until the home took it off its list" "! grep -q 'refusing' '$T/err'"
+rm "$data/papers.json"
+
 echo "── it is taken off, and comes back ──"
 "$PV" remove lab > "$T/out" 2> "$T/err"
 chk "remove frees its ports and keeps its folder, and says how it comes back" "[[ ! -e '$T/src/lab.env' && -e '$data/access/people.json' ]] && grep -q 'limn home init <name> --data' '$T/out'"

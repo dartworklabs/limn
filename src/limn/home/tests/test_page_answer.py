@@ -16,6 +16,7 @@ from unittest import mock
 
 from limn.home import page_answer
 from limn.home.page_answer import PAGE_DIR, home_page_answer, read_home_page
+from limn.home.refusal_answer import PAGES, STATUS
 from limn.viewer import assemble
 from limn.web.csp import page_policy
 
@@ -76,7 +77,8 @@ class Words(unittest.TestCase):
     def test_every_korean_sentence_has_english_and_none_is_unused(self):
         words = PageWords()
         words.feed(PAGE)
-        used = words.found | {text for _, text in script_literals(SCRIPT)}
+        answered = {text for texts in PAGES.values() for text in texts} | {"논문 목록", "열 수 없습니다 ({code})"}
+        used = words.found | {text for _, text in script_literals(SCRIPT)} | answered
         self.assertGreater(len(used), 80)
         self.assertEqual(used - WORDS.keys(), set(), "no English for these")
         self.assertEqual({key for key in WORDS if not key.startswith("reason:")} - used, set(), "nothing says these")
@@ -84,6 +86,12 @@ class Words(unittest.TestCase):
     def test_the_script_says_korean_only_through_say(self):
         bare = [text for before, text in script_literals(SCRIPT) if not re.search(r"\bsay\(\s*$", before)]
         self.assertEqual(bare, [])
+
+    def test_every_reason_the_home_gives_has_english(self):
+        code = "\n".join(path.read_text(encoding="utf-8") for path in PAGE_DIR.parent.glob("*.py"))
+        given = set(re.findall(r'ReasonCode\("([a-z_]+)"\)|reason="([a-z_]+)"', code))
+        reasons = {one or other for one, other in given} | set(STATUS) | set(PAGES)
+        self.assertEqual({reason for reason in reasons if "reason:" + reason not in WORDS}, set())
 
     def test_the_english_is_english_and_keeps_every_place(self):
         for key, entry in WORDS.items():
@@ -103,6 +111,7 @@ class Answers(unittest.TestCase):
             "/": "text/html",
             "/home.css": "text/css",
             "/home.js": "text/javascript",
+            "/sw.js": "text/javascript",
             "/home_en.json": "application/json",
         }
         for path, kind in kinds.items():

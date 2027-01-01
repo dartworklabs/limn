@@ -125,6 +125,17 @@ async function loadAccess(keep = false) {
   return true;
 }
 /** Opens the access dialog, on the list. */
+// Whether the page was opened at the access screen (/#access): the list of a server of several papers links to it there.
+const ASKED_FOR = typeof window !== 'undefined' && window.location.hash === '#access';
+/** The first read, at the page's start: opens the screen too when the address asks for it, and takes that out of the
+ * address, so that the next visit opens the manuscript. */
+async function bootAccess() {
+  const here = window.location;
+  if (ASKED_FOR && here.hash === '#access')
+    window.history.replaceState(window.history.state, '', here.pathname + here.search);
+  await loadAccess();
+  if (ASKED_FOR) openAccess();
+}
 function openAccess() {
   if (!ACCESS) return;
   setTransitionOpen(false);
@@ -400,4 +411,4 @@ document.addEventListener('change', (event) => {
   redraw();
 });
 
-export { accessAction, loadAccess, openAccess };
+export { accessAction, bootAccess, loadAccess, openAccess };

@@ -215,7 +215,8 @@ def access_view(wiring: AccessWiring, requester: str, principal: object) -> Json
     """GET /api/access: the flag with its stamp, whether turning it off would admit everyone (neither --allow nor
     --members-only: a set that cannot be listed), the run's arguments, the member rows, the transition screen while the
     instance is not managed, what turning management off would do while it is (`off_preview`, judged for `requester` -
-    the owner reading - through the same rule that would refuse the press), and the tailnet's people who are not
+    the owner reading - through the same rule that would refuse the press; never in a home, where it cannot be turned
+    off), and the tailnet's people who are not
     members. 403 access_unreadable or people_unreadable while either file cannot be used. Reads only."""
     facts, rows, config = wiring.facts(), wiring.rows(), wiring.settings()
     if facts.managed == "unusable":
@@ -232,7 +233,7 @@ def access_view(wiring: AccessWiring, requester: str, principal: object) -> Json
     out["unmanaged_admits_everyone"] = not config.allow and not members_only
     out["args"] = {"allow": sorted(config.allow), "members_only": members_only}
     out["members"] = [_member(x) for x in rows]
-    if managed:
+    if managed and config.home is None:
         out["off_preview"] = _off(
             off_preview(
                 config.allow,

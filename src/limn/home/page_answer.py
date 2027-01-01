@@ -1,4 +1,4 @@
-"""The home page's files as the server answers them: GET /, /home.css, /home.js and /home_en.json.
+"""The home page's files as the server answers them: GET /, /home.css, /home.js, /sw.js and /home_en.json.
 
 The page is written by hand in page/ and served as it is, but for a few places filled once at the start: the default
 language, the content keys of its stylesheet and script, and the font's version. The viewer's design tokens come as a
@@ -65,6 +65,7 @@ def read_home_page(tokens: str, ui_lang: Literal["ko", "en"] | None, *, font_ver
             "/": _text(page.encode(), "text/html; charset=utf-8", page_policy(page)),
             "/home.css": _text(css, "text/css; charset=utf-8"),
             "/home.js": _text(script, "text/javascript; charset=utf-8"),
+            "/sw.js": _text(_read("sw.js").encode(), "text/javascript; charset=utf-8"),
             "/home_en.json": _text(_read("home_en.json").encode(), JSON_TYPE),
         }
     )

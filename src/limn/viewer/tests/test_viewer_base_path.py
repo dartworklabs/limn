@@ -328,6 +328,18 @@ class PaperControls(PapersBase):
         tab.page.wait_for_url(self.origin + "/")
         self.assertEqual(tab.page.title(), "papers")
 
+    def test_the_list_s_link_opens_the_access_screen_once(self):
+        """The owner comes from [접근 관리] of the list. The address is the paper's own again at once, so that a page
+        loaded anew opens the manuscript."""
+        for lang, title in (("ko", "접근 관리"), ("en", "Access")):
+            tab = self.visit("/p/a/?lang=%s#access" % lang)
+            tab.page.wait_for_function("document.querySelector('#access').open")
+            self.assertIn(title, tab.page.locator("#access").inner_text())
+            self.assertNotIn("#access", tab.page.url)
+            tab.page.reload(wait_until="domcontentloaded")
+            tab.wait_drawn()
+            self.assertFalse(tab.page.evaluate("document.querySelector('#access').open"))
+
     def test_the_bar_keeps_every_control_beside_the_way_back(self):
         """In both languages, on phones, a short landscape screen and a tablet, and with a mouse on a desktop: the link
         stands first and each control starts where the one before it ends, inside the screen. A phone's row keeps each of
