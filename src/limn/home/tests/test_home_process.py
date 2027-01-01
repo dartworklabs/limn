@@ -21,7 +21,7 @@ from limn.security.access import token_hash
 
 from helpers import ROOT
 from helpers_docker import fake_docker
-from helpers_papers_home import ALICE, BOB, CAROL, DAVE, until, write_people
+from helpers_papers_home import ALICE, BOB, CAROL, DAVE, free_port, until, write_people
 
 AGENT, ELSEWHERE = "limn_" + "a" * 43, "limn_" + "b" * 43
 API = (ROOT / "src" / "limn" / "viewer" / "types" / "api.d.ts").read_text(encoding="utf-8")
@@ -35,13 +35,6 @@ BODIES: Mapping[str, object] = {
     "POST /api/members/role": {"login": "erin@example.com", "role": "editor"},
     "POST /api/members/remove": {"login": "erin@example.com"},
 }
-
-
-def free_port() -> int:
-    """A port nobody listens on."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 @dataclass
@@ -251,7 +244,7 @@ def test_a_second_home_of_the_folder_does_not_start(home: Served) -> None:
 
 def test_it_ends_its_papers_when_it_is_stopped(home: Served) -> None:
     """A managed stop is a clean one."""
-    assert home.end() == 0
+    assert home.end() == 0, (home.folder / "log").read_text()
     with socket.socket(socket.AF_UNIX) as probe:
         assert probe.connect_ex(str(home.folder / "r" / "limn" / "lab" / "heat.sock")) != 0
 

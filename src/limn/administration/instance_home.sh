@@ -152,11 +152,12 @@ cmd_home_config() {
 }
 
 # not_in_a_home <manuscript> <action> <ignore 0|1> <state dir> — refuses an instance that became a paper of one of this account's homes, or whose
-# folder is one: two servers of one manuscript would split its pins. --ignore-claims goes on, for another manuscript of the same folder.
+# folder is one: two servers of one manuscript would split its pins. --ignore-claims goes on with another manuscript of the same folder.
 # Without a manuscript only the first is looked at.
 not_in_a_home() {
-    local o data found
-    [[ "$3" == 0 ]] || return 0
+    local o data found manuscript=$1 more=" (--ignore-claims for another manuscript of that folder)"
+    [[ "$3" == 0 ]] || manuscript=""
+    [[ -n "$manuscript" ]] || more=""
     for o in $(instances); do
         [[ "$(env_get "$(conf_of "$o")" KIND 2> /dev/null)" == home ]] || continue
         data=$(env_get "$(conf_of "$o")" STATE_DIR)
@@ -172,8 +173,8 @@ for paper in papers:
         folder and sys.argv[2] and os.path.realpath(folder) == os.path.realpath(sys.argv[2])
     ):
         print(paper["id"])
-        break' "$data" "$1" "$4" 2> /dev/null) || continue
-        [[ -z "$found" ]] || die "refusing to $2: its manuscript is the paper '$found' of the home '$o', where its pins are now — to go back: limn home remove $found --home $o (--ignore-claims for another manuscript of that folder)"
+        break' "$data" "$manuscript" "$4" 2> /dev/null) || continue
+        [[ -z "$found" ]] || die "refusing to $2: its manuscript is the paper '$found' of the home '$o', where its pins are now — to go back: limn home remove $found --home $o$more"
     done
 }
 

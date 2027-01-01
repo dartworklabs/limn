@@ -35,7 +35,7 @@ from limn.home.values import (
     Title,
     Words,
 )
-from limn.platform.files import hold_exclusively
+from limn.platform.files import FolderHold, hold_exclusively
 
 CANNOT_START = Stopped(Words("다른 서버가 맡았습니다."), ReasonCode("cannot_start"))
 
@@ -116,6 +116,31 @@ def bench(tmp_path: Path) -> Iterator[Bench]:
     made = Bench(tmp_path)
     yield made
     made.supervisor.close()
+
+
+def test_a_server_that_is_long_in_listening_does_not_hold_up_another_home(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It has its state folder long before, and that is what the other home looks at."""
+    lock = bench.folder / "homes.lock"
+    monkeypatch.setattr(supervisor_service, "TAKES_FOLDER", 0.2)
+    bench.code = "import sys; sys.stdin.read()"
+    shared = Supervisor(bench.launch, bench.said.append, lambda _paper: lock)
+    shared.start(paper("slow"))
+
+    def free() -> bool:
+        """Whether the turn is over, though the server does not listen."""
+        match hold_exclusively(lock):
+            case FolderHold() as turn:
+                turn.release()
+                return True
+            case _:
+                return False
+
+    until(lambda: (bench.folder / "slow" / "state" / ".serve.lock").exists())
+    until(free)
+    assert isinstance(shared.condition(PaperId("slow")), Starting)
+    shared.close()
 
 
 def test_a_server_that_is_killed_comes_back_and_the_others_do_not_notice(bench: Bench) -> None:

@@ -6,6 +6,8 @@ is; it answers every request with what it was sent, so that a test sees what the
 import contextlib
 import http.client
 import json
+import random
+import socket
 import sys
 import textwrap
 import threading
@@ -75,6 +77,16 @@ CHILD = textwrap.dedent(
     while sys.stdin.read(1): pass
     """
 )
+
+
+def free_port() -> int:
+    """A port nobody listens on, for a server that is started a moment later. It is none that the system gives to others
+    meanwhile, as it would do with one it chose itself."""
+    while True:
+        port = random.randrange(20000, 32000)
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) != 0:
+                return port
 
 
 def until(true: Callable[[], object], within: float = 15) -> None:

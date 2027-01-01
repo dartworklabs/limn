@@ -27,6 +27,7 @@ from limn.runtime.paths import SERVE_LOCK_FILE
 AT_ONCE = 4  # how many servers start side by side
 LAST_LINES = 12  # of what a server printed, kept for the reason of its death
 STOP_WAIT = 20.0  # a server that ends finishes a pin write and what it was answering
+TAKES_FOLDER = 15.0  # a server takes its state folder first thing, and listens once its first build has begun
 LOCK_WAIT = 30.0  # a server of a home that was killed lets its folder go within this
 # What the home's own process is told by systemd, which its servers must not answer.
 NOT_FOR_A_PAPER = ("NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID", "LIMN_READINESS_INSTANCE")
@@ -245,7 +246,8 @@ class Supervisor:
         return False
 
     def _run(self, kept: _Kept, launched: Launched, started: Callable[[], None]) -> None:
-        """Start the server and stay until it ends; started is called when it takes connections or is gone. Its start has
+        """Start the server and stay until it ends; started is called, more than once perhaps, when it
+        must have its state folder: it takes connections, is gone, or had the time. Its start has
         a turn: the home's machine starts a few at a time."""
         with self._turns:
             if kept.ended.is_set():
@@ -269,7 +271,10 @@ class Supervisor:
             reader.start()
             if kept.ended.is_set():
                 self._let_go(kept)
+            has_folder = time.monotonic() + TAKES_FOLDER
             while process.poll() is None and not kept.ended.is_set():
+                if time.monotonic() > has_folder:
+                    started()
                 if listens(launched.socket):
                     kept.condition = Listening(launched.socket)
                     break

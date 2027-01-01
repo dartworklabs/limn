@@ -4,7 +4,7 @@ import hashlib
 import json
 import shutil
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -234,6 +234,25 @@ def put_arrival(folders: Folders, paper: PaperId, fresh: Path, stamp: str) -> Pa
 def arrived(folders: Folders, paper: PaperId) -> None:
     """The list names the paper: what was put in its place stays."""
     (folders.state(paper) / UNLISTED).unlink(missing_ok=True)
+
+
+def unsettled(folders: Folders, paper: PaperId, aside: Path | None) -> None:
+    """What put_arrival put in its place goes again: until that is done, the next start of the home does it."""
+    atomic_write(folders.state(paper) / UNLISTED, "" if aside is None else aside.name, 0o600)
+
+
+def never_listed(folders: Folders, listed: Collection[PaperId]) -> tuple[PaperId, ...]:
+    """Papers that the list does not know, whose folder has an arrival that nothing made room for and nothing else."""
+    try:
+        found = [PaperId(path.name) for path in (folders.data / "papers").iterdir() if path.name not in listed]
+    except FileNotFoundError:
+        return ()
+    marks = {paper: folders.state(paper) / UNLISTED for paper in found}
+    return tuple(
+        paper
+        for paper, mark in marks.items()
+        if mark.is_file() and mark.stat().st_size == 0 and len(list(folders.paper(paper).iterdir())) == 1
+    )
 
 
 def take_back(folders: Folders, paper: PaperId) -> None:

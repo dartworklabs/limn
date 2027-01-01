@@ -65,7 +65,7 @@ cmd_run() {
     fi
     mkdir -p "$C_STATE_DIR" || die "could not create the state dir: $C_STATE_DIR"
     # Its unit may have been on while a backup brought its paper back: a start at boot is the home's then.
-    if [[ "${LIMN_PRINT_ARGV:-0}" != 1 ]] && ! ignores_claims "$C_EXTRA_ARGS"; then
+    if [[ "${LIMN_PRINT_ARGV:-0}" != 1 ]]; then
         (not_in_a_home "" "run '$n'" 0 "$C_STATE_DIR") || exit 78 # the unit does not try again (RestartPreventExitStatus)
     fi
     if [[ "${LIMN_PRINT_ARGV:-0}" == 1 ]]; then

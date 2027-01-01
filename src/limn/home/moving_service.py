@@ -32,6 +32,7 @@ from limn.home.state_service import (
     put_back,
     same_instance,
     take_back,
+    unsettled,
 )
 from limn.home.summary_parse import Summary
 from limn.home.values import (
@@ -253,6 +254,8 @@ class Mover:
             if not settled.own:
                 put_back(self.folders, paper.id, settled.kept)
 
+        if not settled.own:
+            unsettled(self.folders, paper.id, settled.kept)
         self.desk.forget(added, undo)
         return why
 

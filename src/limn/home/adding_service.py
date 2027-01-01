@@ -21,7 +21,7 @@ from limn.home.manuscript_service import allowed, manuscript_at
 from limn.home.papers_store import Registry
 from limn.home.rules import counts_from_elsewhere, free_id, listed_no_more, main_below_root, paper_id, paper_of
 from limn.home.settings_parse import HomeSettings
-from limn.home.state_service import arrived, as_it_was, mend, replace_checkout, runs_over, take_back
+from limn.home.state_service import arrived, as_it_was, mend, never_listed, replace_checkout, runs_over, take_back
 from limn.home.supervisor_service import Supervisor
 from limn.home.values import (
     BuildRoot,
@@ -172,6 +172,8 @@ class PaperDesk:
         """Start every paper, and go on with what the home was fetching when it ended."""
         for paper in self.registry.now().listed:
             self._mend(paper)
+        for wanted in never_listed(self.folders, {paper.id for paper in self.registry.now().listed}):
+            shutil.rmtree(self.folders.paper(wanted), ignore_errors=True)  # a copy; the instance has its pins
         for paper in self.listed():
             match paper.standing:
                 case Connecting():

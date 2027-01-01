@@ -6,7 +6,6 @@ import io
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -18,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from limn.home import papers_store
+from limn.home.adding_service import Added
 from limn.home.command_application import CommandTools, cmd_home
 from limn.home.contracts import OtherInstance
 from limn.home.control_application import ask_home
@@ -30,7 +30,7 @@ from limn.runtime.paths import SERVE_LOCK_FILE
 from limn.security.access import load_tokens, token_hash
 
 from helpers_fake_github import TOKEN, fake_github
-from helpers_papers_home import ALICE, BOB, Bench, bench, until
+from helpers_papers_home import ALICE, BOB, Bench, bench, free_port, until
 
 SRC = Path(__file__).resolve().parents[3]
 SYSTEMCTL = """#!/usr/bin/env bash
@@ -151,9 +151,7 @@ def instance(desk: Desk, name: str = "pump", *extra: str) -> Old:
     (state / "people.json").write_text(json.dumps({"version": 1, "people": people}))
     token = {"id": "aaaa1111", "name": "agent", "hash": token_hash("limn_old"), "created": "2026-01-01 00:00:00"}
     (state / "tokens.json").write_text(json.dumps({"version": 1, "tokens": [token]}))
-    with socket.socket() as free:  # the home listens on it afterwards, and so do those of other tests
-        free.bind(("127.0.0.1", 0))
-        port = int(free.getsockname()[1])
+    port = free_port()  # the home listens on it afterwards
     (desk.config / ("%s.env" % name)).write_text(
         "MANUSCRIPT=%s\nPORT=%d\nTS_PORT=8555\nSTATE_DIR=%s\nLABEL=Pump\n%s"
         % (manuscript, port, state, "".join(line + "\n" for line in extra))
@@ -342,6 +340,31 @@ def test_an_import_broken_off_between_the_pins_and_the_list_is_undone(desk: Desk
     desk.done("home", "import", "pump", "--yes", "--pins", "instance")
     desk.home.home.desk.start()  # once the list names it, it stays
     assert pins_of(desk) == [1, 2, 4, 6]
+
+
+@pytest.mark.parametrize("new", [True, False])
+def test_a_home_that_ends_while_it_undoes_an_import_goes_on_with_that(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, new: bool
+) -> None:
+    """The paper is off the list again, and its server has to end before the pins can be put back."""
+    old = instance(desk) if new else came_and_went(desk)
+    one_more(old.state, 6)  # the stand-in server will say 3
+    monkeypatch.setattr(desk.home.home.desk, "forget", lambda added, _undo: off(added))
+
+    def off(added: Added) -> None:
+        """What is done of it when the home ends."""
+        before = added.before
+        desk.home.home.desk.registry.change(
+            lambda papers: papers.without(added.paper.id) if before is None else papers.with_paper(before)
+        )
+        desk.home.home.supervisor.stop(added.paper.id)
+
+    desk.refused("home", "import", "pump", "--yes", "--pins", "instance")
+    desk.home.home.desk.start()
+    if new:
+        assert not (desk.home.data / "papers" / "pump").exists()
+    else:
+        assert pins_of(desk) == [1, 2, 4, 5]
 
 
 def test_an_import_the_list_has_no_room_for_changes_nothing(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
