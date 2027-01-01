@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from limn.administration.api_answer_parse import created_pin
-from limn.administration.api_client_service import call
+from limn.platform.server_call import call
 from limn.platform.text import split_lines
 
 SAMPLE = Path(__file__).resolve().parent / "demo" / "notes.md"

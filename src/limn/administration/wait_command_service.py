@@ -10,13 +10,7 @@ from ipaddress import ip_address
 from urllib.parse import SplitResult, urlsplit
 
 from limn.administration.answer_output_service import hand_over
-from limn.administration.instance_config_store import CliError, config_dir, config_file, env_get
-from limn.administration.private_token_store import (
-    NoTokenFile,
-    RefusedTokenFile,
-    StoredToken,
-    read_private_token,
-)
+from limn.administration.instance_config_store import CliError, config_dir, config_file, env_get, new_token_command
 from limn.administration.wait_service import (
     Advice,
     Clock,
@@ -33,6 +27,12 @@ from limn.administration.wait_service import (
     wait_for_pins,
 )
 from limn.administration.wait_values import Ready
+from limn.platform.private_token import (
+    NoTokenFile,
+    RefusedTokenFile,
+    StoredToken,
+    read_private_token,
+)
 from limn.platform.text import one_reason
 
 TIMED_OUT = 3
@@ -150,7 +150,7 @@ def instance_target(name: str, own_listener: OwnListener) -> Target:
 
     def token(address: str) -> TokenChoice:
         """The token in the instance's token file, if it may go to who listens now."""
-        match read_private_token(path):
+        match read_private_token(path, new_token_command(name)):
             case NoTokenFile():
                 return NoToken()
             case RefusedTokenFile(why):

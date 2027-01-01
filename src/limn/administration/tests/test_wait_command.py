@@ -13,13 +13,14 @@ from pathlib import Path
 
 import pytest
 
-from limn.administration.private_token_store import NoTokenFile, RefusedTokenFile, StoredToken, read_private_token
 from limn.administration.wait_command_service import instance_target, parse_wait, url_target
 from limn.administration.wait_service import Gone, NobodyListens, NoToken, Token, TokenChoice, TokenUnusable
+from limn.platform.private_token import NoTokenFile, RefusedTokenFile, StoredToken, read_private_token
 
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
 TOKEN = "limn_" + "a" * 43
+AGAIN = "make a new one"
 
 
 def free_port() -> int:
@@ -315,8 +316,8 @@ def test_a_token_file_is_used_only_when_it_is_private_and_regular(tmp_path):
     good = tmp_path / "good"
     good.write_text(TOKEN + "\n")
     good.chmod(0o600)
-    assert read_private_token(good) == StoredToken(TOKEN)
-    assert read_private_token(tmp_path / "missing") == NoTokenFile()
+    assert read_private_token(good, AGAIN) == StoredToken(TOKEN)
+    assert read_private_token(tmp_path / "missing", AGAIN) == NoTokenFile()
     link, folder, pipe, shared, other = (tmp_path / name for name in ("link", "folder", "pipe", "shared", "other"))
     link.symlink_to(good)
     folder.mkdir(mode=0o700)
@@ -326,7 +327,7 @@ def test_a_token_file_is_used_only_when_it_is_private_and_regular(tmp_path):
     other.write_text("hunter2\n")
     other.chmod(0o600)
     for path in (link, folder, pipe, shared, other):
-        refused = read_private_token(path)
+        refused = read_private_token(path, AGAIN)
         assert isinstance(refused, RefusedTokenFile), path
         assert "hunter2" not in refused.why
         assert TOKEN not in refused.why

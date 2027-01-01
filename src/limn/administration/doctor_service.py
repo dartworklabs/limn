@@ -14,7 +14,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from limn.administration.api_client_service import call
 from limn.administration.doctor_answer_parse import (
     Forwards,
     ServedDocument,
@@ -91,6 +90,7 @@ from limn.administration.document_claims_service import (
 from limn.administration.instance_config_store import INSTANCE_RE, config_dir, env_get, xdg
 from limn.administration.skill_refresh_service import AGENT_FOLDERS
 from limn.administration.skill_service import ENTRY
+from limn.platform.server_call import call
 from limn.runtime.startup import StartupRefused, state_dir
 
 ASK_S = 5.0  # seconds a program or a server on this machine may take to answer

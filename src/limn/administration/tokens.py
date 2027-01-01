@@ -9,8 +9,7 @@ from pathlib import Path
 
 from limn.administration import token_files, token_state
 from limn.administration.answer_output_service import hand_over
-from limn.administration.instance_config_store import config_file, env_get
-from limn.administration.private_token_store import NoTokenFile, RefusedTokenFile, StoredToken, read_private_token
+from limn.administration.instance_config_store import config_file, env_get, new_token_command
 from limn.administration.targets import (
     CliError,
     Target,
@@ -22,6 +21,7 @@ from limn.administration.targets import (
     target_parser,
     unknown_command,
 )
+from limn.platform.private_token import NoTokenFile, RefusedTokenFile, StoredToken, read_private_token
 from limn.platform.text import one_reason
 from limn.security.token_parse import TokenRow
 
@@ -208,7 +208,8 @@ def cmd_token(argv: Sequence[str]) -> int:
                 % (token_files.token_file_path(instance), held[0]["id"], held[0]["name"])
             )
         if instance:
-            match read_private_token(token_files.token_file_path(instance)):
+            remedy = new_token_command(instance)
+            match read_private_token(token_files.token_file_path(instance), remedy):
                 case RefusedTokenFile(why):
                     print("it is not used: %s" % why)
                 case NoTokenFile() | StoredToken():
