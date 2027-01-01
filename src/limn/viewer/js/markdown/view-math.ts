@@ -1,4 +1,5 @@
 /** Load KaTeX and render formulas within the document budget while retaining their source TeX. */
+import { at } from '../platform/base.ts';
 import type { MarkdownToken } from './flow-parse.ts';
 import { isRecord } from '../platform/tables.ts';
 import { MARKDOWN_LIMITS, MARKDOWN_VIEW, newRenderContext } from './state.ts';
@@ -52,7 +53,7 @@ function loadTexRenderer(): Promise<KatexLibrary | null> {
 async function fetchTexRenderer(): Promise<KatexLibrary | null> {
   let katexModule: unknown = null;
   try {
-    katexModule = await import('/vendor/katex/katex.mjs?v=' + KATEX_VERSION);
+    katexModule = await import(at('/vendor/katex/katex.mjs?v=' + KATEX_VERSION));
   } catch (error) {
     return null;
   }
@@ -75,7 +76,7 @@ function loadTexStyle(): Promise<boolean> {
   return new Promise((resolve) => {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = '/vendor/katex/katex.css?v=' + KATEX_VERSION;
+    link.href = at('/vendor/katex/katex.css?v=' + KATEX_VERSION);
     link.onload = () => resolve(true);
     link.onerror = () => {
       link.remove();

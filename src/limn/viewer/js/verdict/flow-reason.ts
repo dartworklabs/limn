@@ -583,7 +583,7 @@ async function clearReason() {
   const old = session.base,
     target = reasonTargetName(session),
     word = verdictLabel(session.key),
-    url = '/api/pins/' + session.id + '/edit',
+    source = 'POST /api/pins/' + session.id + '/edit reason',
     options = { id: session.id, intent: 'reason', silent: true, expect: [409] as const };
   const go = async () => {
     try {
@@ -634,7 +634,7 @@ async function clearReason() {
   const result = await clearing;
   session.writing = null;
   if (result === 'ok') {
-    sourceOk('POST ' + url + ' reason');
+    sourceOk(source);
     dropDraft(session.doc, session.id);
     if (REASON_SESSION === session) closeReasonPopover(true);
     lineNote(

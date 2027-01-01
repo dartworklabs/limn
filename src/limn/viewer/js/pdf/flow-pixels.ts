@@ -1,3 +1,4 @@
+import { at } from '../platform/base.ts';
 import { META } from '../app/state.ts';
 import { withDocQuery } from '../documents/state.ts';
 import { gridSize, locatePixels } from './rules-pixels.ts';
@@ -13,7 +14,7 @@ async function pageSamples(build: string, name: string): Promise<Uint8Array | nu
     timer = window.setTimeout(() => reject(new Error('page image is late')), 1800);
   });
   try {
-    image.src = withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(name));
+    image.src = at(withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(name)));
     await Promise.race([image.decode(), late]);
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = gridSize;

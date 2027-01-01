@@ -725,7 +725,9 @@ def start(a: ServeOptions) -> StartedServer | StartupRefused:
     try:
         app = assemble_application(
             run.config,
-            new_runtime(serve_viewer(read_viewer(), run.config.label, run.config.accent, run.config.ui_lang)),
+            new_runtime(
+                serve_viewer(read_viewer(), run.config.label, run.config.accent, run.config.ui_lang, run.config.base)
+            ),
         )
     except BaseException:
         hold.release()

@@ -7,6 +7,7 @@
 // queue is replayed in the order it was written: each record's own coordinates go to POST /api/pick with the build they
 // were drawn on, and its answer to POST /api/pin. A record whose place cannot be found again is kept and counted, never
 // dropped.
+import { at, own } from '../platform/base.ts';
 import {
   DEFAULT_DOC,
   DOC,
@@ -135,7 +136,7 @@ function offDb(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
     let request;
     try {
-      request = indexedDB.open(OFF_DB, 2);
+      request = indexedDB.open(own(OFF_DB), 2);
     } catch (error) {
       resolve(null);
       return;
@@ -620,7 +621,8 @@ async function offlineWorker(): Promise<ServiceWorkerRegistration | null> {
   if (!('serviceWorker' in navigator)) return null;
   try {
     return (
-      WORKER_REGISTRATION || setWorkerRegistration(await navigator.serviceWorker.register('/sw.js', { scope: '/' }))
+      WORKER_REGISTRATION ||
+      setWorkerRegistration(await navigator.serviceWorker.register(at('/sw.js'), { scope: at('/') }))
     );
   } catch (error) {
     return null;
@@ -712,7 +714,7 @@ async function offlineAdopt() {
       .getEntries()
       .filter((entry) => entry instanceof PerformanceResourceTiming && !entry.workerStart)
       .map((entry) => new URL(entry.name, window.location.href))
-      .filter((address) => address.origin === window.location.origin && !address.pathname.startsWith('/api/'))
+      .filter((address) => address.origin === window.location.origin && !address.pathname.startsWith(at('/api/')))
       .map((address) => address.href);
     if (urls.length) worker.postMessage({ type: 'adopt', urls });
   }).observe({ type: 'resource', buffered: true });
@@ -727,8 +729,8 @@ function offlineUrls(): string[] {
       const address = new URL(entry.name, window.location.href);
       if (
         address.origin === window.location.origin &&
-        !address.pathname.startsWith('/api/') &&
-        address.pathname !== '/sw.js'
+        !address.pathname.startsWith(at('/api/')) &&
+        address.pathname !== at('/sw.js')
       )
         out.add(address.href);
     });
@@ -746,10 +748,15 @@ function offlineDocFiles(
     out: string[] = [];
   if (!meta || !build) return out;
   out.push(
-    withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(meta.built_at || ''), docName),
+    at(
+      withDocQuery(
+        '/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(meta.built_at || ''),
+        docName,
+      ),
+    ),
   );
   (meta.pages || []).forEach((page) =>
-    out.push(withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name), docName)),
+    out.push(at(withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name), docName))),
   );
   return out;
 }
@@ -1309,7 +1316,7 @@ async function offlineFollow() {
   try {
     const locks = typeof navigator !== 'undefined' && navigator.locks;
     if (locks && typeof locks.request === 'function')
-      await locks.request(OFF_LOCK, { ifAvailable: true }, (lock) => (lock ? offFollowRun() : undefined));
+      await locks.request(own(OFF_LOCK), { ifAvailable: true }, (lock) => (lock ? offFollowRun() : undefined));
     else await offFollowRun();
   } catch (error) {
   } finally {

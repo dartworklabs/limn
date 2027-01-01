@@ -9,6 +9,7 @@
 // new Notification()); tag is the pin number, so the same pin collapses into one slot. If the tab is visible and
 // focused, the status line says it instead. This only works in a secure context (an https tailnet address, or
 // http://127.0.0.1/localhost) - the browser blocks plain http on other hosts.
+import { BASE, at, own } from '../platform/base.ts';
 import { DOC, DROPPED, MENTION_ONLY, META, OPEN_CARDS, SWITCHSEQ, findAnyPin, setMentionOnly } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { prefs, savePrefs, selectSection } from '../platform/prefs.ts';
@@ -51,7 +52,7 @@ let NOTIFY_CURSOR_MEM: number | null = null;
 function notifyCursor(): number | null {
   let stored = NaN;
   try {
-    stored = parseInt(localStorage.getItem('pinNotifyCursor') || '', 10);
+    stored = parseInt(localStorage.getItem(own('pinNotifyCursor')) || '', 10);
   } catch (error) {}
   const remembered = NOTIFY_CURSOR_MEM;
   return isNaN(stored) ? remembered : remembered !== null && remembered > stored ? remembered : stored;
@@ -65,7 +66,7 @@ function setNotifyCursor(cursor: number) {
 function putNotifyCursor(cursor: number) {
   NOTIFY_CURSOR_MEM = cursor;
   try {
-    localStorage.setItem('pinNotifyCursor', String(cursor));
+    localStorage.setItem(own('pinNotifyCursor'), String(cursor));
   } catch (error) {}
 }
 function notifyQuery() {
@@ -140,7 +141,7 @@ async function notifyShow(event: PinEvent) {
     const registration = WORKER_REGISTRATION || (await navigator.serviceWorker.ready);
     await registration.showNotification(shown.title, {
       body: shown.body,
-      tag: 'pin-' + event.pin,
+      tag: 'pin-' + event.pin + BASE, // the papers of one origin share its notifications
       icon: (
         findMaybe(document, 'link[rel=apple-touch-icon]', HTMLLinkElement) ||
         findMaybe(document, 'link[rel=icon]', HTMLLinkElement)
@@ -151,7 +152,7 @@ async function notifyShow(event: PinEvent) {
       data: {
         pin: event.pin,
         doc: event.doc,
-        url: '/#doc=' + encodeURIComponent(event.doc || '') + '&pin=' + event.pin,
+        url: at('/#doc=' + encodeURIComponent(event.doc || '') + '&pin=' + event.pin),
       },
     });
   } catch (err) {}
@@ -265,7 +266,7 @@ function notifyHandle(meta: PinEventsMeta | null | undefined) {
 async function notifyRegister() {
   if (!notifySupported()) return null;
   try {
-    WORKER_REGISTRATION = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    WORKER_REGISTRATION = await navigator.serviceWorker.register(at('/sw.js'), { scope: at('/') });
     return WORKER_REGISTRATION;
   } catch (error) {
     return null;

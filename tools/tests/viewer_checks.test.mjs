@@ -352,3 +352,87 @@ test('a DOM query whose class is inferred from where its answer goes is refused;
     [],
   );
 });
+
+/** The base path rules' messages for code, a viewer module, as `<rule> <message id>`. */
+function lintBase(code) {
+  const linter = new Linter({ configType: 'flat' });
+  return linter
+    .verify(
+      "import { at, own } from '../platform/base.ts';\n" + code,
+      [
+        {
+          files: ['**/*.ts'],
+          languageOptions: { ecmaVersion: 2024, sourceType: 'module', parser: tseslint.parser },
+          plugins: { limn: { rules: limnRules } },
+          rules: { 'limn/server-address': 'error', 'limn/storage-name': 'error' },
+        },
+      ],
+      'module.ts',
+    )
+    .map((m) => (m.ruleId ? `${m.ruleId} ${m.messageId}` : `fatal: ${m.message}`));
+}
+
+test('an address of the server written from the root is refused unless at() makes it', () => {
+  for (const code of [
+    "fetch('/api/meta');",
+    'fetch(`/pages/${name}`);',
+    'fetch(`/${name}`);',
+    "image.src = withDocQuery('/pages/' + name);",
+    "const worker = new Worker('/md-parse.mjs');",
+    "await import('/vendor/katex/katex.mjs?v=' + version);",
+    "window.history.replaceState(null, '', '/?lang=' + lang);",
+    "link.href = '/#doc=' + key;",
+    'html`<img alt="" src="/pages/${name}">`;',
+    'html`<a href="/">${words}</a>`;',
+    "function f(at: (path: string) => string) { return at('/api/meta'); }", // a local of the same name adds no base
+    "at(list.map(() => 1).length); fetch('/api/meta');",
+  ])
+    assert.deepEqual(lintBase(code), ['limn/server-address root'], code);
+  for (const code of [
+    "fetch(at('/api/meta'));",
+    "image.src = at(withDocQuery(build ? '/pages/' + build + '/' + name : '/pages/' + name));",
+    'fetch(at(`/pages/${name}`));',
+    "navigator.serviceWorker.register(at('/sw.js'), { scope: at('/') });",
+    "api('GET /api/meta');",
+    "const source = 'POST /api/pins/' + id + '/drop';",
+    'const label = `${position}/${count}`;',
+    "path.endsWith('/' + name);",
+    "path.split('/');",
+    "link.href = 'https://example.com/guide';",
+    'html`<img src="${at(\'/pages/\' + name)}">`;',
+  ])
+    assert.deepEqual(lintBase(code), [], code);
+});
+
+test('a name in browser storage is own() or one of the names every paper shares', () => {
+  for (const code of [
+    "localStorage.getItem('limnSeen');",
+    "sessionStorage.setItem(key, 'x');",
+    "window.localStorage.removeItem('limnSeen');",
+    "indexedDB.open('limnOffline', 2);",
+    "caches.open('limn-offline');",
+    "navigator.locks.request('limn-follow', run);",
+    "locks.request('limn-follow', run);",
+    "function f(own: (name: string) => string) { return localStorage.getItem(own('limnSeen')); }",
+  ])
+    assert.deepEqual(lintBase(code), ['limn/storage-name name'], code);
+  // Reached any other way, the storage is used under a name the rule cannot read.
+  for (const code of [
+    'localStorage.limnSeen;',
+    "localStorage['limnSeen'] = '1';",
+    'const store = sessionStorage;',
+    'localStorage.clear();',
+  ])
+    assert.deepEqual(lintBase(code), ['limn/storage-name access'], code);
+  for (const code of [
+    "localStorage.getItem(own('limnSeen'));",
+    'sessionStorage.setItem(own(key), value);',
+    "localStorage.setItem('pinPrefs', text);",
+    "localStorage.setItem('limnLang', lang);",
+    "sessionStorage.removeItem('limnLanguageMenu');",
+    "indexedDB.open(own('limnOffline'), 2);",
+    "locks.request(own('limn-follow'), run);",
+    'board.request(name);',
+  ])
+    assert.deepEqual(lintBase(code), [], code);
+});

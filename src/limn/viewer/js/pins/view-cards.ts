@@ -9,6 +9,7 @@ import {
   SHOW_ALL,
   DOC,
 } from '../app/state.ts';
+import { BASE, at } from '../platform/base.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { LANG, translateTemplate, translate, translateMessage, TIP_TEXT, josa } from '../platform/i18n.ts';
 import { NOTICES, drawTrashOffers } from '../platform/notices.ts';
@@ -298,7 +299,7 @@ ${canConfirmReview() ? '' : html`<div class="dim review-access">${confirmAccessT
   const body = editing
     ? html`${comment('')}<div class="edit-slot"></div>${metadata}`
     : html`${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no"${noteEdit}>${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}\
-${suggestView(pin)}${metadata}`)}<div class="acts">${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin), pair)}</div>`;
+${suggestView(pin)}${metadata}`)}<div class="acts">${agentButton(pin.id)}${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin), pair)}</div>`;
   return html`<div class="pin card${pin.stale || isElementLost(pin) ? ' st' : ''}${claimed ? ' claimed' : ''}${editing ? ' editing' : ''}${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}${body}</div>`;
 }
 // An open card's action row, in the order it is seen so that Tab follows it. wide: [보기] ([짝 자리 보기]) [수정]
@@ -326,6 +327,15 @@ function cardActs(claimed: boolean, compact: boolean, canDrop = true, verdict = 
     pair: pairButton(pair),
   };
   return html`${(compact ? (['drop', 'edit', 'unclaim', 'reply', 'pair', 'close'] as const) : (['view', 'pair', 'edit', 'reply', 'unclaim', 'drop', 'close'] as const)).map((name) => buttons[name])}`;
+}
+// An open card's [에이전트에 부탁], before the row's own buttons: it copies a request to paste to an agent, with this
+// paper's address and the pin's number (data-copy, main.ts). Only where one server holds several papers (BASE): an agent
+// set up for one paper's server is told the number alone, here it has to be told which paper too. An icon on every
+// layout, as the pair's is. Nothing for the viewer role, who may not ask for a change.
+function agentButton(id: number): Html | string {
+  if (!BASE || isViewer()) return '';
+  const request = translateTemplate('{url} 의 {n}번 핀을 처리해 줘', { url: window.location.origin + at('/'), n: id });
+  return html`<button class="btn-sm b-ask" data-copy="${request}" aria-label="에이전트에 부탁" data-tip="이 핀을 처리해 달라는 말을 이 논문의 주소와 함께 복사합니다. 에이전트와의 채팅창에 붙이세요">${lucideIcon('bot')}</button>`;
 }
 // A card's [짝 자리 보기] for pair (pairPress): it shows the pin's pair place in pair.doc (documents/flow-pair.ts
 // showPairPlace). The pair link's icon on every layout, its name in aria-label and the tooltip: five syllables take

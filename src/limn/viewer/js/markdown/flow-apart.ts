@@ -4,6 +4,7 @@
 // its headings) - the document view's MARKDOWN_VIEW is never touched. The changes view's rendered compare draws its two
 // sides this way (revisions/view-rendered-compare.ts), and so does the side pane (split/view-source.ts). Each keeps a
 // parser of its own (newApartParser), so a parse of one never ends the other's.
+import { at } from '../platform/base.ts';
 import { MARKDOWN_LIMITS, newRenderContext, keepRenderContext } from './state.ts';
 import { advanceMarkdownSequence, jobAnswer, noteWorkerReady, parseTimer } from './flow-parse.ts';
 import { OVER_ELEMENT_LIMIT, yieldToBrowser } from './view-elements.ts';
@@ -29,7 +30,7 @@ function parseApart(parser: ApartParser, text: string): Promise<MarkdownParse | 
     let worker = parser.worker;
     try {
       if (!worker) {
-        const started = new Worker('/md-parse.mjs', { type: 'module' });
+        const started = new Worker(at('/md-parse.mjs'), { type: 'module' });
         worker = parser.worker = started;
         worker.onmessage = (message: MessageEvent<unknown>) => {
           const job = parser.job;

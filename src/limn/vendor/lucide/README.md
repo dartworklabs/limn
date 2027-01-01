@@ -16,6 +16,7 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 
 | Name | Used for |
 | --- | --- |
+| `arrow-left` | [논문] in the nav bar: back to the list of papers |
 | `arrow-left-right` | [자리 바꾸기] in the side pane's head: the two panes trade documents |
 | `at-sign` | 'mentions me' and '@name' badges, [pins that mention me N] |
 | `bell` | the browser notifications switch in [More] |
@@ -30,10 +31,12 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 | `clock` | 'in progress' (claimed) badge |
 | `columns-2` | [나란히 보기] in the document navigation bar and [More]: open another document beside this one |
 | `copy` | copy-location button |
+| `diff` | [변경사항] in the nav bar of a narrow phone with a way back to the papers |
 | `download` | [PDF 내려받기] in [More] |
 | `pin` | pin list toggle |
 | `settings` | personal settings (every layout) |
 | `external-link` | after the help's [User guide] link: it opens the online guide on another site, in a new tab |
+| `file-text` | [원고] there, beside it |
 | `files` | the nav bar's document chooser when even one document link and [+N] do not fit (the icon-only step) |
 | `eye` | 'awaiting review' badge (whose turn it is to confirm) |
 | `image` | the status line's 'showing PNG' state (compact bands) |

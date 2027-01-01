@@ -1394,6 +1394,17 @@ function josaName(name, afterConsonant, afterVowel) {
 }
 
 
+const BASE = typeof document === 'undefined' ? '' : document.documentElement.dataset.base || '';
+
+function at(path) {
+  return BASE + path;
+}
+
+function own(name) {
+  return name + BASE;
+}
+
+
 class Html {
   constructor(text) {
     this.text = text;
@@ -1446,6 +1457,10 @@ function setHtml(element, markup) {
 const LIGHT_SCHEME_QUERY = matchMedia('(prefers-color-scheme: light)');
 
 function prefs() {
+  return BASE ? { ...sharedPrefs(), ...ownPrefs() } : sharedPrefs();
+}
+const PAPER_PREFERENCES = ['lastDoc', 'splitDoc'];
+function sharedPrefs() {
   try {
     const stored = JSON.parse(localStorage.getItem('pinPrefs') || '{}');
     return isRecord(stored) ? stored : {};
@@ -1453,13 +1468,28 @@ function prefs() {
     return {};
   }
 }
-function savePrefs(patch) {
+function ownPrefs() {
+  let stored = null;
   try {
-    localStorage.setItem('pinPrefs', JSON.stringify(Object.assign(prefs(), patch)));
+    stored = JSON.parse(localStorage.getItem(own('pinPrefs')) || '{}');
+  } catch (error) {}
+  const record = isRecord(stored) ? stored : {};
+  return Object.fromEntries(PAPER_PREFERENCES.map((key) => [key, record[key]]));
+}
+function savePrefs(patch) {
+  const isOwn = ([key]) => !!BASE && PAPER_PREFERENCES.includes(key),
+    entries = Object.entries(patch),
+    mine = entries.filter(isOwn),
+    shared = entries.filter((entry) => !isOwn(entry));
+  try {
+    if (mine.length)
+      localStorage.setItem(own('pinPrefs'), JSON.stringify({ ...ownPrefs(), ...Object.fromEntries(mine) }));
+    if (shared.length || !mine.length)
+      localStorage.setItem('pinPrefs', JSON.stringify(Object.assign(sharedPrefs(), Object.fromEntries(shared))));
   } catch (error) {}
 }
 (function () {
-  const stored = prefs();
+  const stored = sharedPrefs();
   if (stored.side) $('#right').style.width = String(stored.side) + 'px';
   if ('wrap' in stored || 'diffWrap' in stored) {
     delete stored.wrap;
@@ -3047,7 +3077,7 @@ async function requestApi(
   }
   let response;
   try {
-    response = await fetch(url, init);
+    response = await fetch(at(url), init);
     standing?.came();
   } catch (error) {
     over();
@@ -4911,13 +4941,16 @@ function drawShell(view) {
   setHtml($('#m-access-host'), entryButton(view));
   if (!findMaybe(document, '#access-body', HTMLElement)) setHtml($('#access'), dialogFrame());
 }
+function everyPaperNote() {
+  return BASE ? html`<p class="acc-note">${translate('이 서버의 모든 논문에 적용됩니다')}</p>` : null;
+}
 function drawAccess() {
   const view = ACCESS;
   if (!view) return;
   drawShell(view);
   const body = findMaybe(document, '#access-body', HTMLElement);
   if (!body) return;
-  setHtml(body, screenBody(view));
+  setHtml(body, html`${everyPaperNote()}${screenBody(view)}`);
   findAll(body, '[role=radiogroup]', HTMLElement).forEach(roveSegment);
 }
 
@@ -7005,7 +7038,8 @@ function confirmAccessText() {
   );
 }
 function drawMeta() {
-  $('#update-check').hidden = !isHuman();
+  const update = $('#update-check');
+  if (update) update.hidden = !isHuman();
   const meta = knownMeta();
   document.body.classList.toggle('no-rebuild', !buildsFromSource(meta.kind));
   $('#view-revisions').hidden = !hasChangesView(meta.kind);
@@ -7621,8 +7655,8 @@ function showBuildErr(build, say) {
   syncBuildErrChip();
 }
 function rebuildSources(doc) {
-  return ['/api/rebuild?async=1', '/api/rebuild?async=1&force=1'].map(
-    (url) => 'POST ' + withDocQuery(url, doc || undefined),
+  return ['POST /api/rebuild?async=1', 'POST /api/rebuild?async=1&force=1'].map((source) =>
+    withDocQuery(source, doc || undefined),
   );
 }
 function buildErrTitle(build) {
@@ -7642,7 +7676,7 @@ function syncBuildErrChip() {
 function downloadPdf() {
   if (!META || !META.pages_build) return;
   const link = document.createElement('a');
-  link.href = withDocQuery('/pdf?build=' + encodeURIComponent(META.pages_build) + '&download=1');
+  link.href = at(withDocQuery('/pdf?build=' + encodeURIComponent(META.pages_build) + '&download=1'));
   link.download = '';
   link.hidden = true;
   document.body.appendChild(link);
@@ -7668,7 +7702,7 @@ function seenStore() {
   let raw = SEEN_MEM;
   if (raw === null)
     try {
-      raw = localStorage.getItem('limnSeen');
+      raw = localStorage.getItem(own('limnSeen'));
     } catch (error) {
       raw = SEEN_MEM = '{}';
     }
@@ -7687,7 +7721,7 @@ function seenSave(all) {
     return;
   }
   try {
-    localStorage.setItem('limnSeen', raw);
+    localStorage.setItem(own('limnSeen'), raw);
   } catch (error) {
     SEEN_MEM = raw;
   }
@@ -9479,14 +9513,14 @@ function saveViews() {
   if (multiDoc()) {
     try {
       const numbersAlone = (field, value) => (field === 'lines' ? undefined : value);
-      sessionStorage.setItem('pinDocView', JSON.stringify(Array.from(VIEW_BY.entries()), numbersAlone));
+      sessionStorage.setItem(own('pinDocView'), JSON.stringify(Array.from(VIEW_BY.entries()), numbersAlone));
     } catch (error) {}
   }
 }
 function loadViews() {
   if (!multiDoc()) return;
   try {
-    const kept = JSON.parse(sessionStorage.getItem('pinDocView') || '[]');
+    const kept = JSON.parse(sessionStorage.getItem(own('pinDocView')) || '[]');
     if (Array.isArray(kept))
       kept.forEach((entry) => {
         if (!Array.isArray(entry)) return;
@@ -17125,10 +17159,12 @@ function drawnWidths(pages, figure) {
 function pageSrc(page) {
   const meta = knownMeta(),
     build = meta.pages_build;
-  return withDocQuery(
-    build
-      ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
-      : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
+  return at(
+    withDocQuery(
+      build
+        ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
+        : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
+    ),
   );
 }
 function showNewPicture(pageBox, page) {
@@ -17757,10 +17793,10 @@ function isPdfLibrary(value) {
 }
 async function importPdfLibrary() {
   if (VECTOR_PDF.lib) return VECTOR_PDF.lib;
-  const loaded = await import('/vendor/pdfjs/pdf.min.mjs?v=' + PDFJS_VERSION);
+  const loaded = await import(at('/vendor/pdfjs/pdf.min.mjs?v=' + PDFJS_VERSION));
   if (!isPdfLibrary(loaded))
     throw new Error('pdf.js did not load as a module with getDocument and GlobalWorkerOptions');
-  loaded.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
+  loaded.GlobalWorkerOptions.workerSrc = at('/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION);
   return loaded;
 }
 class PdfUnanswered extends Error {}
@@ -17794,7 +17830,7 @@ async function loadPdfBuild(
   signal,
 ) {
   const data = await fetchPdf(
-      withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey),
+      at(withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey)),
       signal,
     ),
     bytes = data.length;
@@ -20307,7 +20343,7 @@ function loadTexRenderer() {
 async function fetchTexRenderer() {
   let katexModule = null;
   try {
-    katexModule = await import('/vendor/katex/katex.mjs?v=' + KATEX_VERSION);
+    katexModule = await import(at('/vendor/katex/katex.mjs?v=' + KATEX_VERSION));
   } catch (error) {
     return null;
   }
@@ -20325,7 +20361,7 @@ function loadTexStyle() {
   return new Promise((resolve) => {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = '/vendor/katex/katex.css?v=' + KATEX_VERSION;
+    link.href = at('/vendor/katex/katex.css?v=' + KATEX_VERSION);
     link.onload = () => resolve(true);
     link.onerror = () => {
       link.remove();
@@ -21461,7 +21497,7 @@ function renderDiagram(code) {
   return new Promise((resolve) => {
     let worker;
     try {
-      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module', name: 'ready' });
+      worker = new Worker(at('/vendor/mermaid/worker.mjs'), { type: 'module', name: 'ready' });
     } catch {
       resolve({ error: 'unavailable' });
       return;
@@ -21714,7 +21750,7 @@ function bindPictures(
     const item = side?.images?.find((ref) => ref.line === line && ref.path === box.dataset.path);
     if (item && known.has(item.path) && item.status !== 'asset_unreadable') box.dataset.blob = item.oid || item.status;
     if (item?.status === 'ok' && item.oid && Number.isSafeInteger(item.ref)) {
-      image.dataset.revisionSrc = '/api/revision-asset' + query + '&side=' + phase + '&ref=' + item.ref;
+      image.dataset.revisionSrc = at('/api/revision-asset' + query + '&side=' + phase + '&ref=' + item.ref);
     } else {
       missing = true;
       box.dataset.reason =
@@ -22002,7 +22038,7 @@ function parseMarkdown(text) {
     let worker = MARKDOWN_WORKER;
     try {
       if (!worker) {
-        const started = new Worker('/md-parse.mjs', { type: 'module' });
+        const started = new Worker(at('/md-parse.mjs'), { type: 'module' });
         worker = MARKDOWN_WORKER = started;
         worker.onmessage = (message) => {
           const job = MARKDOWN_JOB;
@@ -22147,7 +22183,7 @@ function isImagePath(path) {
   return !!match && IMAGE_SUFFIXES.includes(match[1].toLowerCase());
 }
 function assetUrl(doc, path) {
-  return '/api/asset?doc=' + encodeURIComponent(String(doc || '')) + '&path=' + encodeURIComponent(path);
+  return at('/api/asset?doc=' + encodeURIComponent(String(doc || '')) + '&path=' + encodeURIComponent(path));
 }
 function imageSource(
   raw,
@@ -23508,7 +23544,7 @@ function parseApart(parser, text) {
     let worker = parser.worker;
     try {
       if (!worker) {
-        const started = new Worker('/md-parse.mjs', { type: 'module' });
+        const started = new Worker(at('/md-parse.mjs'), { type: 'module' });
         worker = parser.worker = started;
         worker.onmessage = (message) => {
           const job = parser.job;
@@ -26009,7 +26045,7 @@ async function moreRows(docKey, limit, retry) {
 }
 function readSeenRecords() {
   try {
-    const stored = JSON.parse(localStorage.getItem('limnRevSeen') || '{}');
+    const stored = JSON.parse(localStorage.getItem(own('limnRevSeen')) || '{}');
     return isRecord(stored) ? stored : {};
   } catch (error) {
     return {};
@@ -26055,7 +26091,7 @@ function leaveRevisions() {
     at: pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
   };
   try {
-    localStorage.setItem('limnRevSeen', JSON.stringify(all));
+    localStorage.setItem(own('limnRevSeen'), JSON.stringify(all));
   } catch (error) {}
 }
 window.addEventListener('pagehide', () => {
@@ -26144,7 +26180,7 @@ function renderRevisionOverlay() {
   box.style.setProperty('--ov-cap', Math.round(widest * POINT_PX) + 'px');
   const side = (image, build, className, alt, none) =>
     image && build
-      ? html`<img class="${className}" loading="lazy" draggable="false" alt="${alt}" src="${withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(image.name))}">`
+      ? html`<img class="${className}" loading="lazy" draggable="false" alt="${alt}" src="${at(withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(image.name)))}">`
       : html`<span class="ov-none ${className}">${none}</span>`;
   for (const page of pages) {
     const pageBox = document.createElement('div');
@@ -26584,14 +26620,16 @@ async function loadRevisionPdf(id, seq, docKey) {
     findElement(warningBox, 'pre', HTMLPreElement).textContent = serverLines(warnings.join('\n'));
     warningBox.open = false;
     statusBox.textContent = '비교 PDF를 읽는 중입니다.';
-    const response = await fetch(withDocQuery('/api/revision-pdf?commit=' + encodeURIComponent(id) + query, docKey));
+    const response = await fetch(
+      at(withDocQuery('/api/revision-pdf?commit=' + encodeURIComponent(id) + query, docKey)),
+    );
     if (!response.ok)
       throw new Error(translateTemplate('비교 PDF를 열지 못했습니다 (HTTP {status}).', { status: response.status }));
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (!revisionCurrent(seq, docKey, id)) return;
     const lib = VECTOR_PDF.lib || (await importPdfLibrary());
     if (!revisionCurrent(seq, docKey, id)) return;
-    lib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
+    lib.GlobalWorkerOptions.workerSrc = at('/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION);
     const loading = lib.getDocument({
       data: bytes,
       isEvalSupported: false,
@@ -28031,14 +28069,14 @@ function readDraft(key) {
   const unstored = UNSTORED$1.get(key);
   if (unstored !== undefined) return unstored;
   try {
-    return sessionStorage.getItem(key);
+    return sessionStorage.getItem(own(key));
   } catch (error) {
     return null;
   }
 }
 function writeDraft(key, value) {
   try {
-    sessionStorage.setItem(key, value);
+    sessionStorage.setItem(own(key), value);
     UNSTORED$1.delete(key);
   } catch (error) {
     UNSTORED$1.set(key, value);
@@ -28047,7 +28085,7 @@ function writeDraft(key, value) {
 function removeDraft(key) {
   UNSTORED$1.delete(key);
   try {
-    sessionStorage.removeItem(key);
+    sessionStorage.removeItem(own(key));
   } catch (error) {}
 }
 function sentKey() {
@@ -31522,7 +31560,7 @@ ${canConfirmReview() ? '' : html`<div class="dim review-access">${confirmAccessT
   const body = editing
     ? html`${comment('')}<div class="edit-slot"></div>${metadata}`
     : html`${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no"${noteEdit}>${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}\
-${suggestView(pin)}${metadata}`)}<div class="acts">${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin), pair)}</div>`;
+${suggestView(pin)}${metadata}`)}<div class="acts">${agentButton(pin.id)}${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin), pair)}</div>`;
   return html`<div class="pin card${pin.stale || isElementLost(pin) ? ' st' : ''}${claimed ? ' claimed' : ''}${editing ? ' editing' : ''}${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}${body}</div>`;
 }
 function cardActs(claimed, compact, canDrop = true, verdict = false, pair = null) {
@@ -31541,6 +31579,11 @@ function cardActs(claimed, compact, canDrop = true, verdict = false, pair = null
     pair: pairButton(pair),
   };
   return html`${(compact ? (['drop', 'edit', 'unclaim', 'reply', 'pair', 'close']) : (['view', 'pair', 'edit', 'reply', 'unclaim', 'drop', 'close'])).map((name) => buttons[name])}`;
+}
+function agentButton(id) {
+  if (!BASE || isViewer()) return '';
+  const request = translateTemplate('{url} 의 {n}번 핀을 처리해 줘', { url: window.location.origin + at('/'), n: id });
+  return html`<button class="btn-sm b-ask" data-copy="${request}" aria-label="에이전트에 부탁" data-tip="이 핀을 처리해 달라는 말을 이 논문의 주소와 함께 복사합니다. 에이전트와의 채팅창에 붙이세요">${lucideIcon('bot')}</button>`;
 }
 function pairButton(pair) {
   if (!pair) return '';
@@ -32592,7 +32635,7 @@ async function pageSamples(build, name) {
     timer = window.setTimeout(() => reject(new Error('page image is late')), 1800);
   });
   try {
-    image.src = withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(name));
+    image.src = at(withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(name)));
     await Promise.race([image.decode(), late]);
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = gridSize;
@@ -33524,7 +33567,7 @@ function unsentReplies() {
   if (UNSTORED) return new Map(UNSTORED);
   const replies = new Map();
   try {
-    const stored = JSON.parse(localStorage.getItem(UNSENT_KEY) || '{}');
+    const stored = JSON.parse(localStorage.getItem(own(UNSENT_KEY)) || '{}');
     for (const [key, value] of Object.entries(isRecord(stored) ? stored : {})) {
       const reply = unsentReply(value);
       if (reply && Date.now() - reply.at < UNSENT_DAYS * 86400000) replies.set(key, reply);
@@ -33536,8 +33579,8 @@ function changeUnsent(change) {
   const replies = unsentReplies();
   change(replies);
   try {
-    if (replies.size) localStorage.setItem(UNSENT_KEY, JSON.stringify(Object.fromEntries(replies)));
-    else localStorage.removeItem(UNSENT_KEY);
+    if (replies.size) localStorage.setItem(own(UNSENT_KEY), JSON.stringify(Object.fromEntries(replies)));
+    else localStorage.removeItem(own(UNSENT_KEY));
     UNSTORED = null;
   } catch (error) {
     UNSTORED = replies;
@@ -36425,7 +36468,7 @@ let NOTIFY_CURSOR_MEM = null;
 function notifyCursor() {
   let stored = NaN;
   try {
-    stored = parseInt(localStorage.getItem('pinNotifyCursor') || '', 10);
+    stored = parseInt(localStorage.getItem(own('pinNotifyCursor')) || '', 10);
   } catch (error) {}
   const remembered = NOTIFY_CURSOR_MEM;
   return isNaN(stored) ? remembered : remembered !== null && remembered > stored ? remembered : stored;
@@ -36437,7 +36480,7 @@ function setNotifyCursor(cursor) {
 function putNotifyCursor(cursor) {
   NOTIFY_CURSOR_MEM = cursor;
   try {
-    localStorage.setItem('pinNotifyCursor', String(cursor));
+    localStorage.setItem(own('pinNotifyCursor'), String(cursor));
   } catch (error) {}
 }
 function notifyQuery() {
@@ -36504,7 +36547,7 @@ async function notifyShow(event) {
     const registration = WORKER_REGISTRATION || (await navigator.serviceWorker.ready);
     await registration.showNotification(shown.title, {
       body: shown.body,
-      tag: 'pin-' + event.pin,
+      tag: 'pin-' + event.pin + BASE,
       icon: (
         findMaybe(document, 'link[rel=apple-touch-icon]', HTMLLinkElement) ||
         findMaybe(document, 'link[rel=icon]', HTMLLinkElement)
@@ -36514,7 +36557,7 @@ async function notifyShow(event) {
       data: {
         pin: event.pin,
         doc: event.doc,
-        url: '/#doc=' + encodeURIComponent(event.doc || '') + '&pin=' + event.pin,
+        url: at('/#doc=' + encodeURIComponent(event.doc || '') + '&pin=' + event.pin),
       },
     });
   } catch (err) {}
@@ -36614,7 +36657,7 @@ function notifyHandle(meta) {
 async function notifyRegister() {
   if (!notifySupported()) return null;
   try {
-    WORKER_REGISTRATION = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    WORKER_REGISTRATION = await navigator.serviceWorker.register(at('/sw.js'), { scope: at('/') });
     return WORKER_REGISTRATION;
   } catch (error) {
     return null;
@@ -36779,20 +36822,29 @@ const labels = {
   status: '상태 다시 확인',
 };
 
-function displayUpdate(message, action = '', notes = false) {
+function updateParts() {
   const panel = $('#update-panel'),
-    check = $('#update-check');
+    check = $('#update-check'),
+    version = $('#update-version'),
+    text = $('#update-message'),
+    cancel = $('#update-cancel'),
+    link = $('#update-notes');
+  return panel && check && version && text && cancel && link ? { panel, check, version, text, cancel, link } : null;
+}
+function displayUpdate(message, action = '', notes = false) {
+  const parts = updateParts();
+  if (!parts) return;
+  const { panel, check, version, text, cancel, link } = parts;
   panel.hidden = false;
   check.setAttribute('aria-expanded', 'true');
   check.disabled = busy;
   if ($('#more').dataset.group === 'settings') $('#more-content').scrollTop = 0;
-  $('#update-version').textContent = offer?.latest
+  version.textContent = offer?.latest
     ? offer.latest === offer.current || offer.status === 'current'
       ? 'v' + offer.current
       : 'v' + offer.current + ' → v' + offer.latest
     : '';
-  $('#update-message').textContent = message;
-  const cancel = $('#update-cancel');
+  text.textContent = message;
   nextStep?.remove();
   nextStep = null;
   if (action && offer?.ticket) {
@@ -36806,7 +36858,6 @@ function displayUpdate(message, action = '', notes = false) {
   }
   cancel.hidden = busy;
   cancel.textContent = translate(action === 'install' ? '취소' : '돌아가기');
-  const link = $('#update-notes');
   link.hidden = !notes || !offer?.latest;
   if (!link.hidden && offer?.latest)
     link.href = 'https://github.com/dartworklabs/limn/releases/tag/v' + encodeURIComponent(offer.latest);
@@ -36884,15 +36935,16 @@ async function pollInstall() {
 }
 
 async function updateAction(action, draft, reload) {
-  if (busy) return;
+  const parts = updateParts();
+  if (busy || !parts) return;
   if (action === 'update-cancel') {
     if (nextStep?.id === 'update-install') {
       showOffer();
       nextStep?.focus();
     } else {
-      $('#update-panel').hidden = true;
-      $('#update-check').setAttribute('aria-expanded', 'false');
-      $('#update-check').focus();
+      parts.panel.hidden = true;
+      parts.check.setAttribute('aria-expanded', 'false');
+      parts.check.focus();
     }
     return;
   }
@@ -36914,7 +36966,7 @@ async function updateAction(action, draft, reload) {
     }
     busy = false;
     showOffer();
-    if ($('#more').open && $('#more').dataset.group === 'settings') $('#update-cancel').focus({ preventScroll: true });
+    if ($('#more').open && $('#more').dataset.group === 'settings') parts.cancel.focus({ preventScroll: true });
     return;
   }
   if (!offer?.ticket || action !== nextStep?.dataset.act) return;
@@ -36936,7 +36988,7 @@ async function updateAction(action, draft, reload) {
       }),
       'install',
     );
-    $('#update-cancel').focus();
+    parts.cancel.focus();
     return;
   }
   if (action !== 'update-install' || nextStep?.id !== 'update-install') return;
@@ -36966,7 +37018,7 @@ function draftStorageKey() {
 }
 function readAllDrafts() {
   try {
-    const stored = JSON.parse(sessionStorage.getItem(draftStorageKey()) || 'null');
+    const stored = JSON.parse(sessionStorage.getItem(own(draftStorageKey())) || 'null');
     return isRecord(stored) && stored.v === DRAFT_VERSION && isRecord(stored.d) ? stored.d : {};
   } catch (error) {
     return {};
@@ -36975,8 +37027,8 @@ function readAllDrafts() {
 function saveAllDrafts(drafts) {
   try {
     if (Object.keys(drafts).length)
-      sessionStorage.setItem(draftStorageKey(), JSON.stringify({ v: DRAFT_VERSION, d: drafts }));
-    else sessionStorage.removeItem(draftStorageKey());
+      sessionStorage.setItem(own(draftStorageKey()), JSON.stringify({ v: DRAFT_VERSION, d: drafts }));
+    else sessionStorage.removeItem(own(draftStorageKey()));
   } catch (error) {}
 }
 function reasonDraftKey(doc, id) {
@@ -39689,7 +39741,7 @@ async function clearReason() {
   const old = session.base,
     target = reasonTargetName(session),
     word = verdictLabel(session.key),
-    url = '/api/pins/' + session.id + '/edit',
+    source = 'POST /api/pins/' + session.id + '/edit reason',
     options = { id: session.id, intent: 'reason', silent: true, expect: [409] };
   const go = async () => {
     try {
@@ -39740,7 +39792,7 @@ async function clearReason() {
   const result = await clearing;
   session.writing = null;
   if (result === 'ok') {
-    sourceOk('POST ' + url + ' reason');
+    sourceOk(source);
     dropDraft(session.doc, session.id);
     if (REASON_SESSION === session) closeReasonPopover(true);
     lineNote(
@@ -41981,7 +42033,7 @@ function offDb() {
   return new Promise((resolve) => {
     let request;
     try {
-      request = indexedDB.open(OFF_DB, 2);
+      request = indexedDB.open(own(OFF_DB), 2);
     } catch (error) {
       resolve(null);
       return;
@@ -42308,7 +42360,8 @@ async function offlineWorker() {
   if (!('serviceWorker' in navigator)) return null;
   try {
     return (
-      WORKER_REGISTRATION || setWorkerRegistration(await navigator.serviceWorker.register('/sw.js', { scope: '/' }))
+      WORKER_REGISTRATION ||
+      setWorkerRegistration(await navigator.serviceWorker.register(at('/sw.js'), { scope: at('/') }))
     );
   } catch (error) {
     return null;
@@ -42378,7 +42431,7 @@ async function offlineAdopt() {
       .getEntries()
       .filter((entry) => entry instanceof PerformanceResourceTiming && !entry.workerStart)
       .map((entry) => new URL(entry.name, window.location.href))
-      .filter((address) => address.origin === window.location.origin && !address.pathname.startsWith('/api/'))
+      .filter((address) => address.origin === window.location.origin && !address.pathname.startsWith(at('/api/')))
       .map((address) => address.href);
     if (urls.length) worker.postMessage({ type: 'adopt', urls });
   }).observe({ type: 'resource', buffered: true });
@@ -42390,8 +42443,8 @@ function offlineUrls() {
       const address = new URL(entry.name, window.location.href);
       if (
         address.origin === window.location.origin &&
-        !address.pathname.startsWith('/api/') &&
-        address.pathname !== '/sw.js'
+        !address.pathname.startsWith(at('/api/')) &&
+        address.pathname !== at('/sw.js')
       )
         out.add(address.href);
     });
@@ -42406,10 +42459,15 @@ function offlineDocFiles(
     out = [];
   if (!meta || !build) return out;
   out.push(
-    withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(meta.built_at || ''), docName),
+    at(
+      withDocQuery(
+        '/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(meta.built_at || ''),
+        docName,
+      ),
+    ),
   );
   (meta.pages || []).forEach((page) =>
-    out.push(withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name), docName)),
+    out.push(at(withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name), docName))),
   );
   return out;
 }
@@ -42840,7 +42898,7 @@ async function offlineFollow() {
   try {
     const locks = typeof navigator !== 'undefined' && navigator.locks;
     if (locks && typeof locks.request === 'function')
-      await locks.request(OFF_LOCK, { ifAvailable: true }, (lock) => (lock ? offFollowRun() : undefined));
+      await locks.request(own(OFF_LOCK), { ifAvailable: true }, (lock) => (lock ? offFollowRun() : undefined));
     else await offFollowRun();
   } catch (error) {
   } finally {
@@ -48295,12 +48353,12 @@ function keepSideSpot(doc, spot) {
   SIDE_SPOTS.set(doc, spot);
   try {
     const numbersAlone = (field, value) => (field === 'lines' ? undefined : value);
-    sessionStorage.setItem('splitDocView', JSON.stringify(Array.from(SIDE_SPOTS.entries()), numbersAlone));
+    sessionStorage.setItem(own('splitDocView'), JSON.stringify(Array.from(SIDE_SPOTS.entries()), numbersAlone));
   } catch (error) {}
 }
 function loadSideSpots() {
   try {
-    const kept = JSON.parse(sessionStorage.getItem('splitDocView') || '[]');
+    const kept = JSON.parse(sessionStorage.getItem(own('splitDocView')) || '[]');
     if (!Array.isArray(kept)) return;
     for (const entry of kept) {
       if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue;
@@ -48495,11 +48553,13 @@ function applyOrientation() {
 
 function sidePageSrc(meta, page, doc) {
   const build = meta.pages_build;
-  return withDocQuery(
-    build
-      ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
-      : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
-    doc,
+  return at(
+    withDocQuery(
+      build
+        ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
+        : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
+      doc,
+    ),
   );
 }
 function sideWidths(meta) {

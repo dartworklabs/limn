@@ -1,4 +1,5 @@
 /** Draw visible Mermaid fences one at a time. Source lines remain the authority for picks and diffs. */
+import { at } from '../platform/base.ts';
 import { findAll, findMaybe, stopWatching } from '../platform/dom.ts';
 import { translate } from '../platform/i18n.ts';
 import { figureButton, pairFigures, enlargeButton } from './view-figures.ts';
@@ -31,7 +32,7 @@ function renderDiagram(code: string): Promise<DiagramResult> {
   return new Promise((resolve) => {
     let worker: Worker;
     try {
-      worker = new Worker('/vendor/mermaid/worker.mjs', { type: 'module', name: 'ready' }); // told when its code is there
+      worker = new Worker(at('/vendor/mermaid/worker.mjs'), { type: 'module', name: 'ready' }); // told when its code is there
     } catch {
       resolve({ error: 'unavailable' });
       return;

@@ -311,17 +311,23 @@ interface PageElements {
   'trash-link': HTMLButtonElement;
   'trash-list': HTMLDivElement;
   'trash-note': HTMLParagraphElement;
+  'vec-chip': HTMLSpanElement;
+  'view-manuscript': HTMLButtonElement;
+  'view-revisions': HTMLButtonElement;
+  'view-switch': HTMLDivElement;
+  'view-zoom': HTMLSpanElement;
+}
+
+// Elements of a part only one kind of viewer has, by id: one reached under a base path (platform/base.ts), or
+// one at its origin's root. The server leaves the other kind's out of the page.
+interface PartElements {
+  'nav-papers': HTMLAnchorElement;
   'update-cancel': HTMLButtonElement;
   'update-check': HTMLButtonElement;
   'update-message': HTMLParagraphElement;
   'update-notes': HTMLAnchorElement;
   'update-panel': HTMLDivElement;
   'update-version': HTMLElement;
-  'vec-chip': HTMLSpanElement;
-  'view-manuscript': HTMLButtonElement;
-  'view-revisions': HTMLButtonElement;
-  'view-switch': HTMLDivElement;
-  'view-zoom': HTMLSpanElement;
 }
 
 // Elements viewer markup makes at run time, present only in some states, by id, with the class every
@@ -342,10 +348,11 @@ interface LiveElements {
   'split-pair': HTMLButtonElement;
 }
 
-// $ of js/platform/dom.ts: a fixed element by its id is its own class and present; a live one may be missing;
-// any other selector may match nothing or an element of any kind.
+// $ of js/platform/dom.ts: a fixed element by its id is its own class and present; a part's or a live one may be
+// missing; any other selector may match nothing or an element of any kind.
 interface PageLookup {
   <Id extends keyof PageElements>(selector: `#${Id}`): PageElements[Id];
+  <Id extends keyof PartElements>(selector: `#${Id}`): PartElements[Id] | null;
   <Id extends keyof LiveElements>(selector: `#${Id}`): LiveElements[Id] | null;
   (selector: string): Element | null;
 }

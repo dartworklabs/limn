@@ -5,6 +5,7 @@
 // the keys and the panel name the page that line is on while any of it is. gap: with the edge in the space above that
 // page (frac 0), how far under it the page's top stands. y and h: where that page's top stood under the scroller's top
 // and its height, so restoreAnchor can tell a re-fit that moved nothing.
+import { at } from '../platform/base.ts';
 import {
   BUILD_ERR_BY,
   DOC,
@@ -172,8 +173,8 @@ function showBuildErr(build: BuildStatus, say?: boolean) {
 // forced (api's source is the method and URL). A failed [PDF 재빌드] says itself under its own; an answered one clears
 // it, and so does a later build of that document, which refreshDoc shows.
 function rebuildSources(doc: string | null): string[] {
-  return ['/api/rebuild?async=1', '/api/rebuild?async=1&force=1'].map(
-    (url) => 'POST ' + withDocQuery(url, doc || undefined),
+  return ['POST /api/rebuild?async=1', 'POST /api/rebuild?async=1&force=1'].map((source) =>
+    withDocQuery(source, doc || undefined),
   );
 }
 // The title of a build's failure (fail) or its LaTeX errors (ok_errors), with the pull's line: the error panel's, and
@@ -204,7 +205,7 @@ function syncBuildErrChip() {
 function downloadPdf() {
   if (!META || !META.pages_build) return;
   const link = document.createElement('a');
-  link.href = withDocQuery('/pdf?build=' + encodeURIComponent(META.pages_build) + '&download=1');
+  link.href = at(withDocQuery('/pdf?build=' + encodeURIComponent(META.pages_build) + '&download=1'));
   link.download = '';
   link.hidden = true;
   document.body.appendChild(link);

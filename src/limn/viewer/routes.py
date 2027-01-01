@@ -149,7 +149,7 @@ def get(request: GetRequest, app: ViewerShellApp) -> Reply | None:
         if not script:
             raise HTTPError(404, "없는 경로입니다: %s" % path, reason="not_found")
         if query_first(request.query, "v", _script_key(script)) != _script_key(script):
-            return page_again()
+            return page_again(app.viewer().base)
         return _text_file(script.encode(), "text/javascript; charset=utf-8", "no-cache")
     if path == "/md-parse.mjs":
         worker = app.viewer().md_worker

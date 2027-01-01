@@ -117,6 +117,11 @@ class FrontSettings(Protocol):
         """The language of a page for a browser that names none."""
         ...
 
+    @property
+    def base(self) -> str:
+        """The path the browser reaches this listener's pages under, "" at the root."""
+        ...
+
 
 class FrontGuards(Protocol):
     """The checks of a listener, from a request's headers to whether its sender comes in."""
@@ -560,7 +565,7 @@ class GuardedHandler(BaseHTTPRequestHandler):
                 case dict() as asked:
                     pass
             lang = page_lang(self.headers, asked, self._front().settings().ui_lang)
-            page = error_page_html(e, lang, self._front().messages())
+            page = error_page_html(e, lang, self._front().messages(), self._front().settings().base)
             return self._send(
                 e.code,
                 page.encode("utf-8"),

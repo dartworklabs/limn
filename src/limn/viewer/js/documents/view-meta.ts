@@ -115,7 +115,8 @@ function confirmAccessText() {
 // signed in, the stale and sync badges and the pins.md help text; the rebuild button is hidden unless the document
 // builds from source. Reads META only and sends nothing.
 function drawMeta() {
-  $('#update-check').hidden = !isHuman();
+  const update = $('#update-check'); // not on a server of several papers, which is updated as one
+  if (update) update.hidden = !isHuman();
   const meta = knownMeta();
   document.body.classList.toggle('no-rebuild', !buildsFromSource(meta.kind));
   $('#view-revisions').hidden = !hasChangesView(meta.kind);

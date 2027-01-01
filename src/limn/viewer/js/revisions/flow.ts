@@ -1,4 +1,5 @@
 // ------------------------------------------------ The changes view (docs/handbook/viewer.md §변경 보기)
+import { at, own } from '../platform/base.ts';
 import { DOC, LAYOUT, META, SWITCHSEQ, findAnyPin, paragraphWords } from '../app/state.ts';
 import { reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
@@ -807,7 +808,7 @@ async function moreRows(docKey: string | null, limit: number, retry?: () => void
 // written.
 function readSeenRecords(): Record<string, unknown> {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem('limnRevSeen') || '{}');
+    const stored: unknown = JSON.parse(localStorage.getItem(own('limnRevSeen')) || '{}');
     return isRecord(stored) ? stored : {};
   } catch (error) {
     return {};
@@ -859,7 +860,7 @@ function leaveRevisions() {
     at: pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
   };
   try {
-    localStorage.setItem('limnRevSeen', JSON.stringify(all));
+    localStorage.setItem(own('limnRevSeen'), JSON.stringify(all));
   } catch (error) {}
 }
 window.addEventListener('pagehide', () => {
@@ -975,7 +976,7 @@ function renderRevisionOverlay() {
   box.style.setProperty('--ov-cap', Math.round(widest * POINT_PX) + 'px');
   const side = (image: { name: string } | null, build: string | null, className: string, alt: string, none: string) =>
     image && build
-      ? html`<img class="${className}" loading="lazy" draggable="false" alt="${alt}" src="${withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(image.name))}">`
+      ? html`<img class="${className}" loading="lazy" draggable="false" alt="${alt}" src="${at(withDocQuery('/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(image.name)))}">`
       : html`<span class="ov-none ${className}">${none}</span>`;
   for (const page of pages) {
     const pageBox = document.createElement('div');
@@ -1470,14 +1471,16 @@ async function loadRevisionPdf(id: string, seq: number, docKey: string | null) {
     findElement(warningBox, 'pre', HTMLPreElement).textContent = serverLines(warnings.join('\n'));
     warningBox.open = false;
     statusBox.textContent = '비교 PDF를 읽는 중입니다.';
-    const response = await fetch(withDocQuery('/api/revision-pdf?commit=' + encodeURIComponent(id) + query, docKey));
+    const response = await fetch(
+      at(withDocQuery('/api/revision-pdf?commit=' + encodeURIComponent(id) + query, docKey)),
+    );
     if (!response.ok)
       throw new Error(translateTemplate('비교 PDF를 열지 못했습니다 (HTTP {status}).', { status: response.status }));
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (!revisionCurrent(seq, docKey, id)) return;
     const lib = VECTOR_PDF.lib || (await importPdfLibrary());
     if (!revisionCurrent(seq, docKey, id)) return;
-    lib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
+    lib.GlobalWorkerOptions.workerSrc = at('/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION);
     const loading = lib.getDocument({
       data: bytes,
       isEvalSupported: false,

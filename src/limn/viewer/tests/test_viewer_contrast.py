@@ -383,6 +383,7 @@ NOT_WALKED: dict[str, tuple[float | None, str]] = {
     "body.lay-narrow #bar1 #btn-pos .ic": (ICON, "the phone tool bar's location icon"),
     "body.doc-header #bar1 #btn-more": (ICON, "the desktop tool bar's [보기 도구], an icon button"),
     # text: held to 4.5:1 on the surfaces
+    "#nav-papers": (TEXT, "the way back to the papers stands only under a base path: the walk opens none"),
     ".md-wait, .md-note": (
         TEXT,
         "the Markdown surface's line while its source is read, and its notice past the byte or line limit",

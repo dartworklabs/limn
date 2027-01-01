@@ -2,6 +2,7 @@
 // goes out behind an undo, and the page that sent it may be closed, or may get no answer, before anyone learns whether
 // it arrived. Its text stays in localStorage meanwhile, so that a page opened later can say what was not sent and give
 // it back. Only the browser it was written in has it, and only the login that wrote it is shown it.
+import { own } from '../platform/base.ts';
 import { DROPPED, META, findAnyPin } from '../app/state.ts';
 import { API_WAIT } from '../platform/api.ts';
 import { NOTICE_HOLD_MAX, NOTICE_MS } from '../platform/notices.ts';
@@ -66,7 +67,7 @@ function unsentReplies(): Map<string, UnsentReply> {
   if (UNSTORED) return new Map(UNSTORED);
   const replies = new Map<string, UnsentReply>();
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(UNSENT_KEY) || '{}');
+    const stored: unknown = JSON.parse(localStorage.getItem(own(UNSENT_KEY)) || '{}');
     for (const [key, value] of Object.entries(isRecord(stored) ? stored : {})) {
       const reply = unsentReply(value);
       if (reply && Date.now() - reply.at < UNSENT_DAYS * 86400000) replies.set(key, reply);
@@ -79,8 +80,8 @@ function changeUnsent(change: (replies: Map<string, UnsentReply>) => void) {
   const replies = unsentReplies();
   change(replies);
   try {
-    if (replies.size) localStorage.setItem(UNSENT_KEY, JSON.stringify(Object.fromEntries(replies)));
-    else localStorage.removeItem(UNSENT_KEY);
+    if (replies.size) localStorage.setItem(own(UNSENT_KEY), JSON.stringify(Object.fromEntries(replies)));
+    else localStorage.removeItem(own(UNSENT_KEY));
     UNSTORED = null;
   } catch (error) {
     UNSTORED = replies;

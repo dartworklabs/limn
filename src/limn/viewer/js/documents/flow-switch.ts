@@ -1,5 +1,6 @@
 // ---------------- Switching documents - the navigation sheet, remembered view positions
 // (docs/handbook/domain.md §여러 문서)
+import { own } from '../platform/base.ts';
 import {
   DOC,
   DONE_ALL,
@@ -406,14 +407,14 @@ function saveViews() {
   if (multiDoc()) {
     try {
       const numbersAlone = (field: string, value: unknown) => (field === 'lines' ? undefined : value);
-      sessionStorage.setItem('pinDocView', JSON.stringify(Array.from(VIEW_BY.entries()), numbersAlone));
+      sessionStorage.setItem(own('pinDocView'), JSON.stringify(Array.from(VIEW_BY.entries()), numbersAlone));
     } catch (error) {}
   }
 }
 function loadViews() {
   if (!multiDoc()) return;
   try {
-    const kept: unknown = JSON.parse(sessionStorage.getItem('pinDocView') || '[]');
+    const kept: unknown = JSON.parse(sessionStorage.getItem(own('pinDocView')) || '[]');
     if (Array.isArray(kept))
       kept.forEach((entry: unknown) => {
         if (!Array.isArray(entry)) return;

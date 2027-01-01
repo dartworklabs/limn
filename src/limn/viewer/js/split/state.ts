@@ -1,6 +1,7 @@
 // ------------------------------------------------ Side by side: its state
 // The side pane (docs/handbook/viewer.md §나란히 보기) keeps its own document, its own scale and its own reading spots; it
 // never writes the main pane's (DOC, META, PAGE_SCALE, VIEW_BY).
+import { own } from '../platform/base.ts';
 import { isRecord } from '../platform/tables.ts';
 import { SPLIT_ORIENT } from '../app/rules-tables.ts';
 import { SPLIT_SHARE } from './rules.ts';
@@ -88,13 +89,13 @@ function keepSideSpot(doc: string, spot: SideSpot) {
   SIDE_SPOTS.set(doc, spot);
   try {
     const numbersAlone = (field: string, value: unknown) => (field === 'lines' ? undefined : value);
-    sessionStorage.setItem('splitDocView', JSON.stringify(Array.from(SIDE_SPOTS.entries()), numbersAlone));
+    sessionStorage.setItem(own('splitDocView'), JSON.stringify(Array.from(SIDE_SPOTS.entries()), numbersAlone));
   } catch (error) {}
 }
 // Reads the spots kept by an earlier load of this tab: a spot of another shape is left out.
 function loadSideSpots() {
   try {
-    const kept: unknown = JSON.parse(sessionStorage.getItem('splitDocView') || '[]');
+    const kept: unknown = JSON.parse(sessionStorage.getItem(own('splitDocView')) || '[]');
     if (!Array.isArray(kept)) return;
     for (const entry of kept) {
       if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue;

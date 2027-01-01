@@ -2261,7 +2261,7 @@ class WorkerDrop(unittest.TestCase):
         js = (
             r"""
         const L={},store=new Map(),O='http://h';
-        globalThis.self={location:{origin:O},addEventListener:function(t,f){L[t]=f;},skipWaiting:function(){},clients:{claim:function(){}}};
+        globalThis.self={location:{origin:O,pathname:'/sw.js'},addEventListener:function(t,f){L[t]=f;},skipWaiting:function(){},clients:{claim:function(){}}};
         globalThis.caches={open:function(){return Promise.resolve({delete:function(r){return Promise.resolve(store.delete(r.url));}});}};
         ['/','/vendor/pdfjs/pdf.min.mjs?v=1','/pdf?build=B1&v=t&doc=main','/pages/B1/page-1.png?doc=main','/pages/B2/page-1.png?doc=main']
           .forEach(function(u){store.set(O+u,1);});

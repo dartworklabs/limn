@@ -4,6 +4,7 @@
 // on --allow, a transition view of two columns. Drawn only for an owner (access/flow.ts): a control that a row, or a
 // role, may not use is not drawn at all - it is not hidden, since a hidden button would stay in the document.
 // Everything is drawn from the last GET /api/access answer (access/state.ts ACCESS); nothing here sends a request.
+import { BASE } from '../platform/base.ts';
 import { Html, html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
 import { $, findAll, findMaybe } from '../platform/dom.ts';
@@ -477,6 +478,10 @@ function drawShell(view: AccessView) {
   setHtml($('#m-access-host'), entryButton(view));
   if (!findMaybe(document, '#access-body', HTMLElement)) setHtml($('#access'), dialogFrame());
 }
+/** What a change here reaches where one server holds several papers (BASE): all of them, since they share one list. */
+function everyPaperNote(): Html | null {
+  return BASE ? html`<p class="acc-note">${translate('이 서버의 모든 논문에 적용됩니다')}</p>` : null;
+}
 /** Draws the screen from the last answer, each role control as one Tab stop; nothing to draw before the first read. */
 function drawAccess() {
   const view = ACCESS;
@@ -484,7 +489,7 @@ function drawAccess() {
   drawShell(view);
   const body = findMaybe(document, '#access-body', HTMLElement);
   if (!body) return;
-  setHtml(body, screenBody(view));
+  setHtml(body, html`${everyPaperNote()}${screenBody(view)}`);
   findAll(body, '[role=radiogroup]', HTMLElement).forEach(roveSegment);
 }
 

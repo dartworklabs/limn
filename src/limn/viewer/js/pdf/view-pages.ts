@@ -1,4 +1,5 @@
 // ------------------------------------------------ PDF pages: their boxes, scale and zoom, and arriving at one
+import { at } from '../platform/base.ts';
 import {
   PAGE_SCALE,
   LAYOUT,
@@ -35,10 +36,12 @@ import { drawnWidths } from './rules-page-widths.ts';
 function pageSrc(page: PageImage) {
   const meta = knownMeta(),
     build = meta.pages_build;
-  return withDocQuery(
-    build
-      ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
-      : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
+  return at(
+    withDocQuery(
+      build
+        ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
+        : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
+    ),
   );
 }
 /** Shows a page's picture of the build now on screen in its box, in place of an older build's (documents/flow-rebuild.ts). */
