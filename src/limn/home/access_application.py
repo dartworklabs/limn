@@ -11,7 +11,7 @@ from email.message import Message
 from ipaddress import ip_address
 from pathlib import Path
 
-from limn.home.peer_service import of_this_machine, opened_by
+from limn.home.peer_service import of_this_machine
 from limn.home.values import Login, PaperId
 from limn.runtime.config import AccessOptions, UiLang
 from limn.runtime.paths import ACCESS_FILE, PEOPLE_FILE, READERS_FILE
@@ -128,12 +128,11 @@ class HomeAccess:
 
 @dataclass(frozen=True)
 class Callers:
-    """Judges who opened a connection and whose word its headers are. can_tell says whether the kernel names a
-    connection's account, which opened_by reads."""
+    """Judges who opened a connection and whose word its headers are. opened_by reads the account of a connection
+    from the kernel; it is None where the kernel names none."""
 
     options: AccessOptions
-    can_tell: bool
-    opened_by: OpenedBy = opened_by
+    opened_by: OpenedBy | None
 
     def opener(self, client: tuple[str, int], port: int, stands: Callable[[], bool]) -> str:
         """Who opened a connection: this machine's own address when its headers may be believed.
@@ -147,7 +146,7 @@ class Callers:
                 wanted = os.getuid()
             case "trusted-proxy" | "home":
                 return client[0]
-        if not self.can_tell:
+        if self.opened_by is None:
             return client[0] if self.options.auth == "local" else ANOTHER
         account = self.opened_by(client, (LOOPBACK, port))
         return LOOPBACK if account == wanted and stands() else "%s:%s" % (ANOTHER, account)

@@ -475,7 +475,7 @@ To connect an agent, choose **Connect agent** on the page of the home and run th
 the agent works. It keeps a token there and asks whether your agents get the skill in every folder or only in this
 project. The skill follows the version of the home by itself. With `--mcp` the command also prints how to register the
 [MCP](https://modelcontextprotocol.io) server. On Linux without systemd run `limn home run`. On macOS a home runs with
-`--auth local` or behind your own login page (`--auth trusted-proxy`).
+`--auth local`, on a computer that only you log in to, or behind your own login page (`--auth trusted-proxy`).
 
 The handbook has [everything about homes](docs/handbook/home.md) (in Korean).
 

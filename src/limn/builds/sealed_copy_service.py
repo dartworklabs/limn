@@ -169,12 +169,15 @@ class _Copying:
 
     def _link(self, copy: int, here: tuple[str, ...]) -> None:
         """Make the link of the copy for one of the paper, when it leads to something the copy may hold. The paper is
-        not read through it: the copy has its target by the target's own name."""
+        not read through it: the copy has its target by the target's own name. Raises _Changed when the name is a link no
+        more: what it leads to is then itself."""
         try:
             target = Path(os.path.realpath(self.base.joinpath(*here), strict=True))
             folder = stat.S_ISDIR(os.lstat(target).st_mode)
         except OSError:
             return
+        if target == self.base.joinpath(*here):
+            raise _Changed
         if not self.inside(target):
             return
         *above, last = target.relative_to(self.base).parts

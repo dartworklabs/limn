@@ -93,6 +93,17 @@ def test_a_home_of_one_person_believes_their_account_alone(tmp_path: Path, run: 
         assert mine.get("/api/home", None, headers=here).status == 401
 
 
+def test_where_the_kernel_names_no_account_only_a_home_of_one_person_believes(tmp_path: Path, run: Path) -> None:
+    """macOS has no table of connections. What a proxy hands on is not believed there either."""
+    with bench(tmp_path, run, auth="local", local_user=ALICE, opened_by=None) as mine:
+        here = {"Host": "127.0.0.1:%d" % mine.port}
+        assert mine.get("/api/home", None, headers=here).json["me"]["login"] == ALICE
+        assert mine.get("/api/home", None, headers={**here, "X-Forwarded-For": ELSEWHERE}).status == 401
+    (tmp_path / "other").mkdir()
+    with bench(tmp_path / "other", run, opened_by=None) as lab:
+        assert lab.get("/api/home").status == 401
+
+
 def test_who_has_no_identity_cannot_hold_every_connection(home: Bench) -> None:
     """Other accounts of this machine reach the port too. Each has a few connections; people go on meanwhile."""
     home.root = False

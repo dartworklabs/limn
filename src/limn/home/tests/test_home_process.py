@@ -159,8 +159,8 @@ def alone_in(folder: Path) -> Served:
 
 @pytest.fixture
 def folder() -> Iterator[Path]:
-    """A folder whose path is short enough for sockets."""
-    with tempfile.TemporaryDirectory(prefix="lh") as made:
+    """A folder whose path is short enough for sockets; the system's own place for such folders is not on macOS."""
+    with tempfile.TemporaryDirectory(prefix="lh", dir="/tmp") as made:
         yield Path(made)
 
 

@@ -88,7 +88,7 @@ class HomeOptions:
     github_api: str = API
     github: str = GITHUB
     command: Command = python_command
-    opened_by: OpenedBy = opened_by
+    opened_by: OpenedBy | None = opened_by if can_tell() else None
 
 
 @dataclass(frozen=True)
@@ -337,7 +337,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
             lambda: time.localtime().tm_gmtoff // 60,
         )
     )
-    callers = Callers(run.access, can_tell(), options.opened_by)
+    callers = Callers(run.access, options.opened_by)
 
     def left() -> None:
         """End at once what somebody had who was just taken off the list. What cannot be written now is tried again by

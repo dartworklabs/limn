@@ -974,7 +974,12 @@ def test_a_server_that_hangs_can_be_started_again(home: Bench) -> None:
 def test_a_file_whose_name_is_no_text_is_passed_over(home: Bench) -> None:
     """The list of folders is JSON, which cannot hold such a name."""
     folder = home.manuscript("heat")
-    (Path(os.fsdecode(os.fsencode(folder) + b"/\xff.tex"))).write_text(TEX % "odd")
+    try:
+        (Path(os.fsdecode(os.fsencode(folder) + b"/\xff.tex"))).write_text(TEX % "odd")
+    except OSError as error:
+        if error.errno != errno.EILSEQ:
+            raise
+        pytest.skip("this file system takes no such name")
     (Path(os.fsdecode(os.fsencode(home.papers) + b"/\xfe"))).mkdir()
     (Path(os.fsdecode(os.fsencode(home.papers) + b"/\xfe/main.tex"))).write_text(TEX % "odd")
     assert [one["main"] for one in home.get("/api/sources/folders").json["folders"]] == ["main.tex"]

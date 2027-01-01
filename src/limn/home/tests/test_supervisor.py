@@ -6,6 +6,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -111,9 +112,16 @@ class Bench:
 
 
 @pytest.fixture
-def bench(tmp_path: Path) -> Iterator[Bench]:
+def place() -> Iterator[Path]:
+    """A folder whose path is short enough for sockets; pytest's own is too long on macOS."""
+    with tempfile.TemporaryDirectory(prefix="lh") as made:
+        yield Path(made)
+
+
+@pytest.fixture
+def bench(place: Path) -> Iterator[Bench]:
     """A bench whose servers are ended afterwards."""
-    made = Bench(tmp_path)
+    made = Bench(place)
     yield made
     made.supervisor.close()
 
@@ -252,7 +260,7 @@ def test_a_folder_still_held_is_waited_for(bench: Bench) -> None:
     until(lambda: bench.listening("a"))
 
 
-def test_no_server_outlives_a_home_that_is_killed(tmp_path: Path) -> None:
+def test_no_server_outlives_a_home_that_is_killed(place: Path) -> None:
     """SIGKILL leaves the home no time for anything; its servers end all the same."""
     home = textwrap.dedent(
         """
@@ -265,19 +273,19 @@ def test_no_server_outlives_a_home_that_is_killed(tmp_path: Path) -> None:
         """
     )
     path = os.pathsep.join([str(Path(__file__).parent), *sys.path])
-    process = subprocess.Popen([sys.executable, "-c", home, str(tmp_path)], env=dict(os.environ, PYTHONPATH=path))
+    process = subprocess.Popen([sys.executable, "-c", home, str(place)], env=dict(os.environ, PYTHONPATH=path))
     try:
-        until(lambda: (tmp_path / "a" / "pid").exists() and (tmp_path / "a" / "pid").read_text() != "")
-        server = int((tmp_path / "a" / "pid").read_text())
+        until(lambda: (place / "a" / "pid").exists() and (place / "a" / "pid").read_text() != "")
+        server = int((place / "a" / "pid").read_text())
     finally:
         process.kill()
         process.wait()
     until(lambda: gone(server))
 
 
-def test_closing_ends_all_side_by_side(tmp_path: Path) -> None:
+def test_closing_ends_all_side_by_side(place: Path) -> None:
     """A home with many papers does not stop them one after another."""
-    bench = Bench(tmp_path)
+    bench = Bench(place)
     names = ["p%d" % n for n in range(6)]
     for name in names:
         bench.supervisor.start(paper(name))

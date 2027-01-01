@@ -327,6 +327,24 @@ def swapping(desk: Desk, name: str, target: Path) -> Callable[[], None]:
     return end
 
 
+def test_a_link_that_became_a_file_again_is_copied_as_the_file(desk: Desk, monkeypatch: pytest.MonkeyPatch):
+    """It was listed as a link, and then led to itself: the copy would have held a link to its own name."""
+    (desk.src / "main.tex").rename(desk.src / "aside.tex")
+    desk.link("main.tex", "aside.tex")
+    real = os.path.realpath
+
+    def late(path: str | Path, **how: bool) -> str:
+        """The place a path leads to, after the link of main.tex gave way to the file."""
+        if Path(path) == desk.src / "main.tex" and (desk.src / "main.tex").is_symlink():
+            (desk.src / "aside.tex").replace(desk.src / "main.tex")
+        return real(path, **how)
+
+    monkeypatch.setattr(os.path, "realpath", late)
+    desk.copy()
+    assert not (desk.dest / "main.tex").is_symlink()
+    assert (desk.dest / "main.tex").read_text() == (desk.src / "main.tex").read_text()
+
+
 @pytest.mark.parametrize("name", ["main.tex", "parts"])
 def test_a_file_or_folder_swapped_for_a_link_while_it_is_copied_brings_nothing(desk: Desk, name: str):
     """What is read is what was checked: a link put in the place between the two is refused, never followed."""

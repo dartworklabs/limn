@@ -153,6 +153,7 @@ class Bench:
         self.server = BoundedServer(("127.0.0.1", 0), lambda *args: self.handler(*args), max_connections=64)
         self.port: int = self.server.server_port
         given = {"address": "https://limn.example.ts.net", "ui_lang": None, "turns": 2, "key": "key-of-this-run"}
+        given["opened_by"] = lambda _client, _ours: 0 if self.root else self.account
         self.home: Home = assemble_home(
             HomeOptions(
                 folders=Folders(self.data, run),
@@ -161,7 +162,6 @@ class Bench:
                 name="limn",
                 version="9.9.9",
                 command=command or (lambda *args: (sys.executable, str(child), *args)),
-                opened_by=lambda _client, _ours: 0 if self.root else self.account,
                 **{**given, **more},
             ),
             self.needs(),

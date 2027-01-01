@@ -466,7 +466,8 @@ limn url papers
 에이전트를 연결하려면 홈 화면에서 **에이전트 연결**을 누르고, 나온 명령을 에이전트를 쓰는 컴퓨터에서 실행합니다. 그
 컴퓨터에 토큰을 두고, 스킬을 모든 폴더에 둘지 이 프로젝트에만 둘지 묻습니다. 스킬은 홈의 버전을 저절로 따라갑니다.
 `--mcp`를 더하면 [MCP](https://modelcontextprotocol.io) 서버를 등록하는 명령도 보여 줍니다. systemd가 없는 Linux에서는
-`limn home run`을 씁니다. macOS에서는 `--auth local`이나 회사의 로그인 페이지 뒤(`--auth trusted-proxy`)에서 씁니다.
+`limn home run`을 씁니다. macOS에서는 혼자 로그인하는 컴퓨터라면 `--auth local`로, 아니면
+회사의 로그인 페이지 뒤(`--auth trusted-proxy`)에서 씁니다.
 
 자세한 내용은 [핸드북의 홈 장](docs/handbook/home.md)에 있습니다.
 

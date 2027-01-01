@@ -1055,6 +1055,8 @@ for name in sys.argv[3:]:
 sys.exit(0 if owners == {uid} else 1)' "$port" "$uid" "$net/tcp" "$net/tcp6" 2> /dev/null
         return
     fi
+    # macOS has lsof in /usr/sbin, which the PATH that a program gives its tools may lack.
+    local PATH=$PATH:/usr/sbin
     command -v lsof > /dev/null 2>&1 || return 1
     [[ -n "$(lsof -nP -a -u "$uid" -iTCP:"$port" -sTCP:LISTEN -t 2> /dev/null)" ]] \
         && [[ -z "$(lsof -nP -a -u "^$uid" -iTCP:"$port" -sTCP:LISTEN -t 2> /dev/null)" ]]
