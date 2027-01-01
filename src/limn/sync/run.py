@@ -27,10 +27,12 @@ from pathlib import Path
 from typing import Protocol, TypeAlias, TypeVar, final
 
 from limn.sync.rules import (
+    MAIN,
     MAIN_TRACKING,
     Building,
     Built,
     DocProgress,
+    Followed,
     GitWords,
     Pulled,
     PullFailed,
@@ -163,12 +165,15 @@ def git_words(err: str) -> GitWords:
     return GitWords(re.sub(r"://[^/\s]*@", "://", " / ".join(line for line in lines if line))[:GIT_WORDS_MAX])
 
 
-def pull(manuscript: Path, main_only: bool, git: Git, writing: Writing = _UNWATCHED) -> PullOutcome:
+def pull(
+    manuscript: Path, main_only: bool, git: Git, writing: Writing = _UNWATCHED, followed: Followed = MAIN
+) -> PullOutcome:
     """Fast-forward the repository that holds `manuscript` to its upstream, or say why not.
 
     Order: locate the repo root (skipped:not_git) -> read HEAD -> remove what fetches given up long ago had received
     (drop_given_up_packs) -> fetch (error:fetch_failed|fetch_timeout) -> check the upstream (skipped:no_upstream) ->
-    with main_only, check that main is checked out and tracks a remote's main (skipped:not_main) -> check that the
+    with main_only, check that main - or the branch followed names - is checked out and tracks a remote's branch of that
+    name (skipped:not_main) -> check that the
     remote still has the upstream (skipped:no_upstream; fetched_no_upstream) -> check for a dirty tree
     (error:status_failed, skipped:dirty) -> look for a lock the merge would meet only after writing files
     (error:locked; ref_locked) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
@@ -196,8 +201,8 @@ def pull(manuscript: Path, main_only: bool, git: Git, writing: Writing = _UNWATC
     if rc != 0:
         return PullSkipped("no_upstream", head, git_words(err))
     if main_only:
-        rc, tracking, _ = git(["-C", root, "for-each-ref", MAIN_TRACKING, "refs/heads/main"], root)
-        if not tracks_main(rc, tracking):
+        rc, tracking, _ = git(["-C", root, "for-each-ref", MAIN_TRACKING, followed], root)
+        if not tracks_main(rc, tracking, followed):
             return PullSkipped("not_main", head)
     if fetched_no_upstream(git, root):
         return PullSkipped("no_upstream", head)

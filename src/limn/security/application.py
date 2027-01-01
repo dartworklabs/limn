@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.message import Message
 
 from limn.runtime.config import RunConfig
@@ -118,7 +118,9 @@ class SecurityApplication:
             """Read the file and let the process's warning see the result."""
             read = read_access(path)
             resources.access_warning.note(read.reason)
-            return read
+            # A home's people are always a list: without the file nobody is let in who is not on it.
+            listed = self.settings().home is not None and read.managed == "not-managed"
+            return replace(read, managed="managed") if listed else read
 
         return resources.access_cache.get(path, load, lambda read: read.managed != "unusable")
 
@@ -144,8 +146,11 @@ class SecurityApplication:
         return access.AccessLookups(self.current_tokens, self.people_roles, self.resources().loopback_warning)
 
     def http_audit(self, action: AuditAction, by: Mapping[str, object], details: Mapping[str, object]) -> bool:
-        """Append one audit entry outside the pin transaction lock."""
-        return append_audit(self.settings().state, audit_entry(action, by, "http", details, time.time()))
+        """Append one audit entry outside the pin transaction lock: what was done to pins beside the pins, a change of who
+        may do what beside the people."""
+        settings = self.settings()
+        folder = settings.state if action in ("cleared", "purged") else settings.access_dir
+        return append_audit(folder, audit_entry(action, by, "http", details, time.time()))
 
     def guards(
         self,

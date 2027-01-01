@@ -11,7 +11,7 @@ from typing import Literal
 
 from limn.runtime.documents import Doc
 from limn.sync import run
-from limn.sync.rules import Status, deferred
+from limn.sync.rules import MAIN, Followed, Status, deferred
 
 # The most a close waits for its document's files before it is written (refresh_watched): the pull, a round in flight
 # and the import together. Agents close with a plain curl and no --max-time, and an agent's shell may stop a command
@@ -51,6 +51,7 @@ class SyncContext:
     build_timeout: float = 0.0
     command_due: Callable[[Doc], bool] = lambda doc: False
     worth_building: Callable[[Doc], bool] = lambda doc: True
+    followed: Followed = MAIN  # the branch the watch and a close fast-forward
 
 
 @dataclass
@@ -98,7 +99,7 @@ class SyncService:
         return c.watch.once(
             c.docs,
             c.enabled,
-            lambda: run.pull(c.manuscript, main_only=True, git=c.git, writing=c.writing),
+            lambda: run.pull(c.manuscript, main_only=True, git=c.git, writing=c.writing, followed=c.followed),
             c.share,
             c.start_build,
             c.stamp,
@@ -132,7 +133,7 @@ class SyncService:
             lambda: c.watch.once(
                 c.docs,
                 c.enabled,
-                lambda: run.pull(c.manuscript, main_only=True, git=bounded, writing=c.writing),
+                lambda: run.pull(c.manuscript, main_only=True, git=bounded, writing=c.writing, followed=c.followed),
                 c.share,
                 c.start_build,
                 c.stamp,

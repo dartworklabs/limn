@@ -181,6 +181,7 @@ class PinMarkdown:
             facts=facts,
             base=base,
             port=self.deps.C.port,
+            root=self.deps.C.base,
             manuscript=str(self.deps.C.src),
             label=self.deps.C.label,
             repo=self.deps.C.repo,

@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Literal
 
 from limn.runtime.documents import PairDecl, RunPaths
+from limn.runtime.home_launch import HomeLaunch
 from limn.runtime.paths import ACCESS_FILE, EVENTS_FILE, PEOPLE_FILE, PinFiles
-from limn.security.access import AccessSettings, AuthProvider, HostEntry, IPNetwork
+from limn.security.access import AccessSettings, AuthProvider, HostEntry, IdentityProvider, IPNetwork
 
 # A high-saturation "700-level" palette with enough contrast on both the dark and light theme backgrounds
 # (--bg #14161a / #e9ebef) and under white text (chip text). One is chosen by hashing the label string -
@@ -37,7 +38,7 @@ class AccessOptions:
     docs/adr/0002-access-control.md). RunConfig holds them as one value, and the startup log (access_log_lines) reads
     the same value."""
 
-    auth: AuthProvider  # identity provider
+    auth: IdentityProvider  # identity provider
     bind: str  # the listen address
     agent_loopback: bool  # a headerless loopback request is the agent (deprecated)
     tailnet_agent: bool  # ...also one through tailscale serve (opt-in, deprecated)
@@ -56,7 +57,8 @@ class AccessOptions:
 class RunConfig:
     """The settings of one run, fixed at startup. Every project-specific value passes through here.
 
-    No field has a default but `pairs`, whose empty value is an instance that declares no pair: the startup steps state
+    No field has a default but `pairs`, whose empty value is an instance that declares no pair, and `base` and `home`,
+    whose empty values are a server of its own: the startup steps state
     every other one (server.configure_run), so a setting added later can never fall back silently at a place that did
     not think about it."""
 
@@ -78,6 +80,8 @@ class RunConfig:
     access: AccessOptions  # --auth, --bind and the other access options
     ui_lang: UiLang | None  # --ui-lang: the viewer's default interface language (None = the browser's decides)
     pairs: tuple[PairDecl, ...] = ()  # --pair: the translation pairs of two documents (none = no pair declared)
+    base: str = ""  # the path the home serves this paper under (/p/<id>), "" for a server of its own
+    home: HomeLaunch | None = None  # --home: the home that started this server (None = a server of its own)
 
     @property
     def paths(self) -> RunPaths:
@@ -101,7 +105,21 @@ class RunConfig:
             allow=self.allow,
             local_user=a.local_user,
             agent_token_file=a.agent_token_file,
+            paper=None if self.home is None else self.home.paper,
         )
+
+    @property
+    def access_dir(self) -> Path:
+        """The folder of people.json, access.json, tokens.json and the audit log of their changes: the state folder, or
+        the one a home's papers share."""
+        return self.state if self.home is None else self.home.access
+
+    @property
+    def provider(self) -> AuthProvider:
+        """How the people of this server are known: its own identity provider, or the home's."""
+        if self.home is not None:
+            return self.home.provider
+        return "tailscale" if self.access.auth == "home" else self.access.auth
 
     @property
     def build(self) -> Path:
@@ -136,12 +154,12 @@ class RunConfig:
     @property
     def people_file(self) -> Path:
         """people.json: the logins, names and roles of the people who used this instance."""
-        return self.state / PEOPLE_FILE
+        return self.access_dir / PEOPLE_FILE
 
     @property
     def access_file(self) -> Path:
         """access.json: whether people.json decides who is admitted (the viewer-managed access flag)."""
-        return self.state / ACCESS_FILE
+        return self.access_dir / ACCESS_FILE
 
     @property
     def events_file(self) -> Path:
@@ -151,4 +169,4 @@ class RunConfig:
     @property
     def tokens_file(self) -> Path:
         """tokens.json: the hashed agent API tokens."""
-        return self.state / "tokens.json"
+        return self.access_dir / "tokens.json"

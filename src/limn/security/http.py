@@ -311,7 +311,7 @@ def member_add(wiring: AccessWiring, authority: Mapping[str, object], body: Mapp
     if name is not None and type(name) is not str:
         raise _bad_request("name")
     try:
-        entry = add_settable(wiring.settings().state, login, role, name, _audit_for(wiring, authority))
+        entry = add_settable(wiring.settings().access_dir, login, role, name, _audit_for(wiring, authority))
     except NotManagedNow as e:
         raise _unmanaged(e.flag) from None
     except RoleNotSettable as e:
@@ -335,7 +335,7 @@ def member_role(wiring: AccessWiring, authority: Mapping[str, object], body: Map
     login = _login_of(body)
     role = _role_of(body, login)
     try:
-        entry = set_settable_role(wiring.settings().state, login, role, _audit_for(wiring, authority))
+        entry = set_settable_role(wiring.settings().access_dir, login, role, _audit_for(wiring, authority))
     except NotManagedNow as e:
         raise _unmanaged(e.flag) from None
     except RoleNotSettable as e:
@@ -358,7 +358,7 @@ def member_remove(wiring: AccessWiring, authority: Mapping[str, object], body: M
     _require_managed(wiring)
     login = _login_of(body)
     try:
-        entry = remove_settable(wiring.settings().state, login, _audit_for(wiring, authority))
+        entry = remove_settable(wiring.settings().access_dir, login, _audit_for(wiring, authority))
     except NotManagedNow as e:
         raise _unmanaged(e.flag) from None
     except LastOwner as e:
@@ -409,9 +409,15 @@ def set_managed(wiring: AccessWiring, authority: Mapping[str, object], body: Map
         raise _bad_request("managed")
     targets = _targets(body, managed)
     config = wiring.settings()
+    if config.home is not None and not managed:
+        raise HTTPError(
+            409,
+            "이 서버는 명단에 있는 사람만 들어옵니다 — 접근 관리를 끌 수 없습니다.",
+            reason="always_managed",
+        )
     try:
         result = apply_managed(
-            config.state,
+            config.access_dir,
             targets,
             dict(authority),
             managed,

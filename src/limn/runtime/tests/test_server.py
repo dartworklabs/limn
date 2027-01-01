@@ -1150,7 +1150,7 @@ class ProcessRuntime(Base):
         ):
             try:
                 for _ in range(2):
-                    result = ps.start(mock.Mock(port=0, no_build=True))
+                    result = ps.start(mock.Mock(home=None, port=0, no_build=True))
                     self.assertNotIsInstance(result, StartupRefused)
                     started.append(result)
                     thread = threading.Thread(
@@ -1206,10 +1206,10 @@ class ProcessRuntime(Base):
             mock.patch.object(ps, "report"),
             mock.patch.object(ps, "listen", side_effect=lambda app: mock.Mock()),
         ):
-            first = ps.start(mock.Mock(port=0, no_build=True))
+            first = ps.start(mock.Mock(home=None, port=0, no_build=True))
             self.assertIsInstance(first, ps.StartedServer)
             try:
-                second = ps.start(mock.Mock(port=0, no_build=True))
+                second = ps.start(mock.Mock(home=None, port=0, no_build=True))
                 self.assertIsInstance(second, StartupRefused)
                 self.assertEqual(second.status, 1)
                 self.assertIn(str(config.state), second.message)
@@ -1217,7 +1217,7 @@ class ProcessRuntime(Base):
                 self.assertEqual(stat.S_IMODE((config.state / ".serve.lock").stat().st_mode), 0o600)
             finally:
                 first.runtime.stop()
-            third = ps.start(mock.Mock(port=0, no_build=True))
+            third = ps.start(mock.Mock(home=None, port=0, no_build=True))
             self.assertIsInstance(third, ps.StartedServer)
             third.runtime.stop()
 
@@ -1242,11 +1242,11 @@ class ProcessRuntime(Base):
             mock.patch.object(ps, "report"),
             mock.patch.object(ps, "listen", side_effect=[mock.Mock(), OSError("listen failed")]),
         ):
-            first = ps.start(mock.Mock(port=0, no_build=True))
+            first = ps.start(mock.Mock(home=None, port=0, no_build=True))
             try:
                 self.assertIsInstance(first, ps.StartedServer)
                 with self.assertRaisesRegex(OSError, "listen failed"):
-                    ps.start(mock.Mock(port=0, no_build=True))
+                    ps.start(mock.Mock(home=None, port=0, no_build=True))
                 self.assertIs(first.app, apps[0].web)
                 self.assertFalse(apps[0].environment.RT.stopping.is_set())
                 self.assertTrue(apps[0].environment.RT.threads[0].is_alive())
@@ -1404,7 +1404,7 @@ class ProcessRuntime(Base):
                 mock.patch.object(ps, "report"),
                 mock.patch.object(ps, "listen", return_value=refusal),
             ):
-                self.assertEqual(ps.start(mock.Mock(port=0, no_build=True)), refusal)
+                self.assertEqual(ps.start(mock.Mock(home=None, port=0, no_build=True)), refusal)
             self.assertTrue(rt.stopping.is_set())
             self.assertEqual([t.is_alive() for t in rt.threads], [False])
 

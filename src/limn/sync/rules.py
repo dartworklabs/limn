@@ -18,6 +18,8 @@ from typing import Literal, NewType, TypeAlias
 Status: TypeAlias = dict[str, str | None]  # a pull's record or the watch's status: words, commits and a time
 GitWords = NewType("GitWords", str)  # what git wrote to stderr, made fit for the server's log (limn.sync.run.git_words)
 NO_WORDS = GitWords("")
+Followed = NewType("Followed", str)  # the branch the watch fast-forwards, as git names it in full
+MAIN = Followed("refs/heads/main")
 
 SkipReason: TypeAlias = Literal["not_git", "no_upstream", "not_main", "dirty", "diverged"]
 FailReason: TypeAlias = Literal[
@@ -112,11 +114,12 @@ def fetch_failure(rc: int | None, head: str | None, said: GitWords = NO_WORDS) -
 MAIN_TRACKING = "--format=%(HEAD) %(upstream:remotename) %(upstream:remoteref)"
 
 
-def tracks_main(rc: int | None, out: str) -> bool:
+def tracks_main(rc: int | None, out: str, followed: Followed = MAIN) -> bool:
     """True when the checkout is on branch main and its upstream is some remote's main, from `git for-each-ref
-    MAIN_TRACKING refs/heads/main`; the watch fast-forwards nothing else."""
+    MAIN_TRACKING refs/heads/main`; the watch fast-forwards nothing else. followed is another branch in main's place, for a
+    checkout that a home made of it."""
     fields = out.split()
-    return rc == 0 and fields[:1] == ["*"] and fields[1:2] != ["."] and fields[2:] == ["refs/heads/main"]
+    return rc == 0 and fields[:1] == ["*"] and fields[1:2] != ["."] and fields[2:] == [followed]
 
 
 def is_dirty(porcelain: str) -> bool:

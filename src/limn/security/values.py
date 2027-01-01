@@ -1,5 +1,6 @@
 """Immutable resource identity shared by authorization and document selection."""
 
+import ipaddress
 import re
 from dataclasses import dataclass
 from typing import Literal, TypeAlias, TypeGuard, get_args
@@ -46,6 +47,23 @@ IdentitySource: TypeAlias = Literal["tailnet-header", "proxy-header", "local-own
 # The sources that carry a person's identity: a write through them is recorded as that person, not as an agent.
 PERSON_SOURCES: frozenset[IdentitySource] = frozenset({"tailnet-header", "proxy-header", "local-owner"})
 
+# The identity provider is a closed type as the role is: text becomes one only through is_auth_provider.
+AuthProvider: TypeAlias = Literal["tailscale", "local", "trusted-proxy"]  # the identity provider of an instance
+# ...and of a paper server under a home, whose people the home has already identified (docs/adr/0167). No option names it:
+# only a launch file makes a server believe these headers, and then only from its unix socket.
+IdentityProvider: TypeAlias = AuthProvider | Literal["home"]
+AUTH_PROVIDERS: tuple[AuthProvider, ...] = get_args(AuthProvider)
+IPNetwork: TypeAlias = ipaddress.IPv4Network | ipaddress.IPv6Network
+HostEntry: TypeAlias = tuple[str, int | None]  # one --public-host: (lowercase name, port or None)
+# What a unix socket's connection says in place of an address: who may connect is decided by the socket's folder.
+UNIX_PEER = "unix"
+# The headers a home states a person in, each percent-encoded UTF-8 (home_headers, home_actor). The home drops what a
+# client sends under these names.
+HOME_LOGIN = "X-Limn-Login"
+HOME_NAME = "X-Limn-Name"
+HOME_PICTURE = "X-Limn-Picture"
+HOME_HEADERS = (HOME_LOGIN, HOME_NAME, HOME_PICTURE)
+
 
 def valid_login(login: object) -> bool:
     """A person's login: non-empty, printable, no whitespace anywhere (a tailnet login is an e-mail address or
@@ -81,3 +99,8 @@ def role_value(v: object) -> Role:
     if v is None:
         return DEFAULT_ROLE
     return v if is_role(v) else "viewer"
+
+
+def is_auth_provider(v: object) -> TypeGuard[AuthProvider]:
+    """Is v one of the identity provider names (AUTH_PROVIDERS)?"""
+    return v in AUTH_PROVIDERS

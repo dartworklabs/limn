@@ -31,7 +31,7 @@ from limn.platform.effects import Changes, observing_changes, reading
 from limn.platform.readiness import Readiness
 from limn.runtime.config import AccessOptions
 from limn.runtime.startup import APP_NAME, app_version
-from limn.security.values import PIN_ACTION_PATH
+from limn.security.values import HOME_HEADERS, PIN_ACTION_PATH
 from limn.web import answers, csp as page_csp, parse, request_input
 from limn.web.answers import accepted
 from limn.web.app import Document, Json, Principal, WebApplication
@@ -403,6 +403,8 @@ class Handler(BaseHTTPRequestHandler):
             "Tailscale-User-Name",
             "Tailscale-User-Profile-Pic",
         ]
+        if settings.auth == "home":
+            names.extend(HOME_HEADERS)
         if settings.auth == "trusted-proxy":
             names.extend([settings.proxy_user_header, settings.proxy_name_header])
             if settings.proxy_email_header:

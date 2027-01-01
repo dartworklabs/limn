@@ -6,12 +6,15 @@ from limn.platform.on_demand import load_contract
 
 if TYPE_CHECKING:
     from .application import SyncSubsystem as SyncSubsystem, assemble_sync as assemble_sync
+    from .rules import MAIN as MAIN, Followed as Followed
     from .run import PullShare as PullShare, SyncWatch as SyncWatch
     from .service import SyncContext as SyncContext
 
-__all__ = ["PullShare", "SyncContext", "SyncSubsystem", "SyncWatch", "assemble_sync"]
+__all__ = ["MAIN", "Followed", "PullShare", "SyncContext", "SyncSubsystem", "SyncWatch", "assemble_sync"]
 
 _EXPORTS = {
+    "Followed": ("rules", "Followed"),
+    "MAIN": ("rules", "MAIN"),
     "PullShare": ("run", "PullShare"),
     "SyncContext": ("service", "SyncContext"),
     "SyncSubsystem": ("application", "SyncSubsystem"),

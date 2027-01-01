@@ -44,7 +44,7 @@ from limn.security.access import (
     AUTH_PROVIDERS,
     HEADER_NAME_RE,
     LOOPBACK_AGENT_DEPRECATION,
-    AuthProvider,
+    IdentityProvider,
     is_auth_provider,
     is_loopback_bind,
     local_owner_actor,
@@ -551,10 +551,11 @@ def run_accent(accent_arg: str | None, label: str) -> str | StartupRefused:
 
 # Who reaches a loopback address besides this computer, for each identity mode (--auth). tailscale serve belongs to its own
 # mode alone: in front of a run that believes a proxy's headers it would let the tailnet write them.
-WAYS_IN: Mapping[AuthProvider, str] = {
+WAYS_IN: Mapping[IdentityProvider, str] = {
     "tailscale": "external exposure only via tailscale serve",
     "trusted-proxy": "reached only through the proxy that signs people in",
     "local": "for this computer only",
+    "home": "this paper's address at its home",
 }
 
 
@@ -576,7 +577,7 @@ def summary_lines(c: RunConfig, multi_doc: bool, access_lines: Sequence[str], pd
         "state       %s" % c.state,
     ]
     if is_loopback_bind(bind):
-        out.append("address     http://%s:%d/   (%s)" % (host, c.port, WAYS_IN[c.access.auth]))
+        out.append("address     http://%s:%d%s/   (%s)" % (host, c.port, c.base, WAYS_IN[c.access.auth]))
     else:
         out.append("address     http://%s:%d/" % (host, c.port))
     out.extend(access_lines)

@@ -52,6 +52,7 @@ BASE_SETTINGS = dict(
     allow=frozenset(),
     local_user=None,
     agent_token_file=None,
+    paper=None,
 )
 
 
