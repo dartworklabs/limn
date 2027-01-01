@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import re
+import select
 import socket
 import tempfile
 import time
@@ -97,8 +98,9 @@ def test_who_has_no_identity_cannot_hold_every_connection(home: Bench) -> None:
     home.root = False
     held = [socket.create_connection(("127.0.0.1", home.port), timeout=10) for _ in range(SEATS + 8)]
     try:
-        for one in held[SEATS:]:
-            assert one.recv(1) == b""
+        # Their threads take the seats in any order, so any eight are turned away.
+        until(lambda: len(select.select(held, [], [], 0)[0]) == 8)
+        assert all(one.recv(1) == b"" for one in select.select(held, [], [], 0)[0])
         home.root = True
         assert home.get("/api/home").status == 200
     finally:
