@@ -63,9 +63,11 @@ from limn.administration.doctor_values import (
     OnlyHere,
     OnTailnet,
     Openable,
+    OpenAtHome,
     OpenElsewhere,
     OpenIt,
     Option,
+    PaperOfHome,
     Place,
     Publishing,
     Reach,
@@ -237,6 +239,9 @@ def serving_lines(servers: Sequence[Serving]) -> list[str]:
                 lines.append("  on other devices   %s" % reach_line(reach))
             case StoppedInstance(name):
                 lines.append("no; the instance `%s` is set up for it and does not run" % name)
+            case PaperOfHome(home, address):
+                lines.append("it is a paper of the home `%s`" % home)
+                lines.append("  its address        %s" % (address or "not known: limn url %s" % home))
             case ClaimedElsewhere(address):
                 lines.append("%s serves it, as .limn/claims.json in its repository says" % address)
             case ClaimsUnreadable(file):
@@ -264,6 +269,8 @@ def agent_lines(servers: Sequence[Serving]) -> list[str]:
                     if running.token_saved
                     else "to process its pins, agents here need its token file: limn token create %s --save" % name
                 )
+            case PaperOfHome():
+                lines.append("`Connect agent` on the page of the home gives the command that connects one")
             case RunningByHand() | StoppedInstance() | ClaimedElsewhere() | ClaimsUnreadable():
                 pass
     return lines
@@ -558,6 +565,11 @@ def next_lines(
             return 0, running_lines(at, reach, is_built(document.kind))
         case TurnOn(StoppedInstance(name)):
             return 0, ["Turn it on; its pins are kept:", "  limn start %s" % name, "  limn url %s" % name]
+        case OpenAtHome(PaperOfHome(home, address)):
+            return 0, [
+                "Open %s" % (address or "it on the page of the home: limn url %s" % home),
+                "Do not start another server for this document. If the address does not answer: limn status %s" % home,
+            ]
         case OpenElsewhere(ClaimedElsewhere(address)):
             return 0, [
                 "Open %s" % address,
@@ -661,7 +673,7 @@ def report(
             place, tools = place_of(chosen), tools_here(chosen, installed, ask_docker)
             around = surroundings(installed, own_listener, documents_of)
             reach = publishing(installed, around)
-            servers = serving(chosen.file, reach, around)
+            servers = serving(chosen.file, reach, around, documents_of)
             status, steps = next_lines(chosen, servers, tools, place, reach, around.states())
             troubles = [one for state in kept_in(chosen, place, around) for one in check_state(state)]
             return status, [

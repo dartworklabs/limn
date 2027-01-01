@@ -46,6 +46,11 @@ sed 's/^KIND=home/KIND=palace/' "$T/lab.before" > "$T/src/strange.env"
 chk "a kind this limn does not know is not served as something else" "grep -q 'does not know KIND=palace' '$T/err'"
 rm "$T/src/strange.env"
 
+sed 's/^AUTH=.*//; $a AUTH=local' "$T/lab.before" > "$T/src/alone.env"
+out=$(LIMN_PRINT_ARGV=1 "$PV" run alone)
+chk "a home for this computer alone is told that address, so that it can send people there from an old one" "grep -qx 'http://127.0.0.1:18108' <<< \"\$out\""
+rm "$T/src/alone.env"
+
 echo "── what the commands of an instance say of it ──"
 : > "$STUB_LOG"
 "$PV" start lab > "$T/out" 2> "$T/err"

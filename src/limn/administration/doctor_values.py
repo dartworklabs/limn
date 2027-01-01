@@ -424,7 +424,18 @@ class ClaimsUnreadable:
     why: Reason
 
 
-Serving: TypeAlias = RunningInstance | StoppedInstance | RunningByHand | ClaimedElsewhere | ClaimsUnreadable
+@dataclass(frozen=True)
+class PaperOfHome:
+    """A home of this account has the document as one of its papers, whether the home runs or not. `address` is the
+    paper's, None when nobody said where the home is."""
+
+    home: InstanceName
+    address: Address | None
+
+
+Serving: TypeAlias = (
+    RunningInstance | StoppedInstance | RunningByHand | PaperOfHome | ClaimedElsewhere | ClaimsUnreadable
+)
 
 
 # ── showing it to other devices ──
@@ -484,6 +495,13 @@ class OpenElsewhere:
 
 
 @dataclass(frozen=True)
+class OpenAtHome:
+    """Open the document in the home that has it; `limn start` and `limn add` refuse it."""
+
+    paper: PaperOfHome
+
+
+@dataclass(frozen=True)
 class RepairClaims:
     """The claims file has to be corrected first: `limn add` and `limn start` refuse while it cannot be used."""
 
@@ -519,5 +537,5 @@ class AskForDocker:
 
 
 NextStep: TypeAlias = (
-    AlreadyOpen | TurnOn | OpenElsewhere | RepairClaims | MoveFirst | InstallFirst | AskForDocker | OpenIt
+    OpenAtHome | AlreadyOpen | TurnOn | OpenElsewhere | RepairClaims | MoveFirst | InstallFirst | AskForDocker | OpenIt
 )

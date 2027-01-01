@@ -303,8 +303,12 @@ def _arrived(
     print("\n'%s' is a paper of '%s' now: %s/p/%s/" % (one.name, home, address, wanted))
     if added:
         print("  people added: %s" % ", ".join(added))
-    elif people and not with_people:
-        print("  its people were not added: limn member add %s <login> --role editor" % home)
+    here = {row["login"] for row in load_people_file(data / ACCESS)}
+    if missing := [str(person["login"]) for person in people if person["login"] not in here]:
+        print(
+            "  not on the home's list: %s - to let them in: limn member add %s <login> --role editor"
+            % (", ".join(missing), home)
+        )
     if file is not None:
         print("  agents of this machine need a token now: %s" % file)
     print("  the old address keeps working until: limn home settle %s" % wanted)

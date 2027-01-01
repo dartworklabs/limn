@@ -352,3 +352,10 @@ def test_a_token_file_is_used_only_when_it_is_private_and_regular(tmp_path):
         assert isinstance(refused, RefusedTokenFile), path
         assert "hunter2" not in refused.why
         assert TOKEN not in refused.why
+
+
+def test_a_home_is_not_waited_for_as_one_paper(instance):
+    """Its pins are in several papers, each with an address of its own."""
+    (instance.home / ".config" / "limn" / "lab.env").write_text('KIND="home"\nPORT="%d"\n' % instance.port)
+    asked = instance.run("wait", "lab")
+    assert asked.returncode == 1 and "limn wait --url" in asked.stderr

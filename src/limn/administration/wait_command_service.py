@@ -127,7 +127,10 @@ def guarded(token: Token, port: int, own_listener: OwnListener) -> TokenChoice:
 
 def _instance_address(name: str) -> str:
     """The loopback address the config of the instance gives now. CliError without a config or a port in it."""
-    port = env_get(config_file(name), "PORT")
+    config = config_file(name)
+    if env_get(config, "KIND") == "home":
+        raise CliError("%s is a home of several papers; name one of them: limn wait --url <its address>" % name)
+    port = env_get(config, "PORT")
     if port is None or not port.isascii() or not port.isdigit():
         raise CliError("the config of %s has no usable PORT" % name)
     return f"http://127.0.0.1:{int(port)}"

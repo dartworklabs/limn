@@ -200,11 +200,12 @@ def test_agents_that_needed_no_token_get_one(desk: Desk) -> None:
 def test_its_people_come_only_when_asked_for(desk: Desk, option: tuple[str, ...], there: bool) -> None:
     """Whoever owned one paper does not own the home, and who is on its list keeps the role there."""
     instance(desk)
-    desk.done("home", "import", "pump", "--yes", *option)
+    said = desk.done("home", "import", "pump", "--yes", *option)
     people = json.loads((desk.home.data / "access" / "people.json").read_text())["people"]
     roles = {row["login"]: row["role"] for row in people}
     assert roles[BOB] == "editor" and roles[ALICE] == "owner"
     assert roles.get("erin@example.com") == ("editor" if there else None)
+    assert ("not on the home's list: erin@example.com" in said) is not there  # alice and bob are on it already
 
 
 def test_an_instance_that_does_not_arrive_whole_goes_on(desk: Desk) -> None:

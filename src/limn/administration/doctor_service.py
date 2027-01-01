@@ -23,6 +23,7 @@ from limn.administration.doctor_answer_parse import (
     state_folder,
     tailnet_identity,
 )
+from limn.administration.doctor_home_service import papers_here
 from limn.administration.doctor_rules import DIGESTS, LATEXMK, POPPLER, WRITERS, place, tools_for
 from limn.administration.doctor_scan_service import kind_of, sources_of
 from limn.administration.doctor_values import (
@@ -53,6 +54,7 @@ from limn.administration.doctor_values import (
     OnlyHere,
     OnTailnet,
     Option,
+    PaperOfHome,
     Place,
     Port,
     Publishing,
@@ -252,16 +254,21 @@ def read_instance(config: Path, documents_of: DocumentsOf) -> Instance | None:
     )
 
 
-def instances(documents_of: DocumentsOf) -> list[Instance]:
-    """Every instance this account has set up, in the order of their names."""
+def configs() -> list[Path]:
+    """The config file of every instance and home of this account, in the order of their names."""
     own = config_dir()
-    configs: dict[str, Path] = {}
+    named: dict[str, Path] = {}
     for folder in (own, Path(os.environ.get("LIMN_SOURCE_DIR") or own)):
         for config in sorted(folder.glob("*.env")):
             if INSTANCE_RE.fullmatch(config.stem) and config.is_file():
-                configs.setdefault(config.stem, config)
+                named.setdefault(config.stem, config)
+    return [config for _, config in sorted(named.items())]
+
+
+def instances(documents_of: DocumentsOf) -> list[Instance]:
+    """Every instance this account has set up, in the order of their names."""
     found: list[Instance] = []
-    for _, config in sorted(configs.items()):
+    for config in configs():
         try:
             instance = read_instance(config, documents_of)
         except OSError:
@@ -451,8 +458,9 @@ def publishing(installed: frozenset[Tool], around: Surroundings) -> Publishing:
     return CanForward(host, login, Port(local), Port(outside))
 
 
-def serving(document: Path, reach: Publishing, around: Surroundings) -> tuple[Serving, ...]:
-    """Every server that holds this document, as far as this account can tell."""
+def serving(document: Path, reach: Publishing, around: Surroundings, documents_of: DocumentsOf) -> tuple[Serving, ...]:
+    """Every server that holds this document, as far as this account can tell. Of one that is a paper of a home only
+    that is said: an instance it was before is off for good, and its old address leads to the home."""
     file = document.resolve()
     host: Host | None = None
     match reach:
@@ -460,6 +468,10 @@ def serving(document: Path, reach: Publishing, around: Surroundings) -> tuple[Se
             host = name
         case CannotPublish():
             pass
+    homes = [config for config in configs() if env_get(config, "KIND") == "home"]
+    for paper in papers_here(homes, host, documents_of):
+        if file in paper.documents:
+            return (PaperOfHome(paper.home, paper.address),)
     found: list[Serving] = []
     of_instances: set[int] = set()
     mine = [instance for instance in around.instances if file in instance.documents]

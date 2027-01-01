@@ -17,7 +17,8 @@ no_home() {
 }
 
 # home_address <name> — sets HOME_ADDRESS to where people open the loaded home: ADDRESS, else its tailnet address, else its
-# first public name; empty when nobody knows. At boot tailscale may not answer yet: then the recorded tailnet name counts.
+# first public name, else with AUTH=local the one of this computer; empty when nobody knows. At boot tailscale may not answer
+# yet: then the recorded tailnet name counts.
 home_address() {
     HOME_ADDRESS=$C_ADDRESS
     [[ -z "$HOME_ADDRESS" ]] || return 0
@@ -27,6 +28,8 @@ home_address() {
         HOME_ADDRESS=$(instance_url "$OWN_HOST" "$C_TS_PORT")
     elif [[ -n "$C_PUBLIC_HOSTS" ]]; then
         HOME_ADDRESS="https://${C_PUBLIC_HOSTS%%,*}"
+    elif [[ "$C_AUTH" == local ]]; then
+        HOME_ADDRESS="http://127.0.0.1:$C_PORT"
     fi
     HOME_ADDRESS=${HOME_ADDRESS%/}
 }
