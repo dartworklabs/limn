@@ -187,8 +187,9 @@ def test_a_browser_gets_a_page_when_a_paper_does_not_answer(home: Bench) -> None
     assert page.status == 503
     assert page.headers["Content-Type"].startswith("text/html")
     assert 'href="/"' in page.body.decode()
-    missing = home.get("/p/nobody/", headers=html)
-    assert (missing.status, "없는 논문입니다" in missing.body.decode()) == (404, True)
+    for lang, words in (("ko", "없는 논문입니다"), ("en", "There is no such paper")):
+        missing = home.get("/p/nobody/", headers={**html, "Accept-Language": lang})
+        assert (missing.status, words in missing.body.decode()) == (404, True), lang
     program = home.get("/p/%s/api/pins" % paper)
     assert (program.status, program.headers["Retry-After"]) == (503, "3")
     assert home.get("/p/%s" % paper).headers["Location"] == "/p/%s/" % paper

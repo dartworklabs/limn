@@ -87,11 +87,16 @@ class Words(unittest.TestCase):
         bare = [text for before, text in script_literals(SCRIPT) if not re.search(r"\bsay\(\s*$", before)]
         self.assertEqual(bare, [])
 
-    def test_every_reason_the_home_gives_has_english(self):
+    def test_every_reason_the_home_gives_has_english_and_a_line_in_the_handbook(self):
+        """The reason unexpected is left out: only a command reads it, never the page."""
         code = "\n".join(path.read_text(encoding="utf-8") for path in PAGE_DIR.parent.glob("*.py"))
-        given = set(re.findall(r'ReasonCode\("([a-z_]+)"\)|reason="([a-z_]+)"', code))
-        reasons = {one or other for one, other in given} | set(STATUS) | set(PAGES)
+        given = re.findall(r'(?:ReasonCode\(|reason=|"reason": |InputRejected\(\w+, )"([a-z_]+)"', code)
+        reasons = (set(given) | set(STATUS) | set(PAGES)) - {"unexpected"}
+        self.assertGreater(len(reasons), 25)
         self.assertEqual({reason for reason in reasons if "reason:" + reason not in WORDS}, set())
+        handbook = (Path(__file__).resolve().parents[4] / "docs/handbook/home.md").read_text(encoding="utf-8")
+        table = handbook.split("\n## HTTP\n", 1)[1].split("\n## ", 1)[0]
+        self.assertEqual({key for key in WORDS if key.startswith("reason:") and "`%s`" % key[7:] not in table}, set())
 
     def test_the_english_is_english_and_keeps_every_place(self):
         for key, entry in WORDS.items():

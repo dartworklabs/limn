@@ -286,6 +286,20 @@ limn url papers                                   # 사람들이 여는 주소
 | `POST /api/agents/code` | `editor` 이상 | `code`, `expires_in`, `address`, `command` |
 | `POST /api/agents/redeem` | **신원 없이** 코드로만 | `token`, `id`, `login`, `name`, `address` |
 
+이유 코드는 아래가 전부다. 논문 항목의 `reason`과 `sync.reason`도 같은 코드를 쓴다. 상태가 적히지 않은 코드는 거절이면 `409`다.
+
+| 묶음 | 코드 |
+| --- | --- |
+| 입장·역할 | `401` `unauthenticated`·`headerless`·`loopback_agent_off`, `403` `not_member`·`not_allowed`·`viewer_only`·`owner_only`·`bad_origin`·`access_unreadable` |
+| 요청 | `400` `bad_field`, `404` `not_found`, `409` `busy`, `500` `internal`. 그 밖의 요청 경계 코드는 [api.md](api.md) §오류 응답과 같다 |
+| 추가 | `404` `repository_not_found`·`main_not_found`, `403` `folder_not_allowed`, `409` `already_added`·`claimed_elsewhere`, `507` `disk_full` |
+| GitHub | `502` `github_unreachable`, `token_missing`·`token_expired`·`clone_failed`·`clone_timeout` |
+| 새 커밋 | `diverged`·`sync_blocked` |
+| 논문 서버 | `503` `starting`·`crashed`, `build_failed` |
+| 빼기 | `403` `has_pins` |
+| 에이전트 연결 | `403` `bad_code`, `429` `too_many_codes`·`too_many_tries` |
+| 백업·되살리기·가져오기 | `backup_failed`·`restore_failed`·`import_failed` |
+
 `papers`의 한 항목은 `id`, `url`, `title`, `main`, `source`(`github`·`folder`), `repository`, `branch`, `folder`, `state`(`connecting`·`failed`·`ready`), `step`(첫 PDF 전에만 `fetch`·`build`·`link`), `answering`, `starting`, `stopped`, `reason`, `error`, `updated`, `by`, `review`, `open`, `cover`, `building`, `stale`(이전 PDF를 보이는 중), `sync`(`reason`, `error`, `diverged`), `can`을 갖는다.
 
 ## 고장과 처리

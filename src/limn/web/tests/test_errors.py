@@ -42,7 +42,9 @@ from helpers_access import A_LOGIN, ALICE, B_LOGIN, BOB, CAROL, AccessBase, talk
 # The modules that build error bodies or statuses: server.py, the services moved out of it (limn/revisions/jobs.py: the
 # comparison worker's own "build_failed" status; limn/revisions/refusal_values.py, limn/revisions/scope.py, limn/runtime/documents.py: the refusal values), the access boundary (limn/security/access.py: identify,
 # admit, check_role and bearer_of raise their refusals) and the HTTP layer (limn/web: the handler, the parsers, the
-# answers, the refusal tables), plus feature-owned production modules, excluding colocated tests.
+# answers, the refusal tables), plus feature-owned production modules, excluding colocated tests. limn/home answers with
+# its own page and its own English, so its reasons are held to those in limn/home/tests/test_page_answer.py; limn/connect
+# runs on an agent's computer and answers no browser.
 # Every static guard below reads all of them;
 # the two tables
 # (SCOPE_REJECTIONS, REVISION_FAILURES) are read as data.
@@ -61,7 +63,7 @@ SOURCES = {
     ]
     + sorted((PKG / "web").glob("*.py"))
     + sorted((PKG).rglob("*.py"))
-    if not p.match("test_*.py")
+    if not p.match("test_*.py") and p.relative_to(PKG).parts[0] not in ("home", "connect")
 }
 
 
