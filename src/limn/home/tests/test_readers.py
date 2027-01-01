@@ -21,6 +21,7 @@ from helpers_papers_home import ALICE, BOB, CAROL, DAVE, ELSEWHERE, Answer, Benc
 
 EVE, FRED = "eve@example.com", "fred@example.com"  # an editor and a viewer besides the helpers' people
 TEX = "\\documentclass{article}\n\\begin{document}x\\end{document}\n"
+NO_OWNER = '{"version": 1, "people": [{"login": "bob@example.com", "name": "Bob", "role": "editor"}]}'
 ROLES = {ALICE: "owner", BOB: "editor", CAROL: "viewer", EVE: "editor", FRED: "viewer"}
 
 
@@ -201,7 +202,7 @@ def test_who_is_let_in_again_at_once_begins_anew(home: Bench) -> None:
     assert (ids(home, CAROL), ids(home, FRED)) == (set(), {paper})
 
 
-@pytest.mark.parametrize("people", ["{", None, '{"version": 1, "people": []}'])
+@pytest.mark.parametrize("people", ["{", None, '{"version": 1, "people": []}', NO_OWNER])
 def test_a_list_of_people_that_is_not_whole_wipes_no_choice(home: Bench, people: str | None) -> None:
     """It is nobody's list, not a list of nobody."""
     limit(home, home.add("heat"), CAROL)
@@ -211,6 +212,7 @@ def test_a_list_of_people_that_is_not_whole_wipes_no_choice(home: Bench, people:
     if people is not None:
         place.write_text(people)
     home.home.agents.end_those_of_who_left()
+    home.home.desk.readers.change.forget_who_left()  # the list may have changed since it was looked at
     assert (home.data / "access" / "readers.json").read_text() == held
 
 
@@ -342,40 +344,41 @@ def test_a_paper_arrives_with_the_readers_chosen_for_it(home: Bench) -> None:
     """Nobody else has it on their list for a moment."""
     folder = home.manuscript("heat")
     body = {"source": "folder", "folder": str(folder), "main": "main.tex"}
-    added = home.post("/api/papers/add", {**body, "readers": {"people": [CAROL], "groups": []}}, BOB)
+    added = home.post("/api/papers/add", {**body, "readers": {"people": [CAROL], "groups": []}})
     assert added.status == 202, added.body
-    assert added.json["paper"]["seen_by"] == 3
-    assert [ids(home, login) != set() for login in (ALICE, BOB, CAROL, EVE, FRED)] == [True, True, True, False, False]
+    assert added.json["paper"]["seen_by"] == 2
+    assert [ids(home, login) != set() for login in (ALICE, BOB, CAROL, EVE, FRED)] == [True, False, True, False, False]
 
 
-def test_a_folder_with_a_paper_one_may_not_see_is_not_offered_or_taken(home: Bench) -> None:
-    """Another paper of the folder, of one above it or of one in it would show the same files."""
+def test_only_an_owner_adds_what_lies_on_this_server(home: Bench) -> None:
+    """A copy of a hidden manuscript looks like any other folder. An editor is told the same of every folder, so that the
+    answer tells nothing of what is there."""
     home.add("heat")
-    hidden = home.papers / "heat"
-    (hidden / "notes").mkdir()
-    for place in (hidden / "other.tex", hidden / "notes" / "main.tex"):
-        place.write_text(TEX)
-    home.manuscript("free", TEX)
+    free = home.manuscript("free", TEX)
+    copy = home.papers / "group" / "copy"
+    copy.mkdir(parents=True)
+    for place in (copy, copy.parent):
+        (place / "main.tex").write_text(TEX)
     limit(home, "heat")
-    offered = [one["folder"] for one in home.get("/api/sources/folders", BOB).json["folders"]]
-    (home.papers / "all.tex").write_text(TEX)
-    assert str(home.papers / "free") in offered
-    assert not [one for one in offered if one.startswith(str(hidden))]
-    for folder, main in (
-        (hidden, "main.tex"), (hidden, "other.tex"), (hidden / "notes", "main.tex"), (home.papers, "all.tex"),
-    ):  # fmt: skip
-        body = {"source": "folder", "folder": str(folder), "main": main}
-        refused = home.post("/api/papers/add", body, BOB)
-        assert (refused.status, refused.json["reason"]) == (403, "folder_not_allowed"), (folder, main)
-        assert "heat" not in refused.json["error"]
+    assert [home.get("/api/home", login).json["sources"]["folders"] for login in (ALICE, BOB)] == [True, False]
+    assert home.get("/api/sources/folders", BOB).status == 403
+    told = set()
+    for folder in (free, home.papers / "heat", copy, copy.parent, home.papers / "none", home.data):
+        for more in ({}, {"readers": None}, {"readers": {"people": [BOB], "groups": []}}):
+            body = {"source": "folder", "folder": str(folder), "main": "main.tex", **more}
+            refused = home.post("/api/papers/add", body, BOB)
+            told.add((refused.status, refused.json["reason"], refused.body))
+    assert [one[:2] for one in told] == [(403, "not_allowed")]
+    assert ids(home) == {"heat"}
     home.post("/api/papers/heat/remove")
-    body = {"source": "folder", "folder": str(hidden), "main": "main.tex"}
+    body = {"source": "folder", "folder": str(home.papers / "heat"), "main": "main.tex"}
     assert home.post("/api/papers/add", body, BOB).status == 403
+    assert home.post("/api/papers/add", {**body, "folder": str(free)}).status == 202
 
 
 @pytest.mark.parametrize("remote", ["git@work:Example/Heat.git", "https://github.com/example/heat"])
-def test_another_clone_of_a_limited_paper_s_repository_is_not_offered_or_taken(home: Bench, remote: str) -> None:
-    """It would show the same files, wherever it lies on this machine and whatever ssh calls GitHub."""
+def test_another_clone_of_a_limited_paper_s_repository_begins_as_limited(home: Bench, remote: str) -> None:
+    """An owner who adds it may not think of it: it shows the same files."""
     home.add("heat")
     for name in ("heat", "copy"):
         folder = home.papers / name
@@ -384,11 +387,11 @@ def test_another_clone_of_a_limited_paper_s_repository_is_not_offered_or_taken(h
         subprocess.run(["git", "init", "-q", folder], check=True)
         subprocess.run(["git", "-C", folder, "remote", "add", "origin", remote], check=True)
     limit(home, "heat")
-    assert home.get("/api/sources/folders", BOB).json["folders"] == []
+    offered = {one["folder"]: one["readers"] for one in home.get("/api/sources/folders").json["folders"]}
+    assert offered[str(home.papers / "copy")] == {"people": [], "groups": []}
     body = {"source": "folder", "folder": str(home.papers / "copy"), "main": "main.tex"}
-    refused = home.post("/api/papers/add", body, BOB)
-    assert (refused.status, refused.json["reason"]) == (403, "folder_not_allowed")
-    assert home.get("/api/sources/folders").json["folders"][0]["readers"] == {"people": [], "groups": []}
+    assert home.post("/api/papers/add", body).status == 202
+    assert (ids(home, BOB), len(ids(home))) == (set(), 2)
 
 
 def test_what_the_home_keeps_is_no_manuscript_to_connect(home: Bench) -> None:
@@ -403,25 +406,11 @@ def test_what_the_home_keeps_is_no_manuscript_to_connect(home: Bench) -> None:
     settings = {"version": 1, "roots": [str(home.data.parent)], "backup": {"folder": str(aside)}}
     (home.data / "settings.json").write_text(json.dumps(settings))
     assert home.home.desk.settings().backup.folder == aside
-    offered = [one["folder"] for one in home.get("/api/sources/folders", BOB).json["folders"]]
+    offered = [one["folder"] for one in home.get("/api/sources/folders").json["folders"]]
     assert offered == [str(home.papers / "free")]
     for folder in (kept, hidden, aside, home.data.parent, home.data):
         body = {"source": "folder", "folder": str(folder), "main": "main.tex"}
-        assert home.post("/api/papers/add", body, BOB).json["reason"] == "folder_not_allowed", folder
-
-
-def test_whoever_could_not_choose_its_readers_cannot_by_bringing_a_paper_back(home: Bench) -> None:
-    """A paper of somebody else's stays theirs to open."""
-    paper = home.add("heat")
-    limit(home, paper, BOB)
-    home.post("/api/papers/%s/remove" % paper)
-    (home.papers / "heat" / "main.tex").write_text(TEX)
-    body = {"source": "folder", "folder": str(home.papers / "heat"), "main": "main.tex"}
-    refused = home.post("/api/papers/add", {**body, "readers": {"people": [EVE], "groups": []}}, BOB)
-    assert (refused.status, refused.json["reason"]) == (403, "not_allowed")
-    assert home.post("/api/papers/add", body, BOB).status == 202
-    assert home.post("/api/papers/%s/readers" % paper, {"readers": None}, BOB).status == 403
-    assert (ids(home, BOB), ids(home, EVE)) == ({paper}, set())
+        assert home.post("/api/papers/add", body).json["reason"] == "folder_not_allowed", folder
 
 
 def test_a_paper_that_comes_back_is_as_limited_as_it_was(home: Bench) -> None:
@@ -432,9 +421,9 @@ def test_a_paper_that_comes_back_is_as_limited_as_it_was(home: Bench) -> None:
     body = {"source": "folder", "folder": str(home.papers / "heat"), "main": "main.tex"}
     for more in ({}, {"readers": None}):
         assert home.post("/api/papers/%s/remove" % paper).status == 200
-        [line] = home.get("/api/sources/folders", BOB).json["folders"]
+        [line] = home.get("/api/sources/folders").json["folders"]
         assert (line["former"], line["limited"]) == (paper, True)
-        assert home.post("/api/papers/add", {**body, **more}, BOB).status == 202
+        assert home.post("/api/papers/add", {**body, **more}).status == 202
         assert (ids(home, CAROL), ids(home, FRED)) == ({paper}, set())
 
 
@@ -443,10 +432,10 @@ def test_a_new_paper_beside_a_limited_one_begins_as_limited(home: Bench) -> None
     paper = home.add("heat", BOB)
     (home.papers / "heat" / "two.tex").write_text(TEX)
     limit(home, paper, BOB, CAROL)
-    offered = {one["main"]: one["readers"] for one in home.get("/api/sources/folders", BOB).json["folders"]}
+    offered = {one["main"]: one["readers"] for one in home.get("/api/sources/folders").json["folders"]}
     assert offered["two.tex"] == {"people": [BOB, CAROL], "groups": []}
     body = {"source": "folder", "folder": str(home.papers / "heat"), "main": "two.tex"}
-    second = home.post("/api/papers/add", body, BOB).json["paper"]["id"]
+    second = home.post("/api/papers/add", body).json["paper"]["id"]
     assert (second in ids(home, CAROL), second in ids(home, FRED)) == (True, False)
     assert home.get("/api/papers/%s/readers" % second).json["shared"] is True
 

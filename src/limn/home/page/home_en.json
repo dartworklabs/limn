@@ -83,6 +83,7 @@
   "허용된 폴더에서 원고를 찾지 못했습니다.": "No manuscript was found in the allowed folders.",
   "GitHub의 일부 저장소를 읽지 못했습니다.": "Some GitHub repositories couldn't be read.",
   "아직 고를 수 있는 저장소나 폴더가 없습니다. 서버 관리자가 아래 명령 가운데 하나를 먼저 실행해야 합니다.": "There is no repository or folder to choose yet. The server's administrator has to run one of these commands first.",
+  "아직 고를 수 있는 저장소가 없습니다. 서버 관리자가 아래 명령을 먼저 실행해야 합니다.": "There is no repository to choose yet. The server's administrator has to run this command first.",
   "GitHub 저장소를 읽을 토큰 넣기": "Add a token that reads GitHub repositories",
   "이 서버의 폴더 허용하기": "Allow a folder on this server",
   "원고 파일": "Manuscript file",

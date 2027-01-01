@@ -131,7 +131,8 @@ class ModuleBoundary(unittest.TestCase):
 
     def test_the_people_format_member_state_imports_brings_no_server_store_or_notices(self):
         """member_state.py takes people.json's entry check and text from limn.security.people_store; that module imports only the standard
-        library, limn.platform.files, its own parser and leaf modules - never the server, the pin store, notices or HTTP."""
+        library, limn.platform.files, its own parser, the store of who may see a paper (one who leaves the list leaves it in
+        the same step) and leaf modules - never the server, the pin store, notices or HTTP."""
         self.assertIn("limn.security.people_store", self.imported(ACCESS_PY))
         self.assertEqual(
             {n for n in self.imported(PEOPLE_PY) if n.startswith("limn")},
@@ -140,6 +141,7 @@ class ModuleBoundary(unittest.TestCase):
                 "limn.platform.text",
                 "limn.runtime.paths",
                 "limn.security.people_parse",
+                "limn.security.readers_store",
                 "limn.security.values",
             },
         )

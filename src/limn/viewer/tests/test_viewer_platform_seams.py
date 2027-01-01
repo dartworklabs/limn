@@ -151,6 +151,7 @@ class RequestFallback(unittest.TestCase):
                 js_seam_wired("setRequestFallback"),
                 extract_js_fn("endpointUrl"),
                 extract_js_fn("isExpected"),
+                extract_js_fn("isRecord"),
                 extract_js_fn("apiUnanswered"),
                 "let pendingWrites=0;",
                 js_request_api(),
@@ -163,10 +164,19 @@ class RequestFallback(unittest.TestCase):
         return json.loads(run_node(script))
 
     def test_a_refusal_of_the_person_is_told_and_no_other_failure(self):
-        """401 and 403 are told by their endpoint before the read fails; a missing document or a broken server is not."""
-        for status, told in ((401, True), (403, True), (404, False), (503, False)):
-            with self.subTest(status=status):
-                answer = "FETCH=()=>Promise.resolve({status:%d,json:()=>Promise.resolve({})});" % status
+        """401 and 403, and the 404 of a whole paper, are told by their endpoint before the read fails; a missing document
+        or a broken server is not."""
+        gone, missing = '{"reason":"no_such_paper"}', '{"reason":"not_found"}'
+        for status, body, told in (
+            (401, "{}", True),
+            (403, "{}", True),
+            (404, gone, True),
+            (404, missing, False),
+            (404, "{}", False),
+            (503, gone, False),
+        ):
+            with self.subTest(status=status, body=body):
+                answer = "FETCH=()=>Promise.resolve({status:%d,json:()=>Promise.resolve(%s)});" % (status, body)
                 got = self.run_api("\n".join(["function errText(){return '';}", extract_js_fn("apiError"), answer]))
                 self.assertEqual([entry for entry in got if entry[0] == "refused"], [["refused", "GET /api/x"]] * told)
                 self.assertEqual(got[-1], ["threw", "HTTP %d" % status])

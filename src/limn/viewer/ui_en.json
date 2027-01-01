@@ -366,6 +366,7 @@
  "reason:no_parent": "The first commit has no earlier manuscript to compare with.",
  "reason:no_source_here": "Couldn't trace the source at that spot. Select a slightly larger area that has text.",
  "reason:no_source_lines": "There are no source lines here: a view-only document or a region pin has only a page and a region.",
+ "reason:no_such_paper": "There is no such paper.",
  "reason:not_allowed": "This account is not allowed on this viewer.",
  "reason:not_found": "Not found.",
  "reason:not_in_repo": "The document's build folder must be inside a Git repository.",

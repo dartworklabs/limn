@@ -4,15 +4,18 @@ the folder and one fetched from GitHub may show the same files."""
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from limn.platform.git import read_git
 
-GOOD_FOR = 10.0  # seconds an answer holds: the list of manuscripts asks for every folder at once
+GOOD_FOR = 10.0  # seconds an answer holds: the lists ask for one folder many times over
 PATIENCE = 5.0
+CLONES_MOST = 5  # clones of clones on this machine that are followed
 _ADDRESS = re.compile(r"(?:^|[/:])([^/:\s]+)/([^/:\s]+?)(?:\.git)?/*$")
+_RAW = ("config", "--get-regexp", r"^remote\..*\.(url|pushurl)$")  # as written: an address may be rewritten on its way
+_USED = ("remote", "-v")  # as git goes there, with url.<base>.insteadOf
 
 
 def named_in(address: str) -> str | None:
@@ -22,33 +25,86 @@ def named_in(address: str) -> str | None:
     return None if found is None else ("%s/%s" % (found[1], found[2])).lower()
 
 
-def repositories_at(folder: Path) -> frozenset[str]:
-    """The repositories that the remotes of the clone around folder name; none where there is no clone. One of another
-    account's is read too: its settings are looked at, and nothing in it is run."""
-    asked = ["-c", "safe.directory=*", "config", "--get-regexp", r"^remote\..*\.(url|pushurl)$"]
-    _, said, _ = read_git(asked, folder, PATIENCE)
-    named = (named_in(line.partition(" ")[2]) for line in said.splitlines())
-    return frozenset(one for one in named if one is not None)
+def _git_folder(folder: Path) -> Path | None:
+    """What git reads for the clone around folder, or for the bare repository that folder is; None where there is none.
+    Looked for here and named to git, which would pass over the clone of another account as if it were not there. An
+    empty folder named .git is none to git either."""
+    if _is_repository(folder):
+        return folder
+    places = (place / ".git" for place in (folder, *folder.parents))
+    return next((place for place in places if place.is_file() or _is_repository(place)), None)
+
+
+def _is_repository(folder: Path) -> bool:
+    """Whether folder is what git keeps of a repository. One that cannot be looked into is taken for one."""
+    try:
+        (folder / "HEAD").stat()
+        (folder / "objects").stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _addresses(git_folder: Path) -> tuple[str, ...] | None:
+    """The addresses of the clone's remotes, as they are written and as git uses them. None when git cannot say."""
+    found: list[str] = []
+    for asked in (_RAW, _USED):
+        status, said, _ = read_git(["--git-dir", str(git_folder), *asked], git_folder.parent, PATIENCE)
+        if status not in ((0, 1) if asked is _RAW else (0,)):  # 1 is how `config` says that there is none
+            return None
+        for line in said.splitlines():
+            address = line.partition(" " if asked is _RAW else "\t")[2]
+            found.append(address if asked is _RAW else address.rpartition(" (")[0])
+    return tuple(found)
+
+
+def _here(addresses: tuple[str, ...], top: Path) -> Iterator[Path]:
+    """The folders of this machine among the addresses; top is the clone's own."""
+    for address in addresses:
+        path = address.removeprefix("file://")
+        if path.startswith(("/", "./", "../")):
+            yield (top / path).resolve()
+
+
+def repositories_at(folder: Path) -> frozenset[str] | None:
+    """The repositories that the remotes of the clone around folder name, and those of a clone on this machine that it was
+    cloned from; empty where there is no clone. None when git cannot say: nobody then knows whose files they are. Settings
+    are looked at, and nothing in the clone is run."""
+    waiting, seen, named = [folder.resolve()], set[Path](), set[str]()
+    while waiting and len(seen) < CLONES_MOST:
+        git_folder = _git_folder(waiting.pop())
+        if git_folder is None or git_folder in seen:
+            continue
+        seen.add(git_folder)
+        addresses = _addresses(git_folder)
+        if addresses is None:
+            return None
+        named |= {one for one in map(named_in, addresses) if one is not None}
+        waiting += _here(addresses, git_folder.parent if git_folder.name == ".git" else git_folder)
+    return frozenset(named)
 
 
 @dataclass
 class Clones:
     """repositories_at, remembered for a moment."""
 
-    look: Callable[[Path], frozenset[str]] = repositories_at
+    look: Callable[[Path], frozenset[str] | None] = repositories_at
     clock: Callable[[], float] = time.monotonic
     _lock: threading.Lock = field(default_factory=threading.Lock)
-    _held: dict[Path, tuple[float, frozenset[str]]] = field(default_factory=dict)
+    _held: dict[Path, tuple[float, frozenset[str] | None]] = field(default_factory=dict)
 
-    def at(self, folder: Path) -> frozenset[str]:
-        """The repositories folder is a clone of."""
+    def at(self, folder: Path) -> frozenset[str] | None:
+        """The repositories folder is a clone of, or None when git cannot say."""
         now = self.clock()
         with self._lock:
-            until, found = self._held.get(folder, (0.0, frozenset[str]()))
+            until, found = self._held.get(folder, (now, None))
         if now < until:
             return found
         found = self.look(folder)
+        then = self.clock()  # a slow answer holds as long as a quick one
         with self._lock:
-            self._held = {one: held for one, held in self._held.items() if now < held[0]}
-            self._held[folder] = (now + GOOD_FOR, found)
+            self._held = {one: held for one, held in self._held.items() if then < held[0]}
+            self._held[folder] = (then + GOOD_FOR, found)
         return found

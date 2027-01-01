@@ -14,7 +14,7 @@ import pytest
 
 from limn.home import routes
 from limn.home.access_application import SEATS
-from limn.home.front_http import CODE_MOST, anyone, editors, people
+from limn.home.front_http import CODE_MOST, anyone, editors, owners, people
 
 from helpers_papers_home import ALICE, BOB, CAROL, DAVE, ELSEWHERE, Bench, bench, headers_of, until
 
@@ -341,9 +341,10 @@ def path_of(route: object, held: str) -> str:
 
 
 def test_every_path_of_the_home_says_who_may_ask() -> None:
-    """A new path is one of these three, or this fails: nothing that changes the list is open to a viewer or an agent."""
+    """A new path is one of these four, or this fails: nothing that changes the list is open to a viewer or an agent."""
     declared = {(route.method, route.before, route.after): route.may for route in OWN}
-    assert set(declared.values()) == {anyone, people, editors}
+    assert set(declared.values()) == {anyone, people, editors, owners}
+    assert [key for key, may in declared.items() if may is owners] == [("GET", "/api/sources/folders", None)]
     open_to_all = {key for key, may in declared.items() if may is anyone}
     assert open_to_all == {("GET", "/api/version", None), ("GET", "/api/home", None), ("GET", "/api/papers", None)}
     assert {key for key, may in declared.items() if may is people} == {
@@ -366,7 +367,7 @@ def test_a_role_gets_as_far_as_the_path_says(home: Bench, route: object) -> None
         return got.status not in (401, 403) or got.json["reason"] in ("token_missing", "folder_not_allowed")
 
     assert reached(ALICE)
-    assert reached(BOB)
+    assert reached(BOB) == (route.may is not owners)
     assert reached(CAROL) == (route.may in (anyone, people))
     assert reached(None, Authorization="Bearer " + token) == (route.may is anyone)
     assert not reached(DAVE)

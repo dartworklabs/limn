@@ -1222,12 +1222,14 @@ function drawAdd() {
           make(
             'p',
             {},
-            say(
-              '아직 고를 수 있는 저장소나 폴더가 없습니다. 서버 관리자가 아래 명령 가운데 하나를 먼저 실행해야 합니다.',
-            ),
+            home.may.access
+              ? say(
+                  '아직 고를 수 있는 저장소나 폴더가 없습니다. 서버 관리자가 아래 명령 가운데 하나를 먼저 실행해야 합니다.',
+                )
+              : say('아직 고를 수 있는 저장소가 없습니다. 서버 관리자가 아래 명령을 먼저 실행해야 합니다.'),
           ),
           commandLine(say('GitHub 저장소를 읽을 토큰 넣기'), 'limn home github add <owner>'),
-          commandLine(say('이 서버의 폴더 허용하기'), 'limn home roots add <folder>'),
+          ...(home.may.access ? [commandLine(say('이 서버의 폴더 허용하기'), 'limn home roots add <folder>')] : []),
         ]),
   );
   box('add-source').hidden = !github || !folders;

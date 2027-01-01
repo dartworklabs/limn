@@ -64,6 +64,7 @@ NOTE_FOR = 600.0  # seconds that the list says why a fetching anew failed
 GONE = CannotDo(ReasonCode("not_found"), Words("목록에 없는 논문입니다."))
 NO_MAIN = CannotDo(ReasonCode("main_not_found"), Words("그 경로에 원고 파일이 없습니다."))
 NOT_ALLOWED = CannotDo(ReasonCode("folder_not_allowed"), Words("이 서버가 허용한 폴더가 아닙니다."))
+OWNERS_ONLY = CannotDo(ReasonCode("not_allowed"), Words("이 서버의 폴더에 있는 원고는 소유자만 추가할 수 있습니다."))
 BUSY = CannotDo(ReasonCode("busy"), Words("이미 진행하고 있습니다. 끝난 뒤 다시 해 보세요."))
 
 
@@ -256,13 +257,14 @@ class PaperDesk:
         return added
 
     def add_folder(self, folder: Path, main: MainFile, adder: Adder) -> Added | CannotDo:
-        """Connect a manuscript of an allowed folder. One with files of a paper that adder may not see is not allowed."""
+        """Connect a manuscript of an allowed folder. Only an owner does: a folder can hold the files of a paper that
+        others may not see, as a copy that nothing tells from another manuscript."""
+        if adder.sight is not None and not adder.sight.owns:
+            return OWNERS_ONLY
         place = allowed(folder, self.settings().roots, self.own_places())
         if place is None:
             return NOT_ALLOWED
         source = FolderSource(place, False)
-        if self.readers.closed(self.registry.now(), source, adder.sight, main):
-            return NOT_ALLOWED
         found = manuscript_at(place, main)
         if found is None:
             return NO_MAIN
@@ -353,8 +355,8 @@ class PaperDesk:
 
         def step(papers: Papers) -> Papers:
             """Add the paper, or refuse."""
-            if self.readers.closed(papers, source, adder.sight, main):
-                raise Refused(MISSING if type(source) is GithubSource else NOT_ALLOWED)
+            if self.readers.closed(papers, source, adder.sight):
+                raise Refused(MISSING)
             before = paper_of(papers, source, main if like is None else main_below_root(like.paper))
             if before is not None and not listed_no_more(before):
                 raise Refused(
@@ -383,6 +385,7 @@ class PaperDesk:
             placed.append(Added(paper, before))
             return papers.with_paper(paper)
 
+        self.readers.look_ahead(self.registry.now(), source, main)
         try:
             self.registry.change(step)
         except Refused as refused:

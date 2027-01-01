@@ -643,6 +643,9 @@ def test_the_folders_people_may_choose_from(desk: Desk) -> None:
     assert str(more) not in desk.done("home", "roots", "remove", str(more))
     assert "not a folder" in desk.refused("home", "roots", "add", "/")
     assert "not among" in desk.refused("home", "roots", "remove", str(more))
+    assert "its own files" in desk.refused("home", "roots", "add", str(desk.home.data))
+    desk.done("home", "roots", "add", str(more))
+    assert "can be added" in desk.refused("home", "backup", "--to", str(desk.folder))
 
 
 def test_a_token_is_never_taken_from_the_command_line(desk: Desk) -> None:

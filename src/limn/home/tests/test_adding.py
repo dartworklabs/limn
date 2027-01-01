@@ -205,6 +205,62 @@ def test_the_repository_of_a_limited_folder_is_not_there_either(home: Bench) -> 
     assert searched(home)["readers"] == {"people": [], "groups": []}
 
 
+@pytest.mark.parametrize("how", ["rewritten", "copied", "worktree", "unreadable"])
+def test_a_limited_folder_is_known_for_a_clone_however_it_came_about(home: Bench, how: str) -> None:
+    """By an address that git rewrites, through a clone on this machine, in a second work tree. One that git cannot read
+    may be a clone of anything."""
+    first = home.manuscript("first")
+    git(first, "init", "-q")
+    git(first, "add", ".")
+    git(first, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "-m", "x")
+    git(first, "remote", "add", "origin", "https://github.com/example/heat_pump")
+    folder = home.papers / "second"
+    match how:
+        case "rewritten":
+            folder = first
+            git(first, "remote", "set-url", "origin", "lab:pump")
+            git(first, "config", "url.git@github.com:example/heat_.insteadOf", "lab:")
+        case "copied":
+            subprocess.run(["git", "clone", "-q", str(first), str(folder)], check=True)
+        case "worktree":
+            git(first, "worktree", "add", "-q", "--detach", str(folder))
+        case _:
+            folder = first
+            (first / ".git" / "config").write_text("[remote")
+    added = home.home.desk.add_folder(folder, MainFile("main.tex"), Adder(Login(ALICE), None, Chosen()))
+    assert type(added) is Added
+    listed(home)
+    assert home.get("/api/sources/github", BOB).json["repositories"] == []
+    assert add(home, "notes/main.tex", BOB)["reason"] == "token_missing"
+    assert len(home.get("/api/sources/github").json["repositories"]) == 1
+    home.post("/api/papers/%s/readers" % added.paper.id, {"readers": None})
+    assert add(home, "notes/main.tex", BOB)["status"] == 202
+
+
+def test_an_editor_chooses_who_sees_the_paper_they_add(home: Bench) -> None:
+    """And sees it themselves."""
+    write_people(home.data, {ALICE: "owner", BOB: "editor", CAROL: "viewer", DAVE: "editor"})
+    listed(home)
+    added = add(home, readers={"people": [CAROL], "groups": []})
+    assert (added["status"], added["paper"]["seen_by"]) == (202, 3)
+    seen = {login: len(home.get("/api/papers", login).json["papers"]) for login in (ALICE, BOB, CAROL, DAVE)}
+    assert seen == {ALICE: 1, BOB: 1, CAROL: 1, DAVE: 0}
+
+
+def test_whoever_could_not_choose_its_readers_cannot_by_bringing_a_paper_back(home: Bench) -> None:
+    """A paper of somebody else's stays theirs to open."""
+    write_people(home.data, {ALICE: "owner", BOB: "editor", CAROL: "viewer", DAVE: "editor"})
+    paper = connected(home, login=ALICE)
+    home.post("/api/papers/%s/readers" % paper, {"readers": {"people": [BOB], "groups": []}})
+    assert home.post("/api/papers/%s/remove" % paper).status == 200
+    refused = add(home, readers={"people": [CAROL], "groups": []})
+    assert (refused["status"], refused["reason"]) == (403, "not_allowed")
+    assert add(home, readers=None)["status"] == 202
+    assert home.post("/api/papers/%s/readers" % paper, {"readers": None}, BOB).status == 403
+    seen = {login: len(home.get("/api/papers", login).json["papers"]) for login in (BOB, CAROL, DAVE)}
+    assert seen == {BOB: 1, CAROL: 0, DAVE: 0}
+
+
 def test_people_who_add_one_manuscript_at_once_get_one_paper(home: Bench) -> None:
     """The others hear that it is there."""
     listed(home)

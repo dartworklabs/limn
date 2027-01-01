@@ -465,7 +465,7 @@ limn url papers
 | Task | Command |
 | --- | --- |
 | Bring an instance in with its pins | `limn home import paper2`. Its old address keeps working until `limn home settle paper2` |
-| Offer manuscripts that are folders of this machine | `limn home roots add /srv/papers` |
+| Offer manuscripts that are folders of this machine to the owners | `limn home roots add /srv/papers` |
 | See the papers, take one off the list | `limn home papers`, `limn home remove <paper>`. Pins are kept |
 | Keep backups on another disk | `limn home backup --to /mnt/backup`. One is made every day and kept for 14 days |
 | Put pins back | `limn home restore <file>` |

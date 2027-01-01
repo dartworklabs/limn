@@ -10,7 +10,7 @@ from limn.home.adding_service import Added, PaperDesk
 from limn.home.agents_service import GOOD_FOR, Agents, NewAgent
 from limn.home.catalogue_service import MISSING, Catalogue, Searched
 from limn.home.contracts import BackupStanding, CannotDo, Listening, NoPaper, Starting, Stopped
-from limn.home.front_http import HomeRequest, HomeRoute, anyone, editors, people
+from limn.home.front_http import HomeRequest, HomeRoute, anyone, editors, owners, people
 from limn.home.manuscript_service import manuscripts_below
 from limn.home.papers_answer import Json, Reader, Seen, known_pins, may_remove, paper_answer, papers_answer
 from limn.home.people_routes import readers_fields
@@ -122,7 +122,7 @@ class HomeAnswers:
                     "picture": who.actor.get("pic"),
                 },
                 "can": {"add": _edits(who), "access": owns, "connect": _edits(who)},
-                "sources": {"github": bool(parts.catalogue.held()), "folders": bool(parts.settings().roots)},
+                "sources": {"github": bool(parts.catalogue.held()), "folders": owns and bool(parts.settings().roots)},
                 "agents": len(parts.agents.seen_by(login, False)),
                 "backup": {
                     "at": backup.at,
@@ -297,7 +297,7 @@ class HomeAnswers:
         )
 
     def folders(self, asked: HomeRequest) -> Reply:
-        """GET /api/sources/folders."""
+        """GET /api/sources/folders, for owners: no paper is hidden from them."""
         found = manuscripts_below(self.parts.settings().roots, self.parts.desk.own_places())
         return json_reply(
             {
@@ -310,7 +310,6 @@ class HomeAnswers:
                         **self._placed(FolderSource(one.folder, False), one.main),
                     }
                     for one in found
-                    if not self._closed(FolderSource(one.folder, False), asked)
                 ]
             }
         )
@@ -377,7 +376,7 @@ def home_routes(answers: HomeAnswers) -> tuple[HomeRoute, ...]:
         HomeRoute("POST", "/api/sources/refresh", None, editors, answers.refresh),
         HomeRoute("GET", "/api/sources/github", None, editors, answers.repositories),
         HomeRoute("GET", "/api/sources/github/manuscripts", None, editors, answers.manuscripts),
-        HomeRoute("GET", "/api/sources/folders", None, editors, answers.folders),
+        HomeRoute("GET", "/api/sources/folders", None, owners, answers.folders),
         HomeRoute("POST", "/api/agents/code", None, editors, answers.code),
         HomeRoute("GET", "/api/agents", None, people, answers.agents),
         HomeRoute("POST", "/api/agents/", "/revoke", people, answers.revoke),

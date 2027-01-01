@@ -4,7 +4,7 @@ Sight is the one place that decides it: the door of the home, the door of the pa
 Whether somebody may change who sees a paper is the home's to decide, before it calls Readership."""
 
 import secrets
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypeAlias
@@ -65,11 +65,11 @@ NotChanged: TypeAlias = NoSuchPerson | NoSuchGroup | NameTaken | PeopleUnknown |
 
 @dataclass(frozen=True)
 class Readership:
-    """Changes readers.json in folder. members are the logins on the list of people now, None while it cannot be used;
-    record writes down an action of limn.security.audit, who did it and to what."""
+    """Changes readers.json in folder. members are the logins on the list of people now with their roles,
+    None while it cannot be used; record writes down an action of limn.security.audit, who did it and to what."""
 
     folder: Path
-    members: Callable[[], Collection[str] | None]
+    members: Callable[[], Mapping[str, str] | None]
     record: Callable[[str, By, Mapping[str, object]], object]
 
     def _unlisted(self, people: frozenset[str]) -> NoSuchPerson | PeopleUnknown | None:
@@ -155,12 +155,13 @@ class Readership:
 
     def forget_who_left(self) -> ReadersUnusable | None:
         """Take everybody who is not on the list of people out of every group and every paper's readers: one who comes
-        back some day starts with what is open to everybody. Nothing changes while the list cannot be used."""
+        back some day starts with what is open to everybody. Nothing changes while the list cannot be used or names no owner:
+        it is not whole then."""
 
         def step(book: ReaderBook) -> tuple[ReaderBook, None]:
             """The book with nobody else."""
             members = self.members()
-            if members is None:
+            if members is None or "owner" not in members.values():
                 return book, None
             there = frozenset(members)
             groups = tuple(replace(one, people=one.people & there) for one in book.groups)

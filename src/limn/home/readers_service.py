@@ -85,29 +85,42 @@ def why_not(refused: NotChanged) -> CannotDo:
 class PaperReaders:
     """The readers of the home's papers. book is what readers.json says now, change writes it, members are the people of
     the home with their roles, None while their list cannot be used, and repositories names those a folder of this
-    machine is a clone of."""
+    machine is a clone of, None when that cannot be said."""
 
     book: Callable[[], ReaderBook | ReadersUnusable]
     change: Readership
     members: Callable[[], Mapping[str, Role] | None]
-    repositories: Callable[[Path], frozenset[str]]
+    repositories: Callable[[Path], frozenset[str] | None]
 
-    def _named(self, source: Source, main: MainFile | None) -> frozenset[str]:
-        """The repositories the files of source are of, by name. The main file may lie in a clone below the folder."""
+    def _named(self, source: Source, main: MainFile | None) -> frozenset[str] | None:
+        """The repositories the files of source are of, by name, or None when that cannot be said. The main file may lie
+        in a clone below the folder."""
         match source:
             case GithubSource(name=name):
                 return frozenset[str]((name.lower(),)) if name else frozenset[str]()
             case FolderSource(folder=folder):
+                here = self.repositories(folder)
                 below = frozenset[str]() if main is None else self.repositories((folder / main).parent)
-                return self.repositories(folder) | below
+                return None if here is None or below is None else here | below
 
     def shares(self, paper: Paper, source: Source, main: MainFile | None = None) -> bool:
         """Whether paper shows files of source: one repository or one folder, or a folder that is a clone of the other's
-        repository. main is the main file in source, where it is known."""
+        repository. A clone that cannot be read may be one of it. main is the main file in source, where it is known."""
         if share_files(paper.source, source):
             return True
-        named = self._named(source, main)
-        return bool(named) and not named.isdisjoint(self._named(paper.source, main_below_root(paper)))
+        named, other = self._named(source, main), self._named(paper.source, main_below_root(paper))
+        return named is None or other is None or not named.isdisjoint(other)
+
+    def look_ahead(self, papers: Papers, source: Source, main: MainFile) -> None:
+        """Have the folders read that `closed` and `settle` will ask about. git may take its time over one, and nobody
+        else's change of the list is to wait for it."""
+        match self.book():
+            case ReadersUnusable():
+                pass
+            case ReaderBook(papers=limited):
+                for paper in papers.listed:
+                    if paper.id in limited:
+                        self.shares(paper, source, main)
 
     def limits(self, paper: PaperId) -> bool:
         """Whether somebody the home lets in may not see the paper."""
@@ -127,12 +140,12 @@ class PaperReaders:
             case ReaderBook(papers=papers) as book:
                 return len(owners | (book.chosen(papers[paper]) & members.keys())) if paper in papers else None
 
-    def closed(self, papers: Papers, source: Source, sight: Sight | None, main: MainFile | None = None) -> bool:
+    def closed(self, papers: Papers, source: Source, sight: Sight | None) -> bool:
         """Whether source holds the files of a paper, on the list or taken off it, that whoever asks may not see. Another
         paper of the same files would show them."""
         if sight is None:
             return False
-        return any(not sight.sees(paper.id) and self.shares(paper, source, main) for paper in papers.listed)
+        return any(not sight.sees(paper.id) and self.shares(paper, source) for paper in papers.listed)
 
     def settle(self, papers: Papers, paper: Paper, before: Paper | None, adder: Adder) -> CannotDo | None:
         """Write down who sees a paper that is about to come onto the list; before is the same one as it was taken off.

@@ -259,6 +259,9 @@ def _roots(data: Path, options: Options) -> int:
     elif options.action == "add":
         if not folder.is_dir() or folder == Path("/"):
             raise HomeCommandRefused("not a folder that can be allowed: %s" % folder)
+        kept = (data, read_settings(data).backup.folder)
+        if any(folder.is_relative_to(one.resolve()) for one in kept if one is not None):
+            raise HomeCommandRefused("the home keeps its own files there, and offers none of them: %s" % folder)
         held = change_settings(data, lambda now: replace(now, roots=(*(r for r in now.roots if r != folder), folder)))
     else:
         if folder not in read_settings(data).roots:
@@ -344,6 +347,11 @@ def _backup(data: Path, options: Options) -> int:
         raise HomeCommandRefused("--keep-days takes 1 to 3650")
     if options.to is not None and not Path(options.to).expanduser().is_dir():
         raise HomeCommandRefused("no such folder: %s" % options.to)
+    if options.to is not None:
+        aside = Path(options.to).expanduser().resolve()
+        above = next((root for root in read_settings(data).roots if root.is_relative_to(aside)), None)
+        if above is not None:
+            raise HomeCommandRefused("no manuscript below the backups' folder can be added: %s is allowed" % above)
     plan = change_settings(data, lambda held: _plan(held, options)).backup
     print("every day at %s, kept %d days, in %s" % (plan.at, plan.keep_days, plan.folder or data / "backups"))
     if plan.folder is None or plan.folder.stat().st_dev == data.stat().st_dev:
@@ -497,7 +505,7 @@ def _parser() -> argparse.ArgumentParser:
     settle = verb("settle", "Close the address a paper had before it was brought in")
     settle.add_argument("paper", help="its id in the address: /p/<id>/")
     for name, words, what in (
-        ("roots", "The folders of this machine whose manuscripts people may add from the page", "folder"),
+        ("roots", "The folders of this machine whose manuscripts owners may add from the page", "folder"),
         ("github", "The GitHub tokens with which the home reads repositories, one for each owner", "owner"),
     ):
         sub = verb(name, words)

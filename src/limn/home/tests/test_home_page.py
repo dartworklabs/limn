@@ -498,6 +498,10 @@ class Adding(HomeTestCase):
         for command in ("limn home github add <owner>", "limn home roots add <folder>"):
             self.expect(page.locator("#add-none")).to_contain_text(command)
         self.expect(page.locator("#add-choices")).to_be_hidden()
+        self.stub.home["can"] = {**self.stub.home["can"], "access": False}  # an editor, who adds no folder
+        page = self.add_page()
+        self.expect(page.locator("#add-none")).to_contain_text("limn home github add <owner>")
+        self.expect(page.locator("#add-none")).not_to_contain_text("폴더")
 
     def test_a_path_is_typed_when_the_manuscript_is_not_in_the_list(self):
         for found, truncated, says in (([], False, "원고를 찾지 못했습니다"), (None, True, "일부만 살펴봤습니다")):

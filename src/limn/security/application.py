@@ -18,7 +18,7 @@ from limn.security.readers_parse import ReaderBook, ReadersUnusable
 from limn.security.readers_service import Sight
 from limn.security.readers_store import read_readers
 from limn.security.token_parse import TokenRow
-from limn.security.values import NO_PAPER, NO_SUCH_PAPER, ManagedAccess
+from limn.security.values import NO_SUCH_PAPER, ManagedAccess
 from limn.web.errors import HTTPError
 
 
@@ -162,7 +162,7 @@ class DoorGuards:
         settings = self.config.access_settings
         access.admit(principal, host, headers, settings, self.roles, self.managed)
         if settings.paper is not None and not self.sight(principal).sees(settings.paper):
-            raise HTTPError(404, NO_SUCH_PAPER, reason=NO_PAPER)
+            raise HTTPError(404, NO_SUCH_PAPER, reason="no_such_paper")
 
 
 @dataclass(frozen=True)

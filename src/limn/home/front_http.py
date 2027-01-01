@@ -19,7 +19,7 @@ from limn.home.values import PaperId, ReasonCode, Words
 from limn.platform.effects import reading
 from limn.runtime.activity import RequestActivity
 from limn.security.readers_service import Sight
-from limn.security.values import NO_PAPER, NO_SUCH_PAPER, AuthProvider
+from limn.security.values import NO_SUCH_PAPER, AuthProvider
 from limn.web import request_input
 from limn.web.answers import accepted
 from limn.web.app import Actor, Json, Principal
@@ -324,7 +324,7 @@ class HomeHandler(GuardedHandler):
     def _there(self, paper: str, sight: Sight | None = None) -> None:
         """404 for a paper that is not on the list, and in the same words for one that is not in sight."""
         if (sight is not None and not sight.sees(paper)) or type(self.web.reach(PaperId(paper))) is NoPaper:
-            raise HTTPError(404, NO_SUCH_PAPER, reason=NO_PAPER)
+            raise HTTPError(404, NO_SUCH_PAPER, reason="no_such_paper")
 
     def _own(self, work: ExitStack, principal: Principal, path: str, query: str) -> None:
         """Answer one of the home's own paths."""
@@ -372,7 +372,7 @@ class HomeHandler(GuardedHandler):
         """Hand the request to the paper's server."""
         match self.web.reach(asked.paper):
             case NoPaper():
-                raise HTTPError(404, NO_SUCH_PAPER, reason=NO_PAPER)
+                raise HTTPError(404, NO_SUCH_PAPER, reason="no_such_paper")
             case Starting():
                 raise self._not_now()
             case Stopped(words=words, reason=reason):
