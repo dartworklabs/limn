@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
 
-from limn.home.values import Moment, Paper, ReasonCode, ServeArg, Words
+from limn.home.values import InstanceName, Moment, Paper, PinCount, ReasonCode, ServeArg, Words
 
 
 @dataclass(frozen=True)
@@ -73,3 +73,15 @@ class BackupStanding:
     at: Moment | None
     trouble: CannotDo | None
     same_disk: bool
+
+
+@dataclass(frozen=True)
+class Arrival:
+    """An instance that wants to come: as a paper, with its name, its state folder, and how many pins its own files say
+    there are, and how many of them are open."""
+
+    paper: Paper
+    instance: InstanceName
+    state: Path
+    pins: PinCount
+    open: PinCount

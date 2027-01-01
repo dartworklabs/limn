@@ -9,23 +9,28 @@ from pathlib import Path
 from limn.home.access_application import Callers, HomeAccess, HomeRun, OpenedBy, home_run, may_have_agents
 from limn.home.adding_service import PaperDesk
 from limn.home.agents_service import Agents, Codes
+from limn.home.backup_service import Backups
 from limn.home.catalogue_service import Catalogue
 from limn.home.clone_service import GITHUB, Cloner
-from limn.home.contracts import BackupStanding
+from limn.home.control_application import Control, ControlDoor
 from limn.home.front_http import HomeHandler, HomeWeb
 from limn.home.github_service import API, Github
 from limn.home.github_store import FILE as TOKEN_FILE, read_tokens
 from limn.home.launch_service import Command, Folders, HomeFacts, Launcher, documents_of
+from limn.home.moving_service import Mover
 from limn.home.old_doors_application import OldDoors
 from limn.home.page_answer import PAGE_DIR, home_page_answer, read_home_page
 from limn.home.papers_store import Registry
 from limn.home.peer_service import can_tell, opened_by
+from limn.home.restore_service import Restorer
 from limn.home.routes import HomeAnswers, HomeParts, home_routes
 from limn.home.settings_parse import HomeSettings
 from limn.home.settings_store import SettingsUnusable, read_settings
+from limn.home.state_service import Copier
+from limn.home.summary_parse import Summary
 from limn.home.summary_service import Summaries
 from limn.home.supervisor_service import Supervisor, python_command
-from limn.home.values import FolderSource, GithubSource, Login, Moment, Paper, PaperId
+from limn.home.values import FolderSource, GithubSource, Login, Moment, Paper, PaperId, Papers
 from limn.platform.build_turns import BuildTurns
 from limn.platform.json_parse import is_object
 from limn.platform.text import is_text
@@ -46,7 +51,7 @@ Recorder = Callable[[str, Mapping[str, object]], object]
 @dataclass(frozen=True)
 class HomeOptions:
     """What a home is started with. address is where people open it, None when nobody said; key this run's secret between
-    the home and its papers' servers; turns how many builds run at once."""
+    the home and its papers' servers; name_of_home what its backups are called after; turns how many builds run at once."""
 
     folders: Folders
     port: int
@@ -57,6 +62,7 @@ class HomeOptions:
     key: str
     name: str
     version: str
+    name_of_home: str = "home"
     github_api: str = API
     github: str = GITHUB
     command: Command = python_command
@@ -115,19 +121,26 @@ class Home:
     summaries: Summaries
     doors: OldDoors
     catalogue: Catalogue
+    backups: Backups
+    control: ControlDoor
 
     def handler(self) -> type[HomeHandler]:
         """The handler of the home's own port."""
         return type("HomeRunHandler", (HomeHandler,), {"web": self.web})
 
     def start(self) -> None:
-        """Start the papers' servers and open their old addresses."""
+        """Start the papers' servers, open their old addresses, listen to this machine's commands and watch the clock
+        for the next backup."""
         self.desk.start()
         self.doors.settle()
         threading.Thread(target=self.doors.watch, name="limn-old-doors", daemon=True).start()
+        self.control.open()
+        threading.Thread(target=self.backups.watch, name="limn-backups", daemon=True).start()
 
     def close(self) -> None:
         """End everything that was started, the papers' servers last."""
+        self.control.close()
+        self.backups.end()
         self.desk.end()
         self.doors.close()
         self.summaries.close()
@@ -217,6 +230,15 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         lambda wanted, login: needs.revoke_token(run.access_dir, wanted, recorded(login)),
         lambda login: may_have_agents(security.people_roles(), login),
     )
+    backups = Backups(
+        data,
+        options.name_of_home,
+        options.version,
+        lambda: read_settings(data),
+        lambda: kept_papers(folders, desk.registry.now()),
+        Copier(folders, supervisor.condition, options.key),
+        needs.say,
+    )
     page = read_home_page(needs.tokens_css, options.ui_lang, font_version=needs.font_version)
     version: dict[str, object] = {"name": options.name, "version": options.version}
     answers = HomeAnswers(
@@ -227,7 +249,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
             catalogue,
             agents,
             settings,
-            lambda: BackupStanding(None, None, False),
+            backups.standing,
             lambda host: known_address(options, host),
         )
     )
@@ -248,7 +270,21 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
     )
     doors = OldDoors(web, desk.listed, needs.say)
     desk.moved = doors.settle
-    return Home(options, web, desk, supervisor, summaries, doors, catalogue)
+    restorer = Restorer(folders, desk.registry, desk.apart, desk.begin, lambda: Moment(needs.now()))
+
+    def asked_now(paper: PaperId) -> Summary | None:
+        """What a paper's server says this moment."""
+        summaries.forget(paper)
+        return summaries.of([paper]).get(paper)
+
+    mover = Mover(desk, folders, asked_now, lambda: needs.now().translate(str.maketrans({" ": "-", "-": "", ":": ""})))
+    control = ControlDoor(folders, Control(folders, desk, backups, restorer, mover, catalogue), needs.say)
+    return Home(options, web, desk, supervisor, summaries, doors, catalogue, backups, control)
+
+
+def kept_papers(folders: Folders, papers: Papers) -> tuple[PaperId, ...]:
+    """Every paper that has a state folder, on the list or not."""
+    return tuple(paper.id for paper in papers.listed if folders.state(paper.id).is_dir())
 
 
 def _provider(options: AccessOptions) -> access.AuthProvider:

@@ -62,9 +62,14 @@ def same_source(one: Source, other: Source) -> bool:
             return False
 
 
+def main_below_root(paper: Paper) -> MainFile:
+    """The paper's main file counted from the root of its repository, or from its folder."""
+    return paper.main if paper.inside == "." else MainFile("%s/%s" % (paper.inside, paper.main))
+
+
 def paper_of(papers: Papers, source: Source, main: MainFile) -> Paper | None:
     """The paper this manuscript already is: the one on the list, else one that was taken off it."""
-    same = [paper for paper in papers.listed if paper.main == main and same_source(paper.source, source)]
+    same = [paper for paper in papers.listed if main_below_root(paper) == main and same_source(paper.source, source)]
     return next((paper for paper in same if not listed_no_more(paper)), same[-1] if same else None)
 
 

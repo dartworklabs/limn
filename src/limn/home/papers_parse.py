@@ -14,6 +14,7 @@ from limn.home.values import (
     FolderSource,
     Former,
     GithubSource,
+    Inside,
     Login,
     MainFile,
     Moment,
@@ -40,7 +41,20 @@ from limn.platform.values import is_int
 
 SCHEMA = "limn-papers/1"
 _PAPER_FIELDS = frozenset(
-    ["id", "state", "reason", "source", "main", "build_root", "title", "added_by", "added_at", "serve_args", "former"]
+    [
+        "id",
+        "state",
+        "reason",
+        "source",
+        "main",
+        "build_root",
+        "title",
+        "added_by",
+        "added_at",
+        "serve_args",
+        "former",
+        "inside",
+    ]
 )
 
 
@@ -148,10 +162,19 @@ def _paper(held: object) -> Paper:
             Moment(_text(held, "added_at")),
             tuple(ServeArg(arg) for arg in kept),
             _former(held.get("former")),
+            Inside(_path(held, "inside") if "inside" in held else "."),
             Unknown({key: value for key, value in held.items() if key not in _PAPER_FIELDS}),
         )
     except _Unusable as wrong:
         raise _Unusable("%s: %s" % (wanted, wrong)) from None
+
+
+def paper_in(held: object) -> Paper | NotPapers:
+    """One paper written as papers.json has it."""
+    try:
+        return _paper(held)
+    except _Unusable as wrong:
+        return NotPapers(str(wrong))
 
 
 def papers_in(document: object) -> Papers | NotPapers:
@@ -192,7 +215,7 @@ def _standing_fields(standing: Standing) -> dict[str, object]:
             return {"state": "removed"}
 
 
-def _paper_fields(paper: Paper) -> dict[str, object]:
+def paper_fields(paper: Paper) -> dict[str, object]:
     """A paper as it is stored."""
     return {
         "id": paper.id,
@@ -205,10 +228,11 @@ def _paper_fields(paper: Paper) -> dict[str, object]:
         "added_at": paper.added_at,
         **({"serve_args": list(paper.serve_args)} if paper.serve_args else {}),
         **({"former": {"url": paper.former.url, "port": paper.former.port}} if paper.former is not None else {}),
+        **({"inside": paper.inside} if paper.inside != "." else {}),
         **paper.unknown,
     }
 
 
 def document_of(papers: Papers) -> dict[str, object]:
     """papers.json's document."""
-    return {"schema": SCHEMA, "papers": [_paper_fields(paper) for paper in papers.listed], **papers.unknown}
+    return {"schema": SCHEMA, "papers": [paper_fields(paper) for paper in papers.listed], **papers.unknown}

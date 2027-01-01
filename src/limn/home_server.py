@@ -114,6 +114,7 @@ def start(a: HomeArguments) -> StartedHome | StartupRefused:
         key=secrets.token_urlsafe(32),
         name=APP_NAME,
         version=app_version(),
+        name_of_home=a.name,
     )
     try:
         home = assemble_home(asked, needs(address))

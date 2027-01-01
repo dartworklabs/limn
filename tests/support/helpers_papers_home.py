@@ -43,6 +43,10 @@ CHILD = textwrap.dedent(
             if self.path == "/_home/summary":
                 said = (state / "summary.json")
                 out = said.read_text() if said.exists() else "{}"
+            elif self.path == "/_home/snapshot":
+                from limn.runtime.state_copy import copy_state
+                copy_state(state, pathlib.Path(json.loads(body)["to"]))
+                out = "{}"
             elif self.path == "/die":
                 os._exit(3)
             elif self.path == "/half":
@@ -138,7 +142,7 @@ class Bench:
                 access=access,
                 name="limn",
                 version="9.9.9",
-                command=command or (lambda *args: (sys.executable, "-I", str(child), *args)),
+                command=command or (lambda *args: (sys.executable, str(child), *args)),
                 opened_by=lambda _client, _ours: 0 if self.root else 12345,
                 **{**given, **more},
             ),

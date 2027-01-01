@@ -14,11 +14,14 @@ Login = NewType("Login", str)
 Moment = NewType("Moment", str)  # YYYY-MM-DD HH:MM:SS, this server's time
 MainFile = NewType("MainFile", str)  # the manuscript's main file, below the repository's root or the folder
 BuildRoot = NewType("BuildRoot", str)  # the folder a build copies, below the same root; "." for all of it
+Inside = NewType("Inside", str)  # a folder below the repository's root; "." for the root
 RepositoryNumber = NewType("RepositoryNumber", int)  # GitHub's own number, which a rename keeps
 RepositoryName = NewType("RepositoryName", str)  # owner/name
 Branch = NewType("Branch", str)
 ServeArg = NewType("ServeArg", str)  # one argument of `limn serve` that an imported instance had
 Url = NewType("Url", str)
+InstanceName = NewType("InstanceName", str)  # as limn start takes it
+PinCount = NewType("PinCount", int)
 Port = NewType("Port", int)
 ReasonCode = NewType("ReasonCode", str)
 Words = NewType("Words", str)  # a sentence for people, in Korean
@@ -81,7 +84,8 @@ class Former:
 
 @dataclass(frozen=True)
 class Paper:
-    """One paper. serve_args is what an imported instance served besides its main file (documents, pairs, label)."""
+    """One paper. serve_args is what an imported instance served besides its main file (documents, pairs, label), and
+    inside the folder of the repository that was its manuscript folder, which its pins count paths from."""
 
     id: PaperId
     standing: Standing
@@ -93,6 +97,7 @@ class Paper:
     added_at: Moment
     serve_args: tuple[ServeArg, ...] = ()
     former: Former | None = None
+    inside: Inside = field(default_factory=lambda: Inside("."))
     unknown: Unknown = field(default_factory=lambda: Unknown({}))
 
 
@@ -112,3 +117,7 @@ class Papers:
         if self.named(paper.id) is None:
             return Papers((*self.listed, paper), self.unknown)
         return Papers(tuple(paper if one.id == paper.id else one for one in self.listed), self.unknown)
+
+    def without(self, wanted: PaperId) -> "Papers":
+        """These papers as if the one of this id had never come."""
+        return Papers(tuple(one for one in self.listed if one.id != wanted), self.unknown)

@@ -5,8 +5,8 @@ answer. One paper's steps never run side by side: each holds that paper's lock."
 
 import shutil
 import threading
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -17,7 +17,7 @@ from limn.home.github_parse import Repository
 from limn.home.launch_service import Folders
 from limn.home.manuscript_service import allowed, manuscript_at
 from limn.home.papers_store import Registry
-from limn.home.rules import free_id, listed_no_more, paper_id, paper_of
+from limn.home.rules import free_id, listed_no_more, main_below_root, paper_id, paper_of
 from limn.home.settings_parse import HomeSettings
 from limn.home.supervisor_service import Supervisor
 from limn.home.values import (
@@ -26,6 +26,7 @@ from limn.home.values import (
     Failed,
     FolderSource,
     GithubSource,
+    Inside,
     Login,
     MainFile,
     Moment,
@@ -56,6 +57,15 @@ class Added:
 
     paper: Paper
     restored: bool
+
+
+@dataclass(frozen=True)
+class _Like:
+    """A paper that is put on the list as it is (PaperDesk.put)."""
+
+    paper: Paper
+    instance: str | None
+    settle: Callable[[PaperId], None]
 
 
 class _Refused(Exception):
@@ -194,9 +204,47 @@ class PaperDesk:
         if (paper := self.paper(wanted)) is not None:
             self.supervisor.start(paper)
 
-    def put(self, paper: Paper) -> Added | CannotDo:
-        """Put a paper on the list as it is, for an import: under its id, or the next free one."""
-        return self._add(paper.source, paper.main, paper.build_root, paper.added_by, paper.standing, paper.title, paper)
+    def put(self, paper: Paper, instance: str | None, settle: Callable[[PaperId], None]) -> Added | CannotDo:
+        """Put a paper on the list as it is, for an import or an administrator: under its id, or the next free one, or
+        as the one that was taken off the list before. instance is the one it comes from, whose manuscript it is. settle
+        puts its pins in their place, before the list says that it is there."""
+        return self._add(
+            paper.source,
+            paper.main,
+            paper.build_root,
+            paper.added_by,
+            paper.standing,
+            paper.title,
+            _Like(paper, instance, settle),
+        )
+
+    def begin(self, wanted: PaperId) -> None:
+        """Start a paper's server, or go on fetching its repository, in a thread of its own."""
+        paper = self.paper(wanted)
+        if paper is None:
+            return
+        match paper.standing:
+            case Connecting():
+                self._later(self._connect, wanted, False)
+            case Ready():
+                self._later(self._start_folder, wanted)
+            case Failed() | Removed():
+                pass
+
+    @contextmanager
+    def apart(self, wanted: PaperId) -> Generator[None, None, None]:
+        """Have a paper's folders to oneself: nothing else is done to the paper meanwhile and its server has ended.
+        Whoever asks starts it again (begin)."""
+        with self._lock_of(wanted):
+            self.supervisor.stop(wanted)
+            yield
+
+    def forget(self, wanted: PaperId) -> None:
+        """Undo put: the paper is off the list as if it had never come, and everything the home kept of it is gone."""
+        self.registry.change(lambda papers: papers.without(wanted))
+        self.moved()
+        with self.apart(wanted):
+            shutil.rmtree(self.folders.paper(wanted), ignore_errors=True)
 
     def _add(
         self,
@@ -206,7 +254,7 @@ class PaperDesk:
         login: Login,
         standing: Standing,
         title: Title | None = None,
-        like: Paper | None = None,
+        like: "_Like | None" = None,
     ) -> Added | CannotDo:
         """The paper of this manuscript on the list: the one that was taken off it, with its pins, or a new one. Nobody
         else's addition comes between the look and the writing."""
@@ -215,30 +263,35 @@ class PaperDesk:
 
         def step(papers: Papers) -> Papers:
             """Add the paper, or refuse."""
-            before = None if like is not None else paper_of(papers, source, main)
+            before = paper_of(papers, source, main if like is None else main_below_root(like.paper))
             if before is not None and not listed_no_more(before):
                 raise _Refused(
                     CannotDo(ReasonCode("already_added"), Words("이미 목록에 있는 원고입니다: %s" % before.title))
                 )
-            named = paper_id(source) if like is None else like.id
-            wanted = before.id if before is not None else free_id(named, {paper.id for paper in papers.listed})
-            kept = before or like
+            named = paper_id(source) if like is None else like.paper.id
+            wanted = before.id if before is not None else free_id(named, self._taken(papers))
+            kept = like.paper if like is not None else before
+            # Its pins count paths from that folder, so it stays the manuscript's.
+            moved = before if like is None and before is not None and before.inside != "." else None
             paper = Paper(
                 id=wanted,
                 standing=standing,
                 source=source,
-                main=main,
-                build_root=build_root,
+                main=main if moved is None else moved.main,
+                build_root=build_root if moved is None else moved.build_root,
                 title=title or (kept.title if kept is not None else Title(paper_id(source))),
                 added_by=login,
                 added_at=self.now(),
-                serve_args=like.serve_args if like is not None else (),
-                former=like.former if like is not None else None,
+                serve_args=kept.serve_args if kept is not None else (),
+                former=like.paper.former if like is not None else None,
+                inside=kept.inside if kept is not None else Inside("."),
             )
-            if (name := self.other(paper)) is not None and like is None:
+            if (name := self.other(paper)) is not None and (like is None or name != like.instance):
                 raise _Refused(_served_by(name))
             if type(standing) is Ready and (claimed := self.claimed(paper)) is not None:
                 raise _Refused(CannotDo(ReasonCode("claimed_elsewhere"), Words(claimed)))
+            if like is not None:
+                like.settle(wanted)
             restored.append(before is not None)
             placed.append(paper)
             return papers.with_paper(paper)
@@ -247,7 +300,7 @@ class PaperDesk:
             self.registry.change(step)
         except _Refused as refused:
             return refused.why
-        if not restored[0] and like is None:
+        if not restored[0]:
             self._new.add(placed[0].id)
         return Added(placed[0], restored[0])
 
@@ -287,13 +340,13 @@ class PaperDesk:
                     return self._why_not(source, why)
                 case Cloned():
                     pass
-        found = manuscript_at(fresh, paper.main)
+        found = manuscript_at(fresh / paper.inside, paper.main)
         if found is None:
             shutil.rmtree(fresh, ignore_errors=True)
             return NO_MAIN
         root = found.build_root if find_root else paper.build_root
         ready = replace(paper, source=source, title=found.title or paper.title, build_root=root)
-        if (claimed := self.claimed_in(ready, fresh)) is not None:
+        if (claimed := self.claimed_in(ready, fresh / paper.inside)) is not None:
             shutil.rmtree(fresh, ignore_errors=True)
             return CannotDo(ReasonCode("claimed_elsewhere"), Words(claimed))
         return ready
@@ -466,10 +519,22 @@ class PaperDesk:
         self.registry.change(step)
         return written[0] if written else None
 
+    def _taken(self, papers: Papers) -> set[PaperId]:
+        """The ids no new paper gets: those of the list, and those whose pins are still there although it lost them."""
+        try:
+            left = {PaperId(path.name) for path in (self.folders.data / "papers").iterdir()}
+        except FileNotFoundError:
+            left = set[PaperId]()
+        return left | {paper.id for paper in papers.listed}
+
+    def _lock_of(self, wanted: PaperId) -> threading.Lock:
+        """The lock of one paper's folders."""
+        with self._guard:
+            return self._locks.setdefault(wanted, threading.Lock())
+
     def _later(self, work: Callable[..., None], wanted: PaperId, *args: object) -> None:
         """Do work on a paper in a thread of its own, after whatever is being done to that paper."""
-        with self._guard:
-            lock = self._locks.setdefault(wanted, threading.Lock())
+        lock = self._lock_of(wanted)
 
         def run() -> None:
             """Wait for the paper's turn."""

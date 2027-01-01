@@ -42,7 +42,7 @@ class Folders:
         """The folder the paper's main file is below."""
         match paper.source:
             case GithubSource():
-                return self.checkout(paper.id)
+                return self.checkout(paper.id) / paper.inside
             case FolderSource(folder=folder):
                 return folder
 
@@ -76,7 +76,7 @@ class Launcher:
         if not manuscript.is_dir():
             return CannotLaunch(Words("원고 폴더가 없습니다: %s" % manuscript))
         match paper.source:
-            case GithubSource() as source if not self.settle(source, manuscript):
+            case GithubSource() as source if not self.settle(source, self.folders.checkout(paper.id)):
                 return CannotLaunch(Words("받은 저장소의 설정을 쓸 수 없습니다: %s" % manuscript))
             case GithubSource() | FolderSource():
                 pass
