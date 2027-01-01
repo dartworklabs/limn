@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.1 — 2027-01-02
+
+- `limn connect` says when the limn that is installed on the computer is from before 0.9.0,
+  and names `limn update`. Agents take their instructions from the installed limn, and the
+  older ones know neither homes nor the kept token, so an agent asked for a token although
+  the computer was connected.
+
+The HTTP API and the form of `pins.md` are unchanged.
+
 ## 0.9.0 — 2027-01-02
 
 One server for all the papers of a lab (`limn home`):
