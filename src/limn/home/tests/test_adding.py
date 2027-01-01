@@ -1,0 +1,420 @@
+"""Papers come onto the list, are fetched anew and leave it: from a repository and from a folder of this server."""
+
+import json
+import re
+import subprocess
+import tempfile
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from limn.home import credential_run
+from limn.home.github_store import add_token
+
+from helpers_fake_github import TOKEN, FakeGithub, fake_github, git
+from helpers_papers_home import ALICE, BOB, CAROL, Bench, bench, until
+
+TEX = "\\documentclass{article}\n\\title{%s}\n\\begin{document}x\\end{document}\n"
+FILES = {
+    "paper/main.tex": TEX % "Heat pumps",
+    "paper/chapters/one.tex": "\\section{One}\n",
+    "notes/main.tex": TEX % "Notes",
+    "src/model.py": "x = 1\n",
+}
+
+
+@pytest.fixture
+def github(tmp_path: Path) -> Iterator[FakeGithub]:
+    """A GitHub with one repository of code and two manuscripts."""
+    with fake_github(tmp_path / "github") as made:
+        made.make(12, "example/Heat_Pump", FILES)
+        yield made
+
+
+@pytest.fixture
+def home(tmp_path: Path, github: FakeGithub) -> Iterator[Bench]:
+    """A home with the token of its owner."""
+    with tempfile.TemporaryDirectory(prefix="lh") as run:
+        more = {"github_api": github.api, "github": github.origin}
+        with bench(tmp_path, Path(run), **more) as made:
+            add_token(made.data, "example", TOKEN, "2027-01-01 00:00:00")
+            yield made
+
+
+def listed(home: Bench) -> dict:
+    """The repositories, asked for and waited for."""
+    assert home.post("/api/sources/refresh").status == 202
+    until(lambda: not home.get("/api/sources/github").json["busy"])
+    return home.get("/api/sources/github").json
+
+
+def searched(home: Bench, number: int = 12) -> dict:
+    """A repository's manuscripts, asked for and waited for."""
+    path = "/api/sources/github/manuscripts?repository=%d" % number
+    assert home.post("/api/sources/refresh", {"repository": number}).status == 202
+    until(lambda: not home.get(path).json["busy"])
+    return home.get(path).json
+
+
+def add(home: Bench, main: str = "paper/main.tex", login: str = BOB, **more: object) -> dict:
+    """Ask for a manuscript of the repository."""
+    answer = home.post("/api/papers/add", {"source": "github", "repository": 12, "main": main, **more}, login)
+    return {"status": answer.status, **answer.json}
+
+
+def connected(home: Bench, **more: object) -> str:
+    """A paper of the repository that is there; its id."""
+    listed(home)
+    added = add(home, **more)
+    assert added["status"] == 202, added
+    settled(home, added["paper"]["id"])
+    return added["paper"]["id"]
+
+
+def settled(home: Bench, paper: str) -> dict:
+    """The paper's line once it is no longer being fetched and its server answers, or once it failed."""
+
+    def done() -> bool:
+        """Whether nothing goes on."""
+        line = home.line(paper)
+        return line["state"] == "failed" or line["answering"]
+
+    until(done)
+    return home.line(paper)
+
+
+# ---------------------------------------------------------------- what can be added
+
+
+def test_repositories_are_listed_when_a_person_asks(home: Bench, github: FakeGithub) -> None:
+    """Looking at the list asks GitHub nothing."""
+    assert home.get("/api/home").json["sources"] == {"github": True, "folders": True}
+    assert home.get("/api/sources/github").json["checked"] is None
+    assert github.asked == []
+    found = listed(home)
+    assert found["problems"] == []
+    assert [(one["id"], one["name"], one["added"]) for one in found["repositories"]] == [(12, "example/Heat_Pump", 0)]
+
+
+def test_manuscripts_are_found_wherever_they_are_in_the_repository(home: Bench) -> None:
+    """With their titles, and not the files they read."""
+    listed(home)
+    found = searched(home)
+    assert found["error"] is None
+    assert {one["main"]: one["title"] for one in found["manuscripts"]} == {
+        "paper/main.tex": "Heat pumps",
+        "notes/main.tex": "Notes",
+    }
+
+
+def test_a_token_that_ran_out_is_named_and_not_shown(home: Bench, github: FakeGithub) -> None:
+    """The page says whose it was; the repositories it had stay."""
+    listed(home)
+    github.token = "another"
+    found = listed(home)
+    assert [(one["owner"], one["reason"]) for one in found["problems"]] == [("example", "token_expired")]
+    assert len(found["repositories"]) == 1
+    github.token, github.down = TOKEN, 500
+    assert [one["reason"] for one in listed(home)["problems"]] == ["github_unreachable"]
+
+
+# ---------------------------------------------------------------- a repository
+
+
+def test_a_repository_s_manuscript_opens_under_the_repository_s_name(home: Bench) -> None:
+    """Its server gets the folder the manuscript needs, pulls the repository and keeps its pins apart from it."""
+    paper = connected(home)
+    line = home.line(paper)
+    assert (paper, line["title"], line["repository"], line["branch"]) == (
+        "heat-pump", "Heat pumps", "example/Heat_Pump", "main",
+    )  # fmt: skip
+    folder = home.data / "papers" / paper
+    args = json.loads((folder / "state" / "args.json").read_text())
+    assert args[args.index("--manuscript") + 1] == str(folder / "checkout")
+    assert args[args.index("--doc") + 1] == "main=본문:paper::main.tex"
+    assert "--git-pull" in args
+    assert git(folder / "checkout", "log", "--oneline").count("\n") == 1
+
+
+def test_two_manuscripts_of_one_repository_are_two_papers(home: Bench) -> None:
+    """Each has an address of its own."""
+    first = connected(home)
+    second = add(home, "notes/main.tex")
+    assert (first, second["paper"]["id"]) == ("heat-pump", "heat-pump-2")
+    assert listed(home)["repositories"][0]["added"] == 2
+    placed = {one["main"]: one["added"] for one in searched(home)["manuscripts"]}
+    assert placed == {"paper/main.tex": "heat-pump", "notes/main.tex": "heat-pump-2"}
+
+
+def test_people_who_add_one_manuscript_at_once_get_one_paper(home: Bench) -> None:
+    """The others hear that it is there."""
+    listed(home)
+    answers: list[dict] = []
+    threads = [threading.Thread(target=lambda: answers.append(add(home))) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(one["status"] for one in answers) == [202] + [409] * 7
+    assert {one.get("reason") for one in answers if one["status"] == 409} == {"already_added"}
+    assert len(home.get("/api/papers").json["papers"]) == 1
+
+
+def test_what_cannot_be_fetched_says_why_and_can_be_tried_again(home: Bench, github: FakeGithub) -> None:
+    """A file that is not there, a repository that is gone, then one that is back."""
+    listed(home)
+    missing = add(home, "paper/none.tex")["paper"]["id"]
+    assert (settled(home, missing)["state"], home.line(missing)["reason"]) == ("failed", "main_not_found")
+    assert not (home.data / "papers" / missing / "checkout").exists()
+    bare = github.folder / "example" / "Heat_Pump.git"
+    away = bare.rename(github.folder / "away")
+    del github.numbers[12]
+    gone = add(home)["paper"]["id"]
+    assert settled(home, gone)["reason"] == "repository_not_found"
+    assert home.line(gone, BOB)["can"]["retry"]
+    assert not home.line(gone, CAROL)["can"]["retry"]
+    away.rename(bare)
+    github.numbers[12] = "example/Heat_Pump"
+    assert home.post("/api/papers/%s/retry" % gone, login=BOB).status == 200
+    until(lambda: home.line(gone)["answering"])
+
+
+def test_a_renamed_repository_is_followed_by_its_number(home: Bench, github: FakeGithub) -> None:
+    """Fetching it again asks GitHub what it is called now; the paper's address stays."""
+    paper = connected(home)
+    github.rename(12, "example/Other")
+    assert home.post("/api/papers/%s/refetch" % paper).status == 200
+    until(lambda: home.line(paper)["repository"] == "example/Other" and home.line(paper)["answering"])
+    checkout = home.data / "papers" / paper / "checkout"
+    assert git(checkout, "config", "remote.origin.url").strip().endswith("example/Other.git")
+
+
+def test_fetching_anew_keeps_the_pins(home: Bench, github: FakeGithub) -> None:
+    """A history that was rewritten is taken whole; what people wrote is in another folder."""
+    paper = connected(home)
+    pins = home.data / "papers" / paper / "state" / "pins.jsonl"
+    pins.write_text('{"id": 1}\n')
+    work = github.folder / "work" / "example" / "Heat_Pump"
+    git(work, "checkout", "-q", "--orphan", "fresh")
+    github.commit(work, {"paper/main.tex": TEX % "Rewritten"})
+    git(work, "push", "-q", "--force", "origin", "fresh:main")
+    assert home.post("/api/papers/%s/refetch" % paper, login=CAROL).status == 403
+    assert home.post("/api/papers/%s/refetch" % paper, login=BOB).status == 200
+    until(lambda: home.line(paper)["title"] == "Rewritten" and home.line(paper)["answering"])
+    assert pins.read_text() == '{"id": 1}\n'
+    assert not [f for f in (home.data / "papers" / paper).iterdir() if f.name.startswith("checkout.")]
+
+
+def test_a_fetch_that_fails_leaves_the_paper_open_and_says_so(home: Bench, github: FakeGithub) -> None:
+    """What was there stays there."""
+    paper = connected(home)
+    (github.folder / "example" / "Heat_Pump.git").rename(github.folder / "away")
+    assert home.post("/api/papers/%s/refetch" % paper).status == 200
+    until(lambda: home.line(paper)["sync"] is not None)
+    assert home.line(paper)["sync"]["reason"] == "clone_failed"
+    assert home.get("/p/%s/x" % paper).status == 200
+
+
+def test_a_manuscript_another_server_has_is_not_added(home: Bench) -> None:
+    """Two servers of one manuscript split its pins: the repository's own word, and this account's other instances."""
+    listed(home)
+    home.others["example/Heat_Pump"] = "heat"
+    refused = add(home)
+    assert (refused["status"], refused["reason"]) == (409, "claimed_elsewhere")
+    assert "heat" in refused["error"]
+    home.others.clear()
+    home.claims["heat-pump"] = "이 원고는 다른 Limn이 맡고 있습니다."
+    paper = add(home)["paper"]["id"]
+    assert settled(home, paper)["reason"] == "claimed_elsewhere"
+    assert not (home.data / "papers" / paper / "checkout").exists()
+
+
+def test_a_disk_that_is_nearly_full_takes_no_repository(home: Bench, github: FakeGithub) -> None:
+    """Said before anything is fetched."""
+    github.sizes[12] = 1 << 50
+    listed(home)
+    refused = add(home)
+    assert (refused["status"], refused["reason"]) == (507, "disk_full")
+    assert home.get("/api/papers").json["papers"] == []
+
+
+# ---------------------------------------------------------------- the token
+
+
+def test_the_token_is_in_one_file_alone(home: Bench) -> None:
+    """Neither the repository's settings, nor the log, nor an answer, nor a command line has it."""
+    paper = connected(home)
+    searched(home)
+    for path in home.data.rglob("*"):
+        if path.is_file() and path.name != "github.json":
+            assert TOKEN.encode() not in path.read_bytes(), path
+    assert (home.data / "github.json").stat().st_mode & 0o777 == 0o600
+    for answer in ("/api/home", "/api/papers", "/api/sources/github"):
+        assert TOKEN not in home.get(answer).body.decode()
+    assert TOKEN not in "".join(home.said)
+    settings = git(home.data / "papers" / paper / "checkout", "config", "--local", "--get-all", "credential.helper")
+    first, ours = settings.split("\n")[:2]
+    assert first == ""
+    assert "credential_run.py" in ours and "github.json" in ours
+
+
+@pytest.mark.parametrize(
+    ("question", "answered"),
+    [
+        ("protocol=https\nhost=github.com\npath=example/heat.git\n", True),
+        ("protocol=https\nhost=github.com\npath=EXAMPLE/heat.git\n", True),
+        ("protocol=http\nhost=github.com\npath=example/heat.git\n", False),
+        ("protocol=https\nhost=github.com.evil.example\npath=example/heat.git\n", False),
+        ("protocol=https\nhost=github.com\npath=another/heat.git\n", False),
+        ("protocol=https\nhost=github.com\n", False),
+        ("", False),
+    ],
+)
+def test_git_gets_the_token_for_its_owner_s_repositories_only(tmp_path: Path, question: str, answered: bool) -> None:
+    """Another host, another owner and a question without a repository get nothing."""
+    add_token(tmp_path, "example", TOKEN, "2027-01-01 00:00:00")
+    held = json.loads((tmp_path / "github.json").read_text())
+    assert (TOKEN in credential_run.answer(question, held)) == answered
+
+
+def test_git_is_answered_by_the_program_itself(tmp_path: Path) -> None:
+    """As git runs it: one word, the question on its input; storing and erasing change nothing."""
+    import sys
+
+    add_token(tmp_path, "example", TOKEN, "2027-01-01 00:00:00")
+    file = tmp_path / "github.json"
+    program = [sys.executable, "-I", credential_run.__file__, str(file)]
+    question = "protocol=https\nhost=github.com\npath=example/heat.git\n"
+    got = subprocess.run([*program, "get"], input=question, capture_output=True, text=True, timeout=20, check=True)
+    assert got.stdout == "username=x-access-token\npassword=%s\n" % TOKEN
+    before = file.read_bytes()
+    for word in ("store", "erase"):
+        done = subprocess.run([*program, word], input=question, capture_output=True, text=True, timeout=20, check=True)
+        assert done.stdout == ""
+    assert file.read_bytes() == before
+
+
+# ---------------------------------------------------------------- a folder
+
+
+def test_only_folders_the_administrator_named_can_be_connected(home: Bench, tmp_path: Path) -> None:
+    """Nor what a link in one of them leads to."""
+    inside = home.manuscript("inside")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "main.tex").write_text(TEX % "Secret")
+    (home.papers / "link").symlink_to(outside)
+    (home.manuscript("sly") / "main.tex").unlink()
+    (home.papers / "sly" / "main.tex").symlink_to(outside / "main.tex")
+    assert [one["folder"] for one in home.get("/api/sources/folders").json["folders"]] == [str(inside)]
+
+    def reason(folder: Path | str, main: str = "main.tex") -> str:
+        """Why it was refused."""
+        answer = home.post("/api/papers/add", {"source": "folder", "folder": str(folder), "main": main})
+        assert answer.status in (400, 403, 404), answer.body
+        return answer.json["reason"]
+
+    assert reason(outside) == "folder_not_allowed"
+    assert reason(home.papers / "link") == "folder_not_allowed"
+    assert reason(home.papers / ".." / "outside") == "folder_not_allowed"
+    assert reason(home.papers / "sly") == "main_not_found"
+    assert reason(inside, "none.tex") == "main_not_found"
+    for main in ("../outside/main.tex", "/etc/passwd", ".git/x.tex", "main.pdf", "a:b.tex", ""):
+        assert reason(inside, main) == "bad_field", main
+
+
+def test_a_folder_s_paper_follows_no_remote(home: Bench) -> None:
+    """A person works in it: the server never changes its files."""
+    paper = home.add("inside")
+    args = json.loads((home.data / "papers" / paper / "state" / "args.json").read_text())
+    assert "--git-pull" not in args
+
+
+# ---------------------------------------------------------------- off the list and back
+
+
+def test_a_paper_comes_back_with_its_pins_and_its_address(home: Bench) -> None:
+    """Taking it off deletes the copy of the repository and nothing people wrote."""
+    paper = connected(home)
+    folder = home.data / "papers" / paper
+    (folder / "state" / "pins.jsonl").write_text('{"id": 1}\n')
+    assert home.post("/api/papers/%s/remove" % paper).status == 200
+    until(lambda: not (folder / "checkout").exists())
+    assert home.get("/p/%s/" % paper).status == 404
+    assert home.get("/api/papers").json["papers"] == []
+    former = {one["main"]: (one["added"], one["former"]) for one in searched(home)["manuscripts"]}
+    assert former["paper/main.tex"] == (None, paper)
+    back = add(home)
+    assert (back["paper"]["id"], back["restored"]) == (paper, True)
+    until(lambda: home.line(paper)["answering"])
+    assert (folder / "state" / "pins.jsonl").read_text() == '{"id": 1}\n'
+
+
+def test_who_may_take_a_paper_off(home: Bench) -> None:
+    """Who added it while it has no pin, and an owner always. Without an answer about the pins only an owner may."""
+    paper = home.add("heat", BOB, {"pins": 1})
+    (home.data / "access" / "people.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "people": [
+                    {"login": ALICE, "name": "A", "role": "owner"},
+                    {"login": BOB, "name": "B", "role": "editor"},
+                    {"login": CAROL, "name": "C", "role": "editor"},
+                ],
+            }
+        )
+    )
+    path = "/api/papers/%s/remove" % paper
+    assert not home.line(paper, BOB)["can"]["remove"]
+    assert home.post(path, login=BOB).json["reason"] == "has_pins"
+    home.summary(paper, pins=0)
+    assert home.line(paper, BOB)["can"]["remove"]
+    assert not home.line(paper, CAROL)["can"]["remove"]
+    assert home.post(path, login=CAROL).status == 403
+    home.home.supervisor.stop(paper)
+    home.home.summaries.forget(paper)
+    assert home.post(path, login=BOB).status == 403
+    assert home.post(path, login=ALICE).status == 200
+    assert home.post(path, login=ALICE).status == 404
+
+
+def test_a_paper_whose_server_keeps_dying_is_started_by_a_person(home: Bench) -> None:
+    """The list says so, and a press starts it."""
+    paper = home.add("heat")
+    home.home.supervisor.stop(paper)
+    home.home.summaries.forget(paper)
+    line = home.line(paper)
+    assert (line["stopped"], line["reason"], line["can"]["restart"]) == (True, "crashed", True)
+    assert home.post("/api/papers/%s/restart" % paper, login=BOB).status == 200
+    until(lambda: home.line(paper)["answering"])
+
+
+def test_a_new_paper_shows_its_step_until_its_first_pdf(home: Bench) -> None:
+    """Building, drawing, then open; a first build that fails is a connection that failed."""
+    paper = home.add("heat", summary={"cover": None, "building": True, "build": {"phase": "latex"}})
+    assert (home.line(paper)["state"], home.line(paper)["step"]) == ("ready", "build")
+    home.summary(paper, cover=None, building=True, build={"phase": "render"})
+    assert home.line(paper)["step"] == "link"
+    home.summary(paper, cover=None, last_build={"state": "fail", "errors": [{"msg": "Undefined control sequence"}]})
+    line = home.line(paper)
+    assert (line["state"], line["reason"], line["can"]["retry"]) == ("failed", "build_failed", True)
+    assert "Undefined control sequence" in line["error"]
+    home.summary(paper, last_build={"state": "fail", "errors": []})
+    assert (home.line(paper)["step"], home.line(paper)["stale"]) == (None, True)
+
+
+def test_the_list_puts_what_waits_for_me_first(home: Bench) -> None:
+    """Then what changed last."""
+    for name, more in {
+        "old": {"updated": "2027-01-01T08:00:00+09:00"},
+        "new": {"updated": "2027-01-01T12:00:00+09:00"},
+        "mine": {"updated": "2027-01-01T07:00:00+09:00", "review": {BOB: 2}},
+    }.items():
+        home.add(name, summary=more)
+    order = [[one["id"] for one in home.get("/api/papers", login).json["papers"]] for login in (ALICE, BOB)]
+    assert order == [["new", "old", "mine"], ["mine", "new", "old"]]
+    moment = home.line("new")["updated"]
+    assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", moment)

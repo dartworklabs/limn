@@ -1,0 +1,296 @@
+"""The home's doors: who comes in, what of a request reaches a paper's server, and what a person sees when it cannot."""
+
+import http.client
+import re
+import socket
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from limn.home import routes
+from limn.home.front_http import anyone, editors, people
+
+from helpers_papers_home import ALICE, BOB, CAROL, DAVE, Bench, bench, headers_of, until
+
+
+@pytest.fixture
+def run() -> Iterator[Path]:
+    """A short path for sockets."""
+    with tempfile.TemporaryDirectory(prefix="lh") as folder:
+        yield Path(folder)
+
+
+@pytest.fixture
+def home(tmp_path: Path, run: Path) -> Iterator[Bench]:
+    """A home behind tailscale serve."""
+    with bench(tmp_path, run) as made:
+        yield made
+
+
+# ---------------------------------------------------------------- who comes in
+
+
+def test_a_person_on_the_list_comes_in_and_nobody_else(home: Bench) -> None:
+    """The list decides, whatever tailscale says; without an identity there is nothing to look up."""
+    assert home.get("/api/home", ALICE).json["me"] == {
+        "login": ALICE,
+        "name": "Alice",
+        "role": "owner",
+        "picture": None,
+    }
+    for login, status, reason in ((DAVE, 403, "not_member"), (None, 401, "unauthenticated")):
+        refused = home.get("/api/home", login)
+        assert (refused.status, refused.json["reason"]) == (status, reason)
+        assert home.get("/api/papers", login).status == status
+
+
+def test_identity_headers_count_only_from_a_connection_root_opened(home: Bench) -> None:
+    """Another account of this machine writes the same headers as tailscaled; the kernel tells them apart."""
+    home.root = False
+    for path in ("/", "/api/home", "/api/papers", "/p/x/"):
+        assert home.get(path, ALICE).status == 401, path
+    assert home.post("/api/papers/add", {"source": "folder"}).status == 401
+
+
+def test_a_token_is_good_however_the_connection_was_opened(home: Bench) -> None:
+    """An agent on the server itself connects without tailscale."""
+    code = home.post("/api/agents/code", login=BOB).json["code"]
+    home.root = False
+    made = home.post("/api/agents/redeem", {"code": code, "device": "laptop"}, login=None).json
+    asked = home.get("/api/home", None, headers={"Authorization": "Bearer " + made["token"]})
+    assert asked.status == 200
+    assert asked.json["can"] == {"add": False, "access": False, "connect": False}
+
+
+def test_an_access_file_that_cannot_be_read_lets_nobody_in(home: Bench) -> None:
+    """Broken and missing are both closed."""
+    flag = home.data / "access" / "access.json"
+    flag.write_text("{")
+    assert home.get("/api/home").status == 403
+    flag.unlink()
+    assert home.get("/api/home", DAVE).status == 403
+    (home.data / "access" / "people.json").write_text("[]")
+    assert home.get("/api/home").status == 403
+
+
+def test_another_site_cannot_make_a_browser_change_anything(home: Bench) -> None:
+    """The Origin is the home's, and so is the Host."""
+    for headers in (
+        {"Origin": "https://evil.example.com"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Host": "evil.example.com"},
+    ):
+        for path in ("/api/papers/add", "/api/agents/code", "/api/agents/redeem"):
+            assert home.post(path, {}, headers=headers).status == 403, (path, headers)
+
+
+# ---------------------------------------------------------------- what reaches a paper
+
+
+def test_a_paper_is_told_who_asks_by_the_home_alone(home: Bench) -> None:
+    """Whatever a client says of an identity, in any spelling, stays at the door."""
+    paper = home.add("heat")
+    forged = {
+        "X-Limn-Login": ALICE,
+        "x-limn-name": "Alice",
+        "X-Limn-Picture": "https://example.com/a.png",
+        "X-Limn-Home-Key": "key-of-this-run",
+        "X-Forwarded-User": ALICE,
+        "X-Forwarded-For": "1.2.3.4",
+        "Cookie": "a=b",
+    }
+    got = home.get("/p/%s/api/meta?doc=main" % paper, BOB, headers=forged)
+    headers = {name.lower(): value for name, value in got.json["headers"]}
+    assert headers["x-limn-login"] == BOB
+    assert headers["x-limn-name"] == "Bob"
+    assert [name for name, _ in got.json["headers"] if name.lower() == "x-limn-login"] == ["X-Limn-Login"]
+    assert not {
+        "x-limn-picture", "x-limn-home-key", "x-forwarded-user", "x-forwarded-for", "cookie",
+        "tailscale-user-login",
+    } & set(headers)  # fmt: skip
+    assert got.json["path"] == "/api/meta?doc=main"
+    assert got.headers["X-Secret-Of-The-Paper"] is None
+
+
+def test_two_identity_headers_are_no_identity(home: Bench) -> None:
+    """The proxy adds one; a second is the client's."""
+    paper = home.add("heat")
+    with socket.create_connection(("127.0.0.1", home.port), timeout=10) as raw:
+        raw.sendall(
+            (
+                "GET /p/%s/api/meta HTTP/1.1\r\nHost: limn.example.ts.net\r\nTailscale-User-Login: %s\r\n"
+                "Tailscale-User-Login: %s\r\nConnection: close\r\n\r\n" % (paper, ALICE, BOB)
+            ).encode()
+        )
+        answer = http.client.HTTPResponse(raw)
+        answer.begin()
+        said = answer.read().decode()
+    assert answer.status in (400, 401) or '"X-Limn-Login", "%s"' % BOB in said
+    assert '"X-Limn-Login", "%s"' % ALICE not in said
+
+
+def test_an_agent_s_token_goes_on_alone(home: Bench) -> None:
+    """The paper's server judges the token by the same file; the home adds no person to it."""
+    paper = home.add("heat")
+    code = home.post("/api/agents/code", login=BOB).json["code"]
+    token = home.post("/api/agents/redeem", {"code": code, "device": "laptop"}, login=None).json["token"]
+    bearer = {"Authorization": "Bearer " + token}
+    sent = headers_of(home.get("/p/%s/api/pins" % paper, None, headers=bearer))
+    assert sent["Authorization"] == "Bearer " + token
+    assert "X-Limn-Login" not in sent
+    assert "Authorization" not in headers_of(home.get("/p/%s/api/pins" % paper, BOB))
+
+
+def test_what_only_the_home_asks_is_no_address(home: Bench) -> None:
+    """The home's own questions to a paper cannot be asked through it, nor a path that leaves the paper."""
+    paper = home.add("heat")
+    for path in (
+        "/p/%s/_home/summary",
+        "/p/%s/_home",
+        "/p/%s//evil.example.com/",
+        "/p/%s%%2f",
+        "/p/%s/../other/",
+        "/P/%s/",
+        "http://limn.example.ts.net/p/%s/",
+    ):
+        got = home.get(path % paper)
+        assert got.status == 404 or got.json["path"].startswith("/../"), path
+        assert "_home" not in "".join(home.asked(paper))
+
+
+def test_a_body_that_stops_short_reaches_nobody(home: Bench) -> None:
+    """The home reads a request whole before it hands it on."""
+    paper = home.add("heat")
+    with socket.create_connection(("127.0.0.1", home.port), timeout=10) as raw:
+        raw.sendall(
+            (
+                "POST /p/%s/api/pin HTTP/1.1\r\nHost: limn.example.ts.net\r\nTailscale-User-Login: %s\r\n"
+                'Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{"a": 1}' % (paper, ALICE)
+            ).encode()
+        )
+        raw.shutdown(socket.SHUT_WR)
+        raw.recv(4096)
+    assert home.asked(paper) == []
+
+
+# ---------------------------------------------------------------- a paper that is not there
+
+
+def test_a_browser_gets_a_page_when_a_paper_does_not_answer(home: Bench) -> None:
+    """A person reads why and finds the way back; a program gets JSON and when to come again."""
+    paper = home.add("heat")
+    html = {"Accept": "text/html"}
+    home.home.supervisor.stop(paper)
+    page = home.get("/p/%s/" % paper, headers=html)
+    assert page.status == 503
+    assert page.headers["Content-Type"].startswith("text/html")
+    assert 'href="/"' in page.body.decode()
+    missing = home.get("/p/nobody/", headers=html)
+    assert (missing.status, "없는 논문입니다" in missing.body.decode()) == (404, True)
+    program = home.get("/p/%s/api/pins" % paper)
+    assert (program.status, program.headers["Retry-After"]) == (503, "3")
+    assert home.get("/p/%s" % paper).headers["Location"] == "/p/%s/" % paper
+
+
+def test_a_change_whose_answer_is_lost_is_never_sent_twice(home: Bench) -> None:
+    """Nobody knows whether it was done, so the connection ends without an answer; a question is asked again by who
+    asked it."""
+    paper = home.add("heat")
+    with pytest.raises((http.client.RemoteDisconnected, ConnectionError)):
+        home.post("/p/%s/die" % paper)
+    assert home.asked(paper) == ["POST /die"]
+    until(lambda: home.get("/p/%s/x" % paper).status == 200)
+    assert home.get("/p/%s/die" % paper).status == 503
+    until(lambda: home.get("/p/%s/x" % paper).status == 200)
+    with pytest.raises((http.client.IncompleteRead, ConnectionError)):
+        home.get("/p/%s/half" % paper)
+
+
+def test_one_paper_that_is_down_leaves_the_others_alone(home: Bench) -> None:
+    """The list says which."""
+    down, up = home.add("down"), home.add("up")
+    home.home.supervisor.stop(down)
+    home.home.summaries.forget(down)
+    assert home.get("/p/%s/x" % up).status == 200
+    assert (home.line(down)["answering"], home.line(up)["answering"]) == (False, True)
+
+
+# ---------------------------------------------------------------- what each role may do
+
+OWN = [route for route in routes.home_routes(routes.HomeAnswers.__new__(routes.HomeAnswers))]
+
+
+def path_of(route: object, held: str) -> str:
+    """A path the route answers."""
+    return route.before if route.after is None else route.before + held + route.after
+
+
+def test_every_path_of_the_home_says_who_may_ask() -> None:
+    """A new path is one of these three, or this fails: nothing that changes the list is open to a viewer or an agent."""
+    declared = {(route.method, route.before, route.after): route.may for route in OWN}
+    assert set(declared.values()) == {anyone, people, editors}
+    open_to_all = {key for key, may in declared.items() if may is anyone}
+    assert open_to_all == {("GET", "/api/version", None), ("GET", "/api/home", None), ("GET", "/api/papers", None)}
+    assert {key for key, may in declared.items() if may is people} == {
+        ("GET", "/api/agents", None),
+        ("POST", "/api/agents/", "/revoke"),
+    }
+
+
+@pytest.mark.parametrize("route", OWN, ids=lambda route: route.method + route.before + (route.after or ""))
+def test_a_role_gets_as_far_as_the_path_says(home: Bench, route: object) -> None:
+    """Every path of the home for an owner, an editor, a viewer, an agent, a stranger and nobody."""
+    code = home.post("/api/agents/code", login=BOB).json["code"]
+    token = home.post("/api/agents/redeem", {"code": code, "device": "laptop"}, login=None).json["token"]
+    path = path_of(route, "nobody")
+
+    def reached(login: str | None, **headers: str) -> bool:
+        """Whether the request got past the question who may ask."""
+        got = home.ask(route.method, path, login, headers=headers)
+        assert got.status != 500, got.body
+        return got.status not in (401, 403) or got.json["reason"] in ("token_missing", "folder_not_allowed")
+
+    assert reached(ALICE)
+    assert reached(BOB)
+    assert reached(CAROL) == (route.may in (anyone, people))
+    assert reached(None, Authorization="Bearer " + token) == (route.may is anyone)
+    assert not reached(DAVE)
+    assert not reached(None)
+
+
+# ---------------------------------------------------------------- the page
+
+
+def test_the_page_comes_with_its_policy_and_its_files(home: Bench) -> None:
+    """The list is a page of this origin alone."""
+    page = home.get("/")
+    assert page.status == 200
+    assert "default-src" in page.headers["Content-Security-Policy"]
+    for file in re.findall(r'(?:href|src)="(/home[^"]+)"', page.body.decode()):
+        assert home.get(file).status == 200, file
+    assert home.get("/", DAVE, headers={"Accept": "text/html"}).status == 403
+
+
+def test_activity_counts_people_at_work_and_not_a_list_left_open(home: Bench) -> None:
+    """An update waits for a quiet moment: a page that looks for news every few seconds is not use."""
+    paper = home.add("heat")
+    clock = [1000.0]
+    activity = home.home.web.activity
+    activity._clock = lambda: clock[0]
+
+    def renews(ask: object) -> bool:
+        """Whether a request counts as use."""
+        clock[0] += 100
+        ask()
+        seen: list[tuple[int, int, bool]] = []
+        until(lambda: (snap := activity.snapshot()) is not None and not snap[2] and not seen.append(snap))
+        return seen[-1][1] == int(clock[0])
+
+    assert renews(lambda: home.get("/"))
+    assert not renews(lambda: home.get("/api/papers"))
+    assert not renews(lambda: home.get("/api/home"))
+    assert not renews(lambda: home.get("/p/%s/api/meta?light=1" % paper))
+    assert renews(lambda: home.get("/p/%s/api/meta" % paper))
+    assert renews(lambda: home.post("/p/%s/api/pin" % paper))

@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from limn.home.access_application import Callers, HomeAccess, HomeRun, home_run, may_have_agents
+from limn.home.access_application import Callers, HomeAccess, HomeRun, OpenedBy, home_run, may_have_agents
 from limn.home.adding_service import PaperDesk
 from limn.home.agents_service import Agents, Codes
 from limn.home.catalogue_service import Catalogue
@@ -19,7 +19,7 @@ from limn.home.launch_service import Command, Folders, HomeFacts, Launcher, docu
 from limn.home.old_doors_application import OldDoors
 from limn.home.page_answer import PAGE_DIR, home_page_answer, read_home_page
 from limn.home.papers_store import Registry
-from limn.home.peer_service import can_tell
+from limn.home.peer_service import can_tell, opened_by
 from limn.home.routes import HomeAnswers, HomeParts, home_routes
 from limn.home.settings_parse import HomeSettings
 from limn.home.settings_store import SettingsUnusable, read_settings
@@ -60,6 +60,7 @@ class HomeOptions:
     github_api: str = API
     github: str = GITHUB
     command: Command = python_command
+    opened_by: OpenedBy = opened_by
 
 
 @dataclass(frozen=True)
@@ -230,7 +231,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
             lambda host: known_address(options, host),
         )
     )
-    callers = Callers(run.access, can_tell())
+    callers = Callers(run.access, can_tell(), options.opened_by)
     web = HomeWeb(
         door,
         callers.peer,

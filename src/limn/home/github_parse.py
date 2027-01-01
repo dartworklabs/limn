@@ -1,5 +1,6 @@
 """github.json and what GitHub's API answers, as the home uses them."""
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -8,6 +9,9 @@ from limn.home.values import Branch, Moment, RepositoryName, RepositoryNumber
 from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text
 from limn.platform.values import is_int
+
+# owner/name as GitHub allows them: part of the address git fetches from.
+REPOSITORY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
 
 
 @dataclass(frozen=True)
@@ -91,7 +95,9 @@ def repository_in(answer: object) -> Repository | None:
     if not is_object(answer):
         return None
     number, name, branch = answer.get("id"), answer.get("full_name"), answer.get("default_branch")
-    if not is_int(number) or not is_text(name) or not is_text(branch) or name.count("/") != 1 or not branch:
+    if not is_int(number) or not is_text(name) or not is_text(branch) or not branch:
+        return None
+    if REPOSITORY_NAME.fullmatch(name) is None:
         return None
     size = answer.get("size")
     return Repository(
