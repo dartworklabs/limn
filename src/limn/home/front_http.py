@@ -18,7 +18,8 @@ from limn.home.target_parse import HomePath, Nowhere, PaperPath, PaperWithoutSla
 from limn.home.values import PaperId, ReasonCode, Words
 from limn.platform.effects import reading
 from limn.runtime.activity import RequestActivity
-from limn.security.values import AuthProvider
+from limn.security.readers_service import Sight
+from limn.security.values import NO_SUCH_PAPER, AuthProvider
 from limn.web import request_input
 from limn.web.answers import accepted
 from limn.web.app import Actor, Json, Principal
@@ -31,14 +32,17 @@ from limn.web.reply import Reply, json_reply
 KNOWN_PEER = "127.0.0.1"  # how the identity check names a connection whose headers it may believe
 NO_PATH = "없는 경로입니다: %s"
 LEAVE = 2.0  # seconds a client who was turned away has to take its answer
+PAPERS = "/api/papers/"
 CODE_MOST = 4096  # bytes of a request that brings a code
 
 
 @dataclass(frozen=True)
 class HomeRequest:
-    """One request to the home itself. id is the part of the path a route leaves open, body empty for a GET."""
+    """One request to the home itself. sight is what whoever asks may see of the papers; id is the part of the path a
+    route leaves open, body empty for a GET."""
 
     principal: Principal
+    sight: Sight
     query: Mapping[str, list[str]]
     body: Json
     id: str
@@ -61,6 +65,11 @@ class HomeRoute:
     answer: Answer
     uses: bool = True
 
+    @property
+    def names_paper(self) -> bool:
+        """Whether the id in the path is a paper's."""
+        return self.before == PAPERS and self.after is not None
+
     def id_in(self, method: str, path: str) -> str | None:
         """The id in a path this route answers ("" without one), None for any other path."""
         if method != self.method:
@@ -82,6 +91,13 @@ def people(principal: Principal) -> None:
         raise HTTPError(403, "에이전트 토큰으로는 할 수 없는 일입니다.", reason="not_allowed")
 
 
+def owners(principal: Principal) -> None:
+    """The owners of the home."""
+    people(principal)
+    if principal.role != "owner":
+        raise HTTPError(403, "이 서버의 소유자만 할 수 있는 일입니다.", reason="owner_only")
+
+
 def editors(principal: Principal) -> None:
     """People who may change papers."""
     people(principal)
@@ -91,7 +107,8 @@ def editors(principal: Principal) -> None:
 
 @dataclass(frozen=True)
 class HomeWeb:
-    """What answers at a home's doors. door gives the checks for one paper's requests, or for the home's own; opener judges
+    """What answers at a home's doors. door gives the checks for one paper's requests, or for the home's own; sight says
+    what whoever asks may see of the papers; opener judges
     who opened the connection to a port, given whether it still stands, and peer whose word one request of it is; stranger
     names whom a connection without that trust counts for, and seat holds one of the few each of them has; caller names who
     asks without an identity; home_headers states a person to a paper's
@@ -99,6 +116,7 @@ class HomeWeb:
     known."""
 
     door: Callable[[PaperId | None], Front]
+    sight: Callable[[Principal], Sight]
     opener: Callable[[tuple[str, int], int, Callable[[], bool]], str]
     peer: Callable[[str, Message], str]
     stranger: Callable[[str], str | None]
@@ -258,6 +276,7 @@ class HomeHandler(GuardedHandler):
                 else:
                     self._paper(work, principal, paper)
             case PaperWithoutSlash(paper=paper):
+                self._there(paper)
                 self._redirect(308, "/p/%s/" % paper)
             case Nowhere():
                 raise HTTPError(404, NO_PATH % self.path[:100], reason="not_found")
@@ -297,6 +316,11 @@ class HomeHandler(GuardedHandler):
             case Reply():
                 self._send(*answer)
 
+    def _there(self, paper: str, sight: Sight | None = None) -> None:
+        """404 for a paper that is not on the list, and in the same words for one that is not in sight."""
+        if (sight is not None and not sight.sees(paper)) or type(self.web.reach(PaperId(paper))) is NoPaper:
+            raise HTTPError(404, NO_SUCH_PAPER % paper, reason="not_found")
+
     def _own(self, work: ExitStack, principal: Principal, path: str, query: str) -> None:
         """Answer one of the home's own paths."""
         found = self.web.files(path) if self.command == "GET" else None
@@ -309,10 +333,13 @@ class HomeHandler(GuardedHandler):
             if held is None:
                 continue
             route.may(principal)
+            sight = self.web.sight(principal)
+            if route.names_paper:
+                self._there(held, sight)
             work.enter_context(self.web.activity.request(renew=route.uses, login=principal.update_login()))
             body = self._body() if self.command == "POST" else {}
             asked = accepted(request_input.query_values(query))
-            self._reply(route.answer(HomeRequest(principal, asked, body, held, self.headers.get("Host") or "")))
+            self._reply(route.answer(HomeRequest(principal, sight, asked, body, held, self.headers.get("Host") or "")))
             return
         raise HTTPError(404, NO_PATH % path[:100], reason="not_found")
 
@@ -340,7 +367,7 @@ class HomeHandler(GuardedHandler):
         """Hand the request to the paper's server."""
         match self.web.reach(asked.paper):
             case NoPaper():
-                raise HTTPError(404, "없는 논문입니다: %s" % asked.paper, reason="not_found")
+                raise HTTPError(404, NO_SUCH_PAPER % asked.paper, reason="not_found")
             case Starting():
                 raise self._not_now()
             case Stopped(words=words, reason=reason):

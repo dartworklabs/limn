@@ -36,6 +36,7 @@ class PeopleViewTests(unittest.TestCase):
                 participants=lambda refresh: pin_view.actors(refresh=refresh),
                 roles=lambda: {},
                 row_admits=lambda login: False,
+                sees=lambda login: True,
                 clock=lambda: 0.0,
             )
 

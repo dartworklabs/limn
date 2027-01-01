@@ -5,7 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TypeAlias
 
-from limn.home.values import BuildRoot, MainFile, RepositoryNumber
+from limn.home.contracts import Chosen, Everybody, NotSaid, Wanted
+from limn.home.values import BuildRoot, GroupId, GroupName, Login, MainFile, RepositoryNumber
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text
 from limn.platform.values import is_int
 from limn.web.errors import InputRejected
@@ -14,6 +16,8 @@ Json: TypeAlias = Mapping[str, object]
 PATH_MAX = 400
 DEVICE_MAX = 40
 CODE_MAX = 64
+NAME_MAX = 40  # letters of a group's name
+PEOPLE_MAX = 1000  # names in one list
 MANUSCRIPTS = (".tex", ".typ")
 
 
@@ -24,6 +28,7 @@ class AddRepository:
     repository: RepositoryNumber
     main: MainFile
     build_root: BuildRoot | None
+    readers: Wanted
 
 
 @dataclass(frozen=True)
@@ -32,6 +37,15 @@ class AddFolder:
 
     folder: Path
     main: MainFile
+    readers: Wanted
+
+
+@dataclass(frozen=True)
+class AskGroup:
+    """A group as it is to be."""
+
+    name: GroupName
+    people: frozenset[Login]
 
 
 @dataclass(frozen=True)
@@ -87,17 +101,51 @@ def repository_number(value: object) -> RepositoryNumber | InputRejected:
     )
 
 
+def _names(value: object, most: int) -> frozenset[str] | None:
+    """A list of texts of one line each, none longer than most."""
+    if not is_list(value) or len(value) > PEOPLE_MAX:
+        return None
+    names = [name for one in value if (name := _plain(one, most)) is not None]
+    return frozenset(names) if len(names) == len(value) else None
+
+
+def readers_request(body: Json, otherwise: Wanted) -> Wanted | InputRejected:
+    """The readers a body asks for: null for everybody, or the people and groups by name; otherwise when it says
+    nothing of them."""
+    if "readers" not in body:
+        return otherwise
+    asked = body["readers"]
+    if asked is None:
+        return Everybody()
+    people, groups = (_names(asked.get(key), 400) if is_object(asked) else None for key in ("people", "groups"))
+    if people is None or groups is None:
+        return _bad("readers 는 null 이거나 people 과 groups 목록입니다.")
+    return Chosen(frozenset(Login(one) for one in people), frozenset(GroupId(one) for one in groups))
+
+
+def group_request(body: Json) -> AskGroup | InputRejected:
+    """POST /api/groups/add and /api/groups/<id>/change."""
+    given, people = body.get("name"), _names(body.get("people"), 400)
+    name = _plain(" ".join(given.split()), NAME_MAX) if is_text(given) else None
+    if name is None or people is None:
+        return _bad("그룹에는 %d자까지의 이름과 사람 목록이 있어야 합니다." % NAME_MAX)
+    return AskGroup(GroupName(name), frozenset(Login(one) for one in people))
+
+
 def add_request(body: Json) -> AddRepository | AddFolder | InputRejected:
     """POST /api/papers/add."""
     main = main_file(body.get("main"))
     if isinstance(main, InputRejected):
         return main
+    readers = readers_request(body, NotSaid())
+    if isinstance(readers, InputRejected):
+        return readers
     source = body.get("source")
     if source == "folder":
         folder = _plain(body.get("folder"), 4096)
         if folder is None or not folder.startswith("/"):
             return _bad("folder 는 이 서버의 폴더 경로입니다.")
-        return AddFolder(Path(folder), main)
+        return AddFolder(Path(folder), main, readers)
     if source != "github":
         return _bad("source 는 github 나 folder 입니다.")
     number = repository_number(body.get("repository"))
@@ -105,7 +153,7 @@ def add_request(body: Json) -> AddRepository | AddFolder | InputRejected:
         return number
     asked = body.get("build_root")
     root = None if asked is None else build_root(asked, main)
-    return root if isinstance(root, InputRejected) else AddRepository(number, main, root)
+    return root if isinstance(root, InputRejected) else AddRepository(number, main, root, readers)
 
 
 def refresh_request(body: Json) -> RepositoryNumber | None | InputRejected:

@@ -63,6 +63,17 @@ def same_manuscript(one: Source, main: MainFile, other: Source, other_main: Main
             return False
 
 
+def share_files(one: Source, other: Source) -> bool:
+    """Whether a paper of the one shows files of the other: both are of one repository, or one folder holds the other."""
+    match one, other:
+        case GithubSource(number=a), GithubSource(number=b):
+            return a == b
+        case FolderSource(folder=x), FolderSource(folder=y):
+            return x.is_relative_to(y) or y.is_relative_to(x)
+        case ((GithubSource() | FolderSource()), (GithubSource() | FolderSource())):
+            return False
+
+
 def main_below_root(paper: Paper) -> MainFile:
     """The paper's main file counted from the root of its repository, or from its folder."""
     return paper.main if paper.inside == "." else MainFile("%s/%s" % (paper.inside, paper.main))

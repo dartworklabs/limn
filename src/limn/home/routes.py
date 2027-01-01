@@ -8,11 +8,13 @@ from dataclasses import dataclass
 
 from limn.home.adding_service import Added, PaperDesk
 from limn.home.agents_service import GOOD_FOR, Agents, NewAgent
-from limn.home.catalogue_service import Catalogue
+from limn.home.catalogue_service import MISSING, Catalogue, Searched
 from limn.home.contracts import BackupStanding, CannotDo, Listening, NoPaper, Starting, Stopped
 from limn.home.front_http import HomeRequest, HomeRoute, anyone, editors, people
 from limn.home.manuscript_service import manuscripts_below
 from limn.home.papers_answer import Json, Reader, Seen, known_pins, may_remove, paper_answer, papers_answer
+from limn.home.people_routes import readers_fields
+from limn.home.readers_service import Adder
 from limn.home.request_parse import (
     AddFolder,
     AddRepository,
@@ -142,11 +144,16 @@ class HomeAnswers:
                 pass
         if summary is not None:
             parts.desk.answered(paper.id)
-        return Seen(paper, condition, summary, parts.desk.note(paper.id), parts.desk.is_new(paper.id))
+        seen_by = parts.desk.readers.seen_by(paper.id)
+        return Seen(paper, condition, summary, parts.desk.note(paper.id), parts.desk.is_new(paper.id), seen_by)
+
+    def _in_sight(self, asked: HomeRequest) -> tuple[Paper, ...]:
+        """The papers on the list that whoever asks may see."""
+        return tuple(paper for paper in self.parts.desk.listed() if asked.sight.sees(paper.id))
 
     def papers(self, asked: HomeRequest) -> Reply:
-        """GET /api/papers."""
-        listed = self.parts.desk.listed()
+        """GET /api/papers: those that whoever asks may see, and no word of the others."""
+        listed = self._in_sight(asked)
         said = self.parts.summaries.of([paper.id for paper in listed])
         return json_reply(
             papers_answer([self._seen(one, said.get(one.id)) for one in listed], _reader(asked.principal))
@@ -156,10 +163,10 @@ class HomeAnswers:
         """POST /api/papers/add."""
         login = _login(asked.principal)
         match accepted(add_request(asked.body)):
-            case AddRepository(repository=number, main=main, build_root=root):
-                added = self.parts.desk.add_repository(number, main, root, login)
-            case AddFolder(folder=folder, main=main):
-                added = self.parts.desk.add_folder(folder, main, login)
+            case AddRepository(repository=number, main=main, build_root=root, readers=readers):
+                added = self.parts.desk.add_repository(number, main, root, Adder(login, asked.sight, readers))
+            case AddFolder(folder=folder, main=main, readers=readers):
+                added = self.parts.desk.add_folder(folder, main, Adder(login, asked.sight, readers))
         match added:
             case CannotDo():
                 return added
@@ -205,18 +212,32 @@ class HomeAnswers:
         return {
             "added": None if paper is None or gone else paper.id,
             "former": paper.id if paper is not None and gone else None,
+            "limited": paper is not None and self.parts.desk.readers.limits(paper.id),
         }
+
+    def _closed(self, source: Source, asked: HomeRequest) -> bool:
+        """Whether source holds files of a paper that whoever asks may not see: to them it is not there."""
+        desk = self.parts.desk
+        return desk.readers.closed(desk.registry.now(), source, asked.sight)
+
+    def _starts_with(self, source: Source, asked: HomeRequest) -> Json | None:
+        """Who sees a new paper of source when nobody chooses: those who see the papers it shares files with."""
+        desk, adder = self.parts.desk, Adder(_login(asked.principal), asked.sight)
+        return readers_fields(desk.readers.starts_with(desk.registry.now(), source, adder))
 
     def refresh(self, asked: HomeRequest) -> Reply | CannotDo:
         """POST /api/sources/refresh: the one request that asks GitHub."""
-        refused = self.parts.catalogue.refresh(accepted(refresh_request(asked.body)))
+        number = accepted(refresh_request(asked.body))
+        if number is not None and self._closed(GithubSource(number, RepositoryName(""), Branch("")), asked):
+            return MISSING
+        refused = self.parts.catalogue.refresh(number)
         return json_reply(DONE, 202) if refused is None else refused
 
-    def repositories(self, _asked: HomeRequest) -> Reply:
+    def repositories(self, asked: HomeRequest) -> Reply:
         """GET /api/sources/github."""
         listing = self.parts.catalogue.listing()
         added: dict[RepositoryNumber, int] = {}
-        for paper in self.parts.desk.listed():
+        for paper in self._in_sight(asked):
             match paper.source:
                 case GithubSource(number=number):
                     added[number] = added.get(number, 0) + 1
@@ -238,15 +259,19 @@ class HomeAnswers:
                         "added": added.get(one.number, 0),
                     }
                     for one in listing.repositories
+                    if not self._closed(GithubSource(one.number, one.name, one.branch), asked)
                 ],
             }
         )
 
     def manuscripts(self, asked: HomeRequest) -> Reply:
-        """GET /api/sources/github/manuscripts."""
+        """GET /api/sources/github/manuscripts. A repository that is not there for whoever asks is answered as one
+        nobody ever looked through."""
         number = accepted(asked_repository(asked.query))
-        searched = self.parts.catalogue.searched(number)
-        found, source = searched.found, GithubSource(number, RepositoryName(""), Branch(""))
+        source = GithubSource(number, RepositoryName(""), Branch(""))
+        closed = self._closed(source, asked)
+        searched = Searched() if closed else self.parts.catalogue.searched(number)
+        found = searched.found
         return json_reply(
             {
                 "checked": searched.checked,
@@ -254,6 +279,7 @@ class HomeAnswers:
                 "truncated": found is not None and found.truncated,
                 "error": None if searched.why is None else searched.why.words,
                 "reason": None if searched.why is None else searched.why.reason,
+                "readers": None if closed else self._starts_with(source, asked),
                 "manuscripts": [
                     {"main": one.main, "title": one.title, **self._placed(source, one.main)}
                     for one in (() if found is None else found.manuscripts)
@@ -261,7 +287,7 @@ class HomeAnswers:
             }
         )
 
-    def folders(self, _asked: HomeRequest) -> Reply:
+    def folders(self, asked: HomeRequest) -> Reply:
         """GET /api/sources/folders."""
         found = manuscripts_below(self.parts.settings().roots)
         return json_reply(
@@ -271,9 +297,11 @@ class HomeAnswers:
                         "folder": str(one.folder),
                         "main": one.main,
                         "title": one.title,
+                        "readers": self._starts_with(FolderSource(one.folder, False), asked),
                         **self._placed(FolderSource(one.folder, False), one.main),
                     }
                     for one in found
+                    if not self._closed(FolderSource(one.folder, False), asked)
                 ]
             }
         )

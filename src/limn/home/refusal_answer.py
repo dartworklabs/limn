@@ -42,7 +42,7 @@ PAGES: Mapping[str, tuple[str, str]] = {
     "starting": ("논문을 준비하고 있습니다", "잠시 뒤 저절로 다시 엽니다."),
     "crashed": ("이 논문을 지금 열 수 없습니다", "논문 목록에서 다시 시작할 수 있습니다."),
     "cannot_start": ("이 논문을 지금 열 수 없습니다", "논문 목록에서 다시 시작할 수 있습니다."),
-    "not_found": ("없는 논문입니다", "목록에서 빠졌거나 주소가 잘못되었습니다."),
+    "not_found": ("없는 논문입니다", "목록에서 빠졌거나, 볼 수 있는 권한이 없거나, 주소가 잘못되었습니다."),
 }
 AGAIN = 3  # seconds until a page of a paper that is starting looks again, and the Retry-After of every 503
 

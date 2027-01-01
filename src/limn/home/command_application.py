@@ -23,6 +23,7 @@ from limn.home.github_store import add_token, read_tokens, remove_token
 from limn.home.launch_service import Folders
 from limn.home.manuscript_service import manuscripts_below
 from limn.home.papers_store import Registry
+from limn.home.readers_service import PaperReaders
 from limn.home.restore_service import Restorer
 from limn.home.rules import ID_RE, paper_id
 from limn.home.settings_parse import CLOCK, BackupPlan, HomeSettings
@@ -34,10 +35,14 @@ from limn.platform.files import FolderHold, HeldElsewhere, atomic_write, hold_ex
 from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text
 from limn.platform.values import is_int
-from limn.runtime.paths import ACCESS_FILE, PEOPLE_FILE
+from limn.runtime.paths import ACCESS_FILE, PEOPLE_FILE, READERS_FILE
 from limn.security.access_store import access_text, read_access
+from limn.security.audit import append_audit, audit_action, audit_entry
 from limn.security.people_parse import PersonRow
 from limn.security.people_store import PeopleUnreadable, add_member, load_people, people_text
+from limn.security.readers_service import Readership
+from limn.security.readers_store import read_readers
+from limn.security.values import Role, role_value
 
 SHOWN = 30  # names of repositories a new token reads
 SECRET = re.compile(r"[!-~]{10,500}")
@@ -85,6 +90,7 @@ class Options(argparse.Namespace):
     title: str | None = None
     build_root: str | None = None
     git_pull: bool = False
+    owners_only: bool = False
     paper: str | None = None
     archive: str = ""
     access: bool = False
@@ -125,6 +131,12 @@ def _named(data: Path, wanted: str) -> Mapping[str, object]:
     raise HomeCommandRefused("no paper '%s' is on the list - limn home papers shows them" % wanted)
 
 
+def seen_by(paper: object) -> str:
+    """Who can open a paper, as the home says it."""
+    count = paper.get("seen_by") if is_object(paper) else None
+    return "everyone the home lets in" if count is None else "only %s of its people" % count
+
+
 def _list_papers(data: Path) -> int:
     """`limn home papers`."""
     papers = _papers(data)
@@ -133,6 +145,8 @@ def _list_papers(data: Path) -> int:
         place = (source.get("name") or source.get("folder")) if is_object(source) else ""
         stands = ("up" if paper.get("answers") is True else "starting or down") if state == "ready" else state
         print("%-24s %-16s %s  %s (%s)" % (paper.get("id"), stands, paper.get("title"), place, paper.get("main")))
+        if paper.get("seen_by") is not None:
+            print("%-24s %s can open it" % ("", seen_by(paper)))
         if is_object(former := paper.get("former")):
             print("%-24s its old address is open: %s" % ("", former.get("url") or "port %s" % former.get("port")))
     if not papers:
@@ -174,8 +188,10 @@ def _add(data: Path, options: Options) -> int:
         "added_at": _moment(),
         "serve_args": ["--doc=%s" % spec for spec in options.doc],
     }
-    added = asked(data, {"do": "add", "paper": paper}).get("paper")
+    alone = {"owners_only": True} if options.owners_only else {}
+    added = asked(data, {"do": "add", "paper": paper, **alone}).get("paper")
     print("added: %s, %s" % (added.get("id") if is_object(added) else "?", title))
+    print("%s can open it - change that on the page, under ··· beside the paper" % seen_by(added))
     print("its first build goes on - limn home papers shows when it is up")
     return 0
 
@@ -357,7 +373,8 @@ def _restore(name: str, data: Path, options: Options, tools: CommandTools) -> in
             print("%s: %s pin(s) back; before: %s" % (one.get("id"), one.get("pins"), one.get("kept") or "nothing"))
             if is_object(added := one.get("added")):
                 args = " ".join(str(arg) for arg in serve) if is_list(serve := added.get("serve_args")) else ""
-                print("  on the list now, open to everyone on it: %s %s" % (added.get("place"), args))
+                seen = "limited: see who may open it" if one.get("limited") else "open to everyone the home lets in"
+                print("  on the list now, %s: %s %s" % (seen, added.get("place"), args))
     return 0
 
 
@@ -379,6 +396,22 @@ def _people(path: Path) -> list[PersonRow]:
             return rows
 
 
+def _readers_of(data: Path) -> PaperReaders:
+    """Who sees which paper of a home that does not run."""
+    access = data / "access"
+
+    def members() -> dict[str, Role] | None:
+        """The people on its list."""
+        rows = load_people(access / PEOPLE_FILE)
+        return None if type(rows) is PeopleUnreadable else {row["login"]: role_value(row.get("role")) for row in rows}
+
+    def record(action: str, by: Mapping[str, object], details: Mapping[str, object]) -> object:
+        """Write a change beside the others."""
+        return append_audit(access, audit_entry(audit_action(action), by, "cli", details, datetime.now().timestamp()))
+
+    return PaperReaders(lambda: read_readers(access / READERS_FILE), Readership(access, members, record), members)
+
+
 def _restore_stopped(name: str, data: Path, archive: Path, paper: str | None) -> object:
     """Put papers back into a home that does not run; it does not start meanwhile."""
     held = _held(data, "the home is starting or ending - try again in a moment")
@@ -386,6 +419,7 @@ def _restore_stopped(name: str, data: Path, archive: Path, paper: str | None) ->
         restorer = Restorer(
             Folders(data, run_folder(name, data)),
             Registry(data),
+            _readers_of(data),
             lambda _paper: nullcontext(),
             lambda _paper: None,
             _moment,
@@ -455,6 +489,7 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("--title", help="what the list calls it (default: the manuscript's own title)")
     add.add_argument("--build-root", metavar="DIR", help="the folder a build copies (default: what the sources need)")
     add.add_argument("--git-pull", action="store_true", help="fast-forward the folder's checkout before each rebuild")
+    add.add_argument("--owners-only", action="store_true", help="let nobody but owners see it until others are chosen")
     remove = verb("remove", "Take a paper off the list; its pins are kept")
     remove.add_argument("paper", help="its id in the address: /p/<id>/")
     settle = verb("settle", "Close the address a paper had before it was brought in")

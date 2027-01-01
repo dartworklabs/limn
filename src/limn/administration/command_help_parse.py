@@ -219,11 +219,11 @@ in. Each paper keeps its own pins. --home names the home when this account has s
                               limn member, token take its name as they take an instance's
   run [<name>]                serve it in this terminal until Ctrl+C, where there is no systemd
   papers                      the papers, and whether each is up
-  import <instance> [--with-people] [--clone] [--yes]
+  import <instance> [--with-people] [--clone] [--owners-only] [--yes]
                               bring an instance of this account in with its pins; its old address keeps working
   settle <paper>              close that old address, once the repository names the new one
   add <folder> [--main FILE] [--doc '<key>=<name>:<path>'] [--git-pull]
-                              put a folder of this machine on the list
+      [--owners-only]         put a folder of this machine on the list
   remove <paper> [--yes]      take a paper off the list; its pins are kept
   github [add <owner> | remove <owner>]
                               the GitHub tokens with which repositories are read; a token is asked for, or read from

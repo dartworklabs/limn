@@ -15,7 +15,7 @@ from typing import Literal
 
 from limn.runtime.documents import PairDecl, RunPaths
 from limn.runtime.home_launch import HomeLaunch
-from limn.runtime.paths import ACCESS_FILE, EVENTS_FILE, PEOPLE_FILE, PinFiles
+from limn.runtime.paths import ACCESS_FILE, EVENTS_FILE, PEOPLE_FILE, READERS_FILE, PinFiles
 from limn.security.access import AccessSettings, AuthProvider, HostEntry, IdentityProvider, IPNetwork
 
 # A high-saturation "700-level" palette with enough contrast on both the dark and light theme backgrounds
@@ -170,6 +170,11 @@ class RunConfig:
     def access_file(self) -> Path:
         """access.json: whether people.json decides who is admitted (the viewer-managed access flag)."""
         return self.access_dir / ACCESS_FILE
+
+    @property
+    def readers_file(self) -> Path:
+        """readers.json: who may see which paper of a home. A server of its own has none."""
+        return self.access_dir / READERS_FILE
 
     @property
     def events_file(self) -> Path:

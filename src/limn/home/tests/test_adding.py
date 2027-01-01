@@ -23,7 +23,7 @@ from limn.runtime.paths import SERVE_LOCK_FILE
 
 import helpers_papers_home
 from helpers_fake_github import TOKEN, FakeGithub, fake_github, git
-from helpers_papers_home import ALICE, BOB, CAROL, Bench, bench, until
+from helpers_papers_home import ALICE, BOB, CAROL, DAVE, Bench, bench, until, write_people
 
 TEX = "\\documentclass{article}\n\\title{%s}\n\\begin{document}x\\end{document}\n"
 FILES = {
@@ -155,6 +155,34 @@ def test_two_manuscripts_of_one_repository_are_two_papers(home: Bench) -> None:
     assert listed(home)["repositories"][0]["added"] == 2
     placed = {one["main"]: one["added"] for one in searched(home)["manuscripts"]}
     assert placed == {"paper/main.tex": "heat-pump", "notes/main.tex": "heat-pump-2"}
+
+
+def test_a_repository_one_may_not_see_is_not_there(home: Bench) -> None:
+    """A second paper of it would show the first one's files. Who sees the first may add one, as limited as it is."""
+    paper = connected(home, login=ALICE)
+    assert home.post("/api/papers/%s/readers" % paper, {"readers": {"people": [BOB], "groups": []}}).status == 200
+    people = {ALICE: "owner", BOB: "editor", CAROL: "viewer", DAVE: "editor"}
+    write_people(home.data, people)
+    assert home.get("/api/sources/github", DAVE).json["repositories"] == []
+    path = "/api/sources/github/manuscripts?repository=12"
+    missing = "/api/sources/github/manuscripts?repository=99"
+    for answer, other in (
+        (home.get(path, DAVE), home.get(missing, DAVE)),
+        (
+            home.post("/api/sources/refresh", {"repository": 12}, DAVE),
+            home.post("/api/sources/refresh", {"repository": 99}, DAVE),
+        ),
+    ):
+        assert (answer.status, answer.body) == (other.status, other.body)
+    refused, other = add(home, "notes/main.tex", DAVE), add(home, "notes/main.tex", DAVE, repository=99)
+    assert refused == other and refused["reason"] == "token_missing"
+    assert searched(home)["readers"] == {"people": [BOB], "groups": []}
+    second = add(home, "notes/main.tex", BOB)["paper"]["id"]
+    assert home.get("/api/papers/%s/readers" % second, BOB).json == {
+        "readers": {"people": [BOB], "groups": []},
+        "shared": True,
+    }
+    assert home.get("/api/papers", DAVE).json["papers"] == []
 
 
 def test_people_who_add_one_manuscript_at_once_get_one_paper(home: Bench) -> None:

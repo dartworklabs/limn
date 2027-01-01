@@ -14,11 +14,13 @@ from pathlib import Path
 from limn.home.peer_service import of_this_machine, opened_by
 from limn.home.values import Login, PaperId
 from limn.runtime.config import AccessOptions, UiLang
-from limn.runtime.paths import ACCESS_FILE, PEOPLE_FILE
+from limn.runtime.paths import ACCESS_FILE, PEOPLE_FILE, READERS_FILE
 from limn.security import access, people_store
 from limn.security.access import AccessSettings
 from limn.security.access_store import AccessFile
 from limn.security.people_parse import PersonRow
+from limn.security.readers_parse import ReaderBook, ReadersUnusable
+from limn.security.readers_store import OWNERS_ALONE
 from limn.security.token_parse import TokenRow
 
 LOOPBACK = "127.0.0.1"
@@ -62,6 +64,11 @@ class HomeRun:
         return self.access_dir / ACCESS_FILE
 
     @property
+    def readers_file(self) -> Path:
+        """readers.json."""
+        return self.access_dir / READERS_FILE
+
+    @property
     def tokens_file(self) -> Path:
         """tokens.json."""
         return self.access_dir / "tokens.json"
@@ -100,12 +107,14 @@ class HomeAccess:
     tokens_cache: access.FileCache[list[TokenRow] | access.TokensUnreadable] = field(default_factory=access.FileCache)
     roles_cache: access.FileCache[access.PeopleRoles] = field(default_factory=access.FileCache)
     access_cache: access.FileCache[AccessFile] = field(default_factory=access.FileCache)
+    readers_cache: access.FileCache[ReaderBook | ReadersUnusable] = field(default_factory=access.FileCache)
     tokens_warning: access.BreakageWarning = field(
         default_factory=lambda: access.BreakageWarning(access.NO_TOKENS_ACCEPTED)
     )
     access_warning: access.BreakageWarning = field(
         default_factory=lambda: access.BreakageWarning("nobody is let in until it is fixed or removed")
     )
+    readers_warning: access.BreakageWarning = field(default_factory=lambda: access.BreakageWarning(OWNERS_ALONE))
     loopback_warning: access.WarnOnce = field(
         default_factory=lambda: access.WarnOnce(access.LOOPBACK_AGENT_DEPRECATION)
     )

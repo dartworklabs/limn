@@ -2,15 +2,17 @@
 would let in who was sent away."""
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from limn.home.agents_service import HOME
 from limn.home.archive_store import ArchiveUnusable, clear, papers_of_backup, pin_lines, unpack
 from limn.home.contracts import CannotDo
 from limn.home.launch_service import Folders
 from limn.home.papers_store import Registry
+from limn.home.readers_service import PaperReaders
 from limn.home.rules import listed_no_more
 from limn.home.state_service import NOBODY_KNOWS, UNLISTED, highest_number, put_state, same_instance, stamp_of
 from limn.home.values import (
@@ -27,6 +29,8 @@ from limn.home.values import (
     Standing,
     Words,
 )
+from limn.runtime.paths import READERS_FILE
+from limn.security.readers_store import read_readers
 
 BUSY = CannotDo(ReasonCode("busy"), Words("다른 백업을 되살리는 중입니다. 끝난 뒤 다시 하세요."))
 
@@ -34,21 +38,24 @@ BUSY = CannotDo(ReasonCode("busy"), Words("다른 백업을 되살리는 중입�
 @dataclass(frozen=True)
 class PutBack:
     """A paper whose pins came back: how many, where those it had are kept now, and the paper as the backup names it when
-    it was not on the list: its folder is opened to everyone from then on, so whoever restores is told."""
+    it was not on the list: its folder is opened to others from then on, to everyone unless it is limited, so whoever
+    restores is told."""
 
     paper: PaperId
     pins: int
     kept: Path | None
     added: Paper | None = None
+    limited: bool = False
 
 
 @dataclass(frozen=True)
 class Restorer:
-    """Puts papers back. apart gives one paper's folders to whoever asks, its server ended; begin starts it again; moved
+    """Puts papers back. readers limits one that comes onto the list as it was limited when the backup was made. apart gives one paper's folders to whoever asks, its server ended; begin starts it again; moved
     is called when papers came onto the list."""
 
     folders: Folders
     registry: Registry
+    readers: PaperReaders
     apart: Callable[[PaperId], AbstractContextManager[None]]
     begin: Callable[[PaperId], None]
     now: Callable[[], Moment]
@@ -72,16 +79,19 @@ class Restorer:
             contents = unpack(archive, lambda name: fresh / name)
             if only is not None and only not in contents.pins:
                 return CannotDo(ReasonCode("not_found"), Words("그 백업에는 없는 논문입니다: %s" % only))
-            listed = papers_of_backup(fresh)
+            listed, readers = papers_of_backup(fresh), read_readers(fresh / "access" / READERS_FILE)
             wanted = tuple(contents.pins) if only is None else (only,)
             for paper in wanted:
                 highest_number(self.folders, paper, _state_in(fresh, paper))
             for paper in wanted:
+                held = self.registry.now().named(paper)
+                comes = held is None or listed_no_more(held)
+                if comes and (why := self.readers.as_backed_up(paper, readers, HOME)) is not None:
+                    return _not_back(why.words, back)
                 back.append(self._put(paper, listed, fresh, only is not None))
             return tuple(back)
         except (ArchiveUnusable, OSError, ValueError) as error:
-            done = " 그 전에 되살린 논문: %s" % ", ".join(one.paper for one in back) if back else ""
-            return CannotDo(ReasonCode("restore_failed"), Words("백업을 되살리지 못했습니다: %s.%s" % (error, done)))
+            return _not_back(str(error), back)
         finally:
             clear(fresh)
 
@@ -119,7 +129,13 @@ class Restorer:
             self.registry.change(listed)
         finally:
             self.begin(wanted)  # its server was ended, whatever came of it
-        return PutBack(wanted, pins, kept, added[-1] if added else None)
+        return PutBack(wanted, pins, kept, added[-1] if added else None, self.readers.limits(wanted))
+
+
+def _not_back(why: str, back: Sequence[PutBack]) -> CannotDo:
+    """A restore that stopped, with the papers that were put back before it did."""
+    done = " 그 전에 되살린 논문: %s" % ", ".join(one.paper for one in back) if back else ""
+    return CannotDo(ReasonCode("restore_failed"), Words("백업을 되살리지 못했습니다: %s.%s" % (why, done)))
 
 
 def _with_origin(papers: Papers, wanted: PaperId, change: Callable[[Origin], Origin]) -> Papers:

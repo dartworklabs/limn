@@ -74,6 +74,7 @@ class ImportOptions(argparse.Namespace):
     instance: str = ""
     with_people: bool = False
     clone: bool = False
+    owners_only: bool = False
     pins: str | None = None
     yes: bool = False
 
@@ -239,6 +240,9 @@ def cmd_home_import(argv: Sequence[str], tools: HomeTools) -> int:
     ap.add_argument("--with-people", action="store_true", help="add its people to the home's list; an owner as editor")
     ap.add_argument("--clone", action="store_true", help="fetch the repository anew instead of using the folder")
     ap.add_argument(
+        "--owners-only", action="store_true", help="let nobody but the home's owners see it until others are chosen"
+    )
+    ap.add_argument(
         "--pins",
         choices=("home", "instance"),
         help="whose pins the paper gets when it was in the home before and each side has some of its own; the others stay "
@@ -279,6 +283,7 @@ def cmd_home_import(argv: Sequence[str], tools: HomeTools) -> int:
         "instance": one.name,
         "state": str(one.state),
         **({} if options.pins is None else {"whose": options.pins}),
+        **({"owners_only": True} if options.owners_only else {}),
     }
     try:
         taken = tools.ask(data, {**question, "pins": tally["pins"], "open": tally["open"]})
@@ -319,6 +324,9 @@ def _arrived(
     file = _agent_file(one, data, wanted)
     address = tools.capture(["url", home]).strip().rstrip("/")
     print("\n'%s' is a paper of '%s' now: %s/p/%s/" % (one.name, home, address, wanted))
+    count = paper.get("seen_by") if is_object(paper) else None
+    seen = "everyone the home lets in" if count is None else "only %s of its people" % count
+    print("  %s can open it - change that on the page, under ··· beside the paper" % seen)
     if added:
         print("  people added: %s" % ", ".join(added))
     here = {row["login"] for row in load_people_file(data / ACCESS)}

@@ -21,7 +21,8 @@ LOOK = 30.0  # seconds between looks at the clock
 RETRY = 3600.0  # seconds until one that failed is tried again
 KEPT_ANYWAY = 7  # the newest backups, which no clock makes old
 KEPT_OF_THE_HOME = ("papers.json", "settings.json")
-KEPT_OF_ACCESS = ("people.json", "access.json", "tokens.json", "audit.jsonl")  # never github.json, which opens GitHub
+# Never github.json, which opens GitHub.
+KEPT_OF_ACCESS = ("people.json", "access.json", "readers.json", "tokens.json", "audit.jsonl")
 STAMP = "%Y%m%d-%H%M%S"
 NAME = re.compile(r"limn-(?P<home>[a-z0-9-]+)-(?P<at>[0-9]{8}-[0-9]{6})\.tar\.gz")
 

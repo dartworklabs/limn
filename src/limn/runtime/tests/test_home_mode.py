@@ -250,6 +250,31 @@ class PaperServer(Started):
         }
         self.assertEqual(asked, {"own": 200, "paper": 401, "alice": 200, "bob": 401})
 
+    def test_who_may_not_see_the_paper_finds_nothing_here_either(self) -> None:
+        """The paper's own server judges as the home does, on the next request, and names nobody who would not see it. A
+        token nobody stands for, good for every paper, is no way around it."""
+        file = self.folder / "access" / "readers.json"
+        bob = home_headers({"login": "bob@example.com", "name": "Bob"})
+        self.assertEqual(self.call("GET", "/api/meta", bob)[0], 200)
+        self.assertIn("bob@example.com", self.call("GET", "/api/people", home_headers(ALICE))[1])
+        try:
+            for text in (
+                json.dumps({"version": 1, "groups": [], "papers": {"heat-pump": {"people": [], "groups": []}}}),
+                "{",  # a file nobody can read leaves the paper to its owners
+            ):
+                file.write_text(text, encoding="utf-8")
+                for path in ("/", "/api/meta", "/api/pins", "/pins.md", "/nowhere"):
+                    code, body = self.call("GET", path, bob)
+                    self.assertEqual((code, json.loads(body)["reason"]), (404, "not_found"), path)
+                    self.assertNotIn("Heat pumps", body)
+                asked = {token: {"Authorization": "Bearer " + token} for token in (TOKEN, MADE_BY_ALICE)}
+                self.assertEqual(self.call("GET", "/api/pins", asked[TOKEN])[0], 404)
+                self.assertEqual(self.call("GET", "/api/pins", asked[MADE_BY_ALICE])[0], 200)
+                self.assertNotIn("bob@example.com", self.call("GET", "/api/people", home_headers(ALICE))[1])
+        finally:
+            file.unlink()
+        self.assertEqual(self.call("GET", "/api/meta", bob)[0], 200)
+
     def test_an_agent_is_named_by_its_person_and_its_machine(self) -> None:
         """A pin made with a connected person's token says whose agent made it."""
         pin = {"file": "paper.typ", "lo": 1, "hi": 1, "page": 1, "note": "n"}

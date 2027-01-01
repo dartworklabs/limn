@@ -25,6 +25,8 @@ PinsSeen = NewType("PinsSeen", str)  # a hash of the pins of a state folder
 PinCount = NewType("PinCount", int)
 Port = NewType("Port", int)
 ReasonCode = NewType("ReasonCode", str)
+GroupId = NewType("GroupId", str)  # of people who may see the same papers
+GroupName = NewType("GroupName", str)
 Words = NewType("Words", str)  # a sentence for people, in Korean
 Unknown = NewType("Unknown", Mapping[str, object])  # fields of a newer version, written back as they were read
 

@@ -1,11 +1,11 @@
 """What the commands of this machine ask a running home (limn.home.control_application), each read into what it takes."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeAlias
 
-from limn.home.contracts import Arrival, PinsNotSaid, PinsOfHome, PinsOfInstance, WhosePins
+from limn.home.contracts import Arrival, Chosen, NotSaid, PinsNotSaid, PinsOfHome, PinsOfInstance, Wanted, WhosePins
 from limn.home.papers_parse import NotPapers, paper_in
 from limn.home.rules import ID_RE
 from limn.home.values import InstanceName, MainFile, Paper, PaperId, PinCount, RepositoryName
@@ -24,6 +24,7 @@ class AskAdd:
     """Put a folder's paper on the list, wherever the folder is."""
 
     paper: Paper
+    readers: Wanted = field(default_factory=NotSaid)
 
 
 @dataclass(frozen=True)
@@ -94,11 +95,19 @@ def _path(held: _Object, name: str) -> Path | None:
     return Path(value) if is_text(value) and value.startswith("/") and "\0" not in value else None
 
 
+def _readers(held: _Object) -> Wanted | None:
+    """Who is to see the paper: the owners alone, or what follows when nobody says; None for anything else."""
+    alone = held.get("owners_only")
+    if alone is None:
+        return NotSaid()
+    return Chosen() if alone is True else None
+
+
 def _add(held: _Object) -> Asked | None:
     """AskAdd."""
     match paper_in(held.get("paper")):
         case Paper() as paper:
-            return AskAdd(paper)
+            return None if (readers := _readers(held)) is None else AskAdd(paper, readers)
         case NotPapers():
             return None
 
@@ -139,14 +148,16 @@ def _whose(held: _Object) -> WhosePins | None:
 
 def _import(held: _Object) -> Asked | None:
     """AskImport."""
-    if (whose := _whose(held)) is None:
+    if (whose := _whose(held)) is None or (readers := _readers(held)) is None:
         return None
     state, name, pins, opened = _path(held, "state"), held.get("instance"), held.get("pins"), held.get("open")
     if state is None or not is_text(name) or ID_RE.fullmatch(name) is None or not is_int(pins) or not is_int(opened):
         return None
     match paper_in(held.get("paper")):
         case Paper() as paper:
-            return AskImport(Arrival(paper, InstanceName(name), state, PinCount(pins), PinCount(opened), whose))
+            return AskImport(
+                Arrival(paper, InstanceName(name), state, PinCount(pins), PinCount(opened), whose, readers)
+            )
         case NotPapers():
             return None
 

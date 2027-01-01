@@ -71,8 +71,8 @@ class Control:
         match asked:
             case AskPapers():
                 return {"papers": [self._line(paper) for paper in self.desk.listed()]}
-            case AskAdd(paper=paper):
-                return self._added(self.desk.put(paper, lambda _id, _before: None))
+            case AskAdd(paper=paper, readers=readers):
+                return self._added(self.desk.put(paper, lambda _id, _before: None, readers))
             case AskMain(folder=folder, main=main):
                 found = manuscript_at(folder, main)
                 if found is None:
@@ -132,7 +132,7 @@ class Control:
             last = last_number(self.folders.state(paper.id))
         except OSError:
             last = None
-        return {**paper_fields(paper), "answers": answers, "last": last}
+        return {**paper_fields(paper), "answers": answers, "last": last, "seen_by": self.desk.readers.seen_by(paper.id)}
 
 
 def put_back_fields(one: PutBack) -> Json:
@@ -143,6 +143,7 @@ def put_back_fields(one: PutBack) -> Json:
         "pins": one.pins,
         "kept": None if one.kept is None else str(one.kept),
         "added": added,
+        "limited": one.limited,
     }
 
 

@@ -528,6 +528,8 @@ class Principal(NamedTuple):
     actor: Actor  # {login, name, pic?} - what pins record
     role: Role
     via: Via
+    maker: str | None = None  # of a token: the login of the person whose agent holds it, None when nobody stands for it
+    only: str | None = None  # of a token: the one paper of a home it is good for
 
     def is_human(self) -> bool:
         """Does a person act, as a reply counts it (a person's reply may reopen a closed pin)? Not for an agent actor
@@ -604,7 +606,8 @@ def identify(headers: Message, peer: str, settings: AccessSettings, lookups: Acc
         t = token_lookup(tok, [row for row in lookups.tokens() if row.get("paper", settings.paper) == settings.paper])
         if t is None or not owner_stands(t, lookups.roles):
             raise HTTPError(401, "토큰이 올바르지 않거나 폐기되었습니다.", reason="bad_token")
-        return Principal({"login": AGENT_LOGIN_PREFIX + t["name"], "name": agent_name(t)}, "agent", "token")
+        agent: Actor = {"login": AGENT_LOGIN_PREFIX + t["name"], "name": agent_name(t)}
+        return Principal(agent, "agent", "token", t.get("owner"), t.get("paper"))
     if settings.auth == "home":
         a = home_actor(headers) if peer == UNIX_PEER else None
         if a is None:

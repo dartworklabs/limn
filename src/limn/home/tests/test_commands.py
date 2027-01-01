@@ -609,6 +609,21 @@ def test_a_folder_anywhere_on_the_machine_can_be_added(desk: Desk) -> None:
     assert "report-7" in desk.done("home", "papers")
 
 
+def test_a_paper_can_arrive_for_owners_only(desk: Desk) -> None:
+    """A folder or an instance: nobody sees it before the others are chosen, and the list says so."""
+    folder = desk.folder / "elsewhere" / "secret"
+    folder.mkdir(parents=True)
+    (folder / "main.tex").write_text("\\documentclass{article}\n\\begin{document}\n\\end{document}\n")
+    instance(desk)
+    desk.home.add("open")
+    assert "only 1 of its people" in desk.done("home", "add", str(folder), "--owners-only")
+    assert "only 1 of its people" in desk.done("home", "import", "pump", "--yes", "--owners-only")
+    seen = {one["id"]: one["seen_by"] for one in desk.home.get("/api/papers").json["papers"]}
+    assert seen == {"secret": 1, "pump": 1, "open": None}
+    assert {one["id"] for one in desk.home.get("/api/papers", BOB).json["papers"]} == {"open"}
+    assert desk.done("home", "papers").count("only 1 of its people") == 2
+
+
 def test_a_folder_of_several_manuscripts_needs_a_word(desk: Desk) -> None:
     """None is chosen for the administrator."""
     folder = desk.folder / "two"

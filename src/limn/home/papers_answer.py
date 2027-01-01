@@ -35,13 +35,15 @@ class Reader:
 @dataclass(frozen=True)
 class Seen:
     """One paper with how its server is doing and what it last said; summary is None when it did not answer. note is why
-    the last fetching of it anew came to nothing, fresh whether it is one nobody has ever opened."""
+    the last fetching of it anew came to nothing, fresh whether it is one nobody has ever opened, seen_by how many people
+    may see it, None for everybody."""
 
     paper: Paper
     condition: Condition
     summary: Summary | None
     note: CannotDo | None = None
     fresh: bool = False
+    seen_by: int | None = None
 
 
 def _place(paper: Paper) -> Json:
@@ -106,6 +108,11 @@ def may_remove(paper: Paper, reader: Reader, pins: int | None) -> bool:
     return reader.owns or (reader.edits and paper.added_by == reader.login and pins == 0)
 
 
+def may_choose_readers(paper: Paper, reader: Reader) -> bool:
+    """Whether reader may say who sees paper: an owner, or the editor who added it."""
+    return reader.owns or (reader.edits and paper.added_by == reader.login)
+
+
 def known_pins(seen: Seen) -> int | None:
     """How many pins the paper has: none when its server never ran, None when that cannot be told."""
     if seen.summary is not None:
@@ -142,11 +149,13 @@ def paper_answer(seen: Seen, reader: Reader) -> Json:
         "building": summary is not None and summary.building,
         "stale": summary is not None and summary.opens and bool(summary.failed),
         "sync": _sync(seen),
+        "seen_by": seen.seen_by,
         "can": {
             "retry": reader.edits and standing["state"] == "failed",
             "restart": reader.edits and _hangs(standing),
             "refetch": reader.edits and fetched,
             "remove": may_remove(paper, reader, known_pins(seen)),
+            "readers": may_choose_readers(paper, reader),
         },
     }
 

@@ -25,6 +25,8 @@ class AuthorityScope:
 
 LOCAL_LOGIN = "local"
 # POST /api/pins/<id>/<action>: the check of who may ask and the dispatch read the same id and action out of a path.
+# A home's one answer, a 404, for a paper that is not there and for one that whoever asks may not see.
+NO_SUCH_PAPER = "없는 논문입니다: %s"
 PIN_ACTION_PATH = re.compile(r"/api/pins/([0-9]{1,20})/([a-z]+)")
 CONFIRM_BY_HUMAN = "확인은 사람이 합니다 — 테일넷 신원으로 접속해 뷰어에서 [확인]을 누르세요."
 

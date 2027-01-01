@@ -14,6 +14,8 @@ from limn.platform.process import signals_later
 from limn.platform.tailnet import DirectoryCache
 from limn.security import access, people_store as people
 from limn.security.access_store import AccessFile
+from limn.security.readers_parse import ReaderBook, ReadersUnusable
+from limn.security.readers_store import OWNERS_ALONE
 from limn.security.token_parse import TokenRow
 
 MERGE_ENDS_S = 10.0  # how long the end of the server waits for a pull that writes the manuscript's checkout
@@ -76,6 +78,7 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
     tokens_cache: access.FileCache[list[TokenRow] | access.TokensUnreadable] = field(default_factory=access.FileCache)
     roles_cache: access.FileCache[access.PeopleRoles] = field(default_factory=access.FileCache)
     access_cache: access.FileCache[AccessFile] = field(default_factory=access.FileCache)
+    readers_cache: access.FileCache[ReaderBook | ReadersUnusable] = field(default_factory=access.FileCache)
     tailnet_cache: DirectoryCache = field(default_factory=DirectoryCache)
     tokens_warning: access.BreakageWarning = field(
         default_factory=lambda: access.BreakageWarning(access.NO_TOKENS_ACCEPTED)
@@ -85,6 +88,7 @@ class RuntimeResources(Generic[Viewer, Scope, Jobs, Share, Watch, Tokens, Maps, 
             "every person a header identifies is refused (access_unreadable) until it is fixed or removed"
         )
     )
+    readers_warning: access.BreakageWarning = field(default_factory=lambda: access.BreakageWarning(OWNERS_ALONE))
     loopback_warning: access.WarnOnce = field(
         default_factory=lambda: access.WarnOnce(access.LOOPBACK_AGENT_DEPRECATION)
     )

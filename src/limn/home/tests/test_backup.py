@@ -21,7 +21,7 @@ from limn.home.settings_parse import BackupPlan
 from limn.home.state_service import put_state
 from limn.home.values import PaperId
 
-from helpers_papers_home import ALICE, BOB, Bench, bench, until
+from helpers_papers_home import ALICE, BOB, CAROL, Bench, bench, until
 
 
 @pytest.fixture
@@ -267,6 +267,38 @@ def test_a_paper_that_was_taken_off_or_lost_comes_back_with_its_pins(home: Bench
     ask_home(home.data, {"do": "restore", "archive": str(path), "paper": paper})
     until(lambda: home.line(paper)["answering"])
     assert (state_of(home, lost) / "pins.seq").read_text() == "4"
+
+
+def test_a_paper_comes_back_to_those_who_saw_it_and_a_limit_of_now_goes_first(home: Bench) -> None:
+    """Nobody learns of a limited paper by a restore, and who was sent away since does not come back with it."""
+    paper, other = with_pins(home, "heat", 1), with_pins(home, "other", 2)
+    for one in (paper, other):
+        limits = {"readers": {"people": [BOB], "groups": []}}
+        assert home.post("/api/papers/%s/readers" % one, limits).status == 200
+    path = backed_up(home)
+    for one in (paper, other):
+        home.home.desk.forget(Added(home.home.desk.paper(PaperId(one))))
+        assert home.post("/api/papers/%s/readers" % one, {"readers": None}).status == 404
+    (home.data / "access" / "readers.json").write_text(
+        json.dumps({"version": 1, "groups": [], "papers": {other: {"people": [], "groups": []}}})
+    )
+    answer = ask_home(home.data, {"do": "restore", "archive": str(path)})
+    assert {one["id"] for one in answer["papers"]} == {paper, other}
+    until(lambda: home.line(paper)["answering"] and home.line(other)["answering"])
+    assert {one["id"] for one in home.get("/api/papers", BOB).json["papers"]} == {paper}
+    assert home.get("/api/papers", CAROL).json["papers"] == []
+
+
+def test_a_backup_whose_readers_cannot_be_read_gives_the_paper_to_owners(home: Bench) -> None:
+    """It may have been limited: nobody can say to whom."""
+    paper = with_pins(home, "heat", 1)
+    (home.data / "access" / "readers.json").write_text("{")
+    path = backed_up(home)
+    home.home.desk.forget(Added(home.home.desk.paper(PaperId(paper))))
+    (home.data / "access" / "readers.json").unlink()
+    ask_home(home.data, {"do": "restore", "archive": str(path)})
+    until(lambda: home.line(paper)["answering"])
+    assert home.get("/api/papers", BOB).json["papers"] == []
 
 
 def test_nothing_changes_when_a_backup_cannot_be_used(home: Bench, tmp_path: Path) -> None:

@@ -95,6 +95,18 @@ def test_the_old_viewer_s_worker_ends_itself(home: Bench) -> None:
     assert home.get("/p/pump/sw.js").json["paper"] == "pump"
 
 
+def test_the_old_address_is_closed_to_who_may_not_see_the_paper(home: Bench) -> None:
+    """It is another door of the same paper. Its own tokens, which nobody stands for, go on."""
+    port = came_from(home, free_port())
+    readers = {"readers": {"people": [], "groups": []}}
+    assert home.post("/api/papers/pump/readers", readers).status == 200
+    for path in ("/", "/api/pins", "/sw.js/x"):
+        assert home.get(path, BOB, port=port).status == 404, path
+    assert home.get("/", BOB, headers=PAGE, port=port).status == 404
+    assert home.get("/api/pins", ALICE, port=port).status == 200
+    assert home.get("/api/pins", None, headers=token(home, "pump"), port=port).status == 200
+
+
 @pytest.mark.parametrize("end", ["settle", "remove"])
 def test_it_closes_when_it_is_settled_or_the_paper_goes(home: Bench, end: str) -> None:
     """Then the instance can have its port back."""

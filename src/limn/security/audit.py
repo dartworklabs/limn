@@ -33,6 +33,10 @@ AuditAction: TypeAlias = Literal[
     "member_removed",
     "member_role",
     "access_managed",
+    "paper_readers",
+    "group_added",
+    "group_changed",
+    "group_removed",
 ]
 AuditVia: TypeAlias = Literal["http", "cli"]
 AUDIT_ACTIONS: tuple[AuditAction, ...] = get_args(AuditAction)

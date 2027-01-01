@@ -13,6 +13,7 @@ from limn.home.contracts import (
     Arrival,
     Arrived,
     CannotDo,
+    Chosen,
     Listening,
     NoPaper,
     PinsNotSaid,
@@ -20,8 +21,10 @@ from limn.home.contracts import (
     PinsOfInstance,
     Starting,
     Stopped,
+    Wanted,
 )
 from limn.home.launch_service import Folders
+from limn.home.readers_service import Adder
 from limn.home.rules import counts_alike
 from limn.home.state_service import (
     NO_PINS,
@@ -156,6 +159,10 @@ class Mover:
                 return _asked(HERE, paper, arrival, paper)
             case PinsNotSaid() | PinsOfInstance():
                 pass
+        readers, adder = self.desk.readers, Adder(arrival.paper.added_by, None, arrival.readers)
+        open_yet = type(arrival.readers) is Chosen and not readers.limits(paper.id)
+        if open_yet and (why := readers.set(paper.id, adder)) is not None:
+            return why
         if type(paper.standing) is Failed:
             self.desk.retry(paper.id, None)
         elif type(self.desk.reach(paper.id)) is Stopped:  # it may have been the instance that was in its way
@@ -230,7 +237,7 @@ class Mover:
                 place[:] = [(wanted, before)]
                 done.append(self._settled(wanted, before, arrival, origin))
 
-            match self._put(arrival.paper, settle):
+            match self._put(arrival.paper, settle, arrival.readers):
                 case CannotDo() as why:
                     return why
                 case Added(paper=paper) as added:
@@ -268,11 +275,11 @@ class Mover:
         if before is None:
             clear(self.folders.paper(wanted))
 
-    def _put(self, paper: Paper, settle: Callable[[PaperId, Paper | None], None]) -> Added | CannotDo:
+    def _put(self, paper: Paper, settle: Callable[[PaperId, Paper | None], None], readers: Wanted) -> Added | CannotDo:
         """PaperDesk.put, once the server of a paper that was just taken off the list has ended."""
         until = time.monotonic() + self.free_in
         while True:
-            answer = self.desk.put(paper, settle)
+            answer = self.desk.put(paper, settle, readers)
             if answer is not ENDING or time.monotonic() > until:
                 return answer
             time.sleep(self.pause)

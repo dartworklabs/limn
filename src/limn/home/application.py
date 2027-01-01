@@ -3,7 +3,8 @@
 import json
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,6 +25,8 @@ from limn.home.old_doors_application import OldDoors
 from limn.home.page_answer import PAGE_DIR, home_page_answer, read_home_page
 from limn.home.papers_store import Registry
 from limn.home.peer_service import can_tell, opened_by
+from limn.home.people_routes import PeopleAnswers, PeopleParts, people_routes
+from limn.home.readers_service import PaperReaders
 from limn.home.restore_service import Restorer
 from limn.home.routes import HomeAnswers, HomeParts, home_routes
 from limn.home.rules import main_below_root
@@ -47,6 +50,7 @@ from limn.home.values import (
 )
 from limn.platform.build_turns import BuildTurns
 from limn.platform.json_parse import is_object
+from limn.platform.tailnet import DirectoryCache, read_directory
 from limn.platform.text import is_text
 from limn.runtime.activity import RequestActivity
 from limn.runtime.config import AccessOptions, UiLang
@@ -54,6 +58,9 @@ from limn.security import access
 from limn.security.access import hdr_text
 from limn.security.application import DoorGuards, SecurityApplication
 from limn.security.audit import audit_action
+from limn.security.http import MemberDesk, tailnet_rows
+from limn.security.people_store import PeopleUnreadable
+from limn.security.readers_service import Readership
 from limn.security.token_parse import TokenRow
 from limn.web.errors import Messages
 from limn.web.reply import Reply
@@ -249,6 +256,29 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
                 repository = None
         return needs.others(folders.manuscript(paper), documents_of(paper), repository, main_below_root(paper))
 
+    def named(login: Login) -> MemberDesk:
+        """The changes of the list of people, made in the name of this owner."""
+        warn = needs.say
+        return MemberDesk(run.access_dir, security.managed_access, recorded(login), warn)
+
+    def neighbours(there: frozenset[str]) -> Sequence[Mapping[str, object]]:
+        """Who is not on the list and might be added: the people tailscale shows this machine, where it brings people."""
+        if options.access.auth != "tailscale":
+            return ()
+        return tailnet_rows(read_directory(time.time(), tailnet).users, there)
+
+    def members() -> Mapping[str, access.Role] | None:
+        """The people of the home now, None while their list cannot be used."""
+        match security.people_roles():
+            case PeopleUnreadable():
+                return None
+            case Mapping() as roles:
+                return roles
+
+    change = Readership(
+        run.access_dir, members, lambda action, by, details: security.http_audit(audit_action(action), by, details)
+    )
+    readers, tailnet = PaperReaders(security.readers, change, members), DirectoryCache()
     cloner = Cloner(data / TOKEN_FILE, options.github)
     catalogue = Catalogue(Github(options.github_api), lambda: read_tokens(data), lambda: Moment(needs.now()))
     hosts, turns = options.access.public_hosts, options.turns
@@ -265,6 +295,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         others,
         settings,
         lambda: Moment(needs.now()),
+        readers,
         needs.say,
     )
     summaries = Summaries(supervisor.condition, options.key)
@@ -274,6 +305,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         lambda login, device: needs.create_token(run.access_dir, login, device, recorded(login)),
         lambda wanted, login: needs.revoke_token(run.access_dir, wanted, recorded(login)),
         lambda login: may_have_agents(security.people_roles(), login),
+        readers.forget_who_left,
     )
     backups = Backups(
         data,
@@ -300,8 +332,17 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         )
     )
     callers = Callers(run.access, can_tell(), options.opened_by)
+
+    def left() -> None:
+        """End at once what somebody had who was just taken off the list. What cannot be written now is tried again by
+        the watch."""
+        with suppress(OSError, ValueError):
+            agents.end_those_of_who_left()
+
+    people = PeopleAnswers(PeopleParts(security.member_rows, named, readers, desk.registry.now, neighbours, left))
     web = HomeWeb(
         door,
+        security.sight,
         callers.opener,
         callers.peer,
         callers.stranger,
@@ -311,7 +352,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         facts.provider,
         desk.reach,
         lambda path: home_page_answer(page, path) or needs.shared_file(path),
-        home_routes(answers),
+        (*home_routes(answers), *people_routes(people)),
         answers.redeem,
         version,
         RequestActivity(),
@@ -319,7 +360,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
     )
     doors = OldDoors(web, desk.listed, needs.say)
     desk.moved = doors.settle
-    restorer = Restorer(folders, desk.registry, desk.apart, desk.begin, lambda: Moment(needs.now()))
+    restorer = Restorer(folders, desk.registry, readers, desk.apart, desk.begin, lambda: Moment(needs.now()))
 
     def asked_now(paper: PaperId) -> Summary | None:
         """What a paper's server says this moment."""

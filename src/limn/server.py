@@ -388,6 +388,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         participants=pins.participants,
         roles=lambda: security.people_roles(),
         row_admits=lambda login: security.row_admits(login),
+        sees=lambda login: security.shows_this_run_to(login),
         events_path=lambda: settings().events_file,
         events_lock=lambda: resources().events_lock,
         clock=lambda: time.time(),

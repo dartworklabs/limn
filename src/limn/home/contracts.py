@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeAlias
 
-from limn.home.values import InstanceName, Moment, Paper, PaperId, PinCount, ReasonCode, ServeArg, Words
+from limn.home.values import GroupId, InstanceName, Login, Moment, Paper, PaperId, PinCount, ReasonCode, ServeArg, Words
 
 
 @dataclass(frozen=True)
@@ -68,6 +68,27 @@ class CannotDo:
 
 
 @dataclass(frozen=True)
+class Everybody:
+    """Everybody the home lets in."""
+
+
+@dataclass(frozen=True)
+class Chosen:
+    """These people and groups, and the owners."""
+
+    people: frozenset[Login] = frozenset()
+    groups: frozenset[GroupId] = frozenset()
+
+
+@dataclass(frozen=True)
+class NotSaid:
+    """Nobody said who is to see the paper."""
+
+
+Wanted: TypeAlias = Everybody | Chosen | NotSaid
+
+
+@dataclass(frozen=True)
 class BackupStanding:
     """When the last whole backup was made, why the newest try made none, and whether it lies on the disk it is a copy
     of."""
@@ -119,7 +140,7 @@ WhosePins: TypeAlias = PinsOfHome | PinsOfInstance | PinsNotSaid
 @dataclass(frozen=True)
 class Arrival:
     """An instance that wants to come: as a paper, with its name, its state folder, and how many pins its own files say
-    there are, and how many of them are open. whose says which pins the paper gets when the home has some of it."""
+    there are, and how many of them are open. whose says which pins the paper gets when the home has some of it, readers who is to see it."""
 
     paper: Paper
     instance: InstanceName
@@ -127,6 +148,7 @@ class Arrival:
     pins: PinCount
     open: PinCount
     whose: WhosePins = field(default_factory=PinsNotSaid)
+    readers: Wanted = field(default_factory=NotSaid)
 
 
 @dataclass(frozen=True)

@@ -63,14 +63,20 @@ def paper(name: str, **fields: object) -> dict[str, object]:
         "building": False,
         "stale": False,
         "sync": None,
-        "can": {"retry": False, "restart": False, "refetch": False, "remove": False},
+        "seen_by": None,
+        "can": may(),
     }
     return {**entry, **fields}
 
 
 def may(*actions: str) -> dict[str, bool]:
     """A paper's `can` with these actions allowed."""
-    return {name: name in actions for name in ("retry", "restart", "refetch", "remove")}
+    return {name: name in actions for name in ("readers", "retry", "restart", "refetch", "remove")}
+
+
+def person(login: str, role: str, name: str | None = None) -> dict[str, object]:
+    """One entry of GET /api/people."""
+    return {"login": login, "name": name or login, "role": role, "picture": None, "last_seen": None}
 
 
 def every_state() -> list[dict[str, object]]:
@@ -82,7 +88,8 @@ def every_state() -> list[dict[str, object]]:
             review=2,
             open=3,
             cover="/p/heat-pump/cover.png",
-            can=may("remove"),
+            seen_by=3,
+            can=may("readers", "remove"),
         ),
         paper("old-window", title="낡은 창호의 틈새바람을 재는 간단한 방법", review=1, can=may("remove")),
         paper("fresh", title="Queues at a Campus Bakery", state="connecting", step="build", updated=None, by=None),
@@ -167,6 +174,18 @@ class Stub:
             {"folder": "/srv/papers/rust", "main": "main.tex", "title": "Gate Rust", "added": "rust", "former": None},
         ]
         self.agents: list[dict[str, object]] = []
+        self.people: dict[str, object] = {
+            "people": [
+                person("alice@example.com", "owner", "Alice"),
+                person("bob@example.com", "editor", "Bob"),
+                person("carol@example.com", "viewer", "Carol"),
+                person("dave@example.com", "viewer"),
+            ],
+            "groups": [{"id": "g1", "name": "난방팀", "people": ["bob@example.com", "carol@example.com"], "papers": 2}],
+            "neighbours": [{"login": "erin@example.com", "name": "Erin"}],
+            "can": {"change": True},
+        }
+        self.readers: dict[str, object] = {"readers": None, "shared": False}  # of every paper
         self.expires_in = 600
         self.posts: list[tuple[str, dict[str, object]]] = []
         # What a path answers instead: (status, body), or "drop" for a connection closed without an answer.
@@ -184,7 +203,8 @@ class Stub:
             "/api/sources/github/manuscripts": self.manuscripts,
             "/api/sources/folders": {"folders": self.folders},
             "/api/agents": {"agents": self.agents},
-        }.get(path)
+            "/api/people": self.people,
+        }.get(path, self.readers if path.endswith("/readers") else None)
 
     def post(self, path: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
         """Write the POST down, let the test's on_post change the data, and answer it."""

@@ -36,7 +36,6 @@
 
 **[설계] 첫 버전에 넣지 않는다.**
 
-- 논문별 열람 제한. 들어온 사람은 모든 논문을 본다. **[합의]** 법인 구성원끼리는 서로의 논문을 봐도 된다.
 - 연결된 브랜치 밖의 작업. PR 브랜치와 에이전트의 작업 폴더는 보이지 않는다. 연결된 브랜치에 올라온 것만 보인다.
 - 서버가 원고를 고치거나 GitHub에 쓰는 일. 토큰도 읽기 전용이다.
 - 저장소의 서브모듈과 Git LFS 파일 받기. 원고가 그것을 쓰면 빌드 오류로 드러난다.
@@ -179,12 +178,19 @@ B에서도 관리자가 보는 서버는 하나다. 포트도 설치본도 하�
 ### 사람과 역할
 
 - 사람·역할·토큰은 서버 전체에 하나다. 지금 파일 형식을 그대로 쓰고 자리만 홈의 `access/`로 옮긴다. 역할 이름과 뜻은 그대로다. 접근과 토큰을 바꾼 감사 기록도 `access/`에, 핀을 비우거나 영구 삭제한 기록은 지금처럼 그 논문의 상태 폴더에 남는다.
-- **처음부터 명단에 있는 사람만 들어온다**(지금의 관리 모드). 테일넷에 있다고 저절로 들어오지 않는다. 소유자가 접근 관리 화면의 테일넷 후보에서 골라 더한다. 한 번 들어오면 모든 논문을 보므로, 들어오는 문을 기본으로 닫아 둔다.
+- **처음부터 명단에 있는 사람만 들어온다**(지금의 관리 모드). 테일넷에 있다고 저절로 들어오지 않는다. 소유자가 논문 목록의 [사람]에서 테일넷 후보를 골라 더한다. 한 번 들어오면 따로 제한하지 않은 논문을 모두 보므로, 들어오는 문을 기본으로 닫아 둔다.
 - 신원 방식은 지금의 셋(`tailscale`, `local`, `trusted-proxy`)에서 고른다. 헤더 없는 loopback 에이전트는 받지 않는다.
 - 홈에서 할 수 있는 일: 목록 보기는 들어온 사람 모두, 논문 추가·다시 받기·다시 시작은 `editor` 이상, 접근 관리는 `owner`, 논문 빼기는 `owner`와 그 논문을 추가한 사람(핀이 하나도 없을 때만), 내 에이전트 연결과 끊기는 본인(`viewer` 제외)이다.
 - 처음 설치할 때 관리자가 `limn home init`에 소유자 로그인을 준다. 소유자 없는 서버는 뜨지 않는다. `limn member`와 `limn token`은 `KIND=home`인 이름을 받으면 `access/`를 고친다.
-- 이름 `@` 후보는 서버 전체의 사람 목록이다.
-- 지금의 뷰어 안 접근 관리 화면은 같은 파일을 고치므로 어느 논문에서 열어도 서버 전체에 적용된다. 이 모드에서는 그 화면에 "이 서버의 모든 논문에 적용됩니다"를 보인다.
+- 이름 `@` 후보는 그 논문을 볼 수 있는 사람이다.
+- 사람을 더하고 내보내는 화면은 논문 목록의 [사람] 하나다. 명단이 모든 논문에 하나이므로 논문 한 편의 화면에 두지 않고, 논문의 [더보기] → [사람]은 그 화면을 연다.
+
+**논문을 볼 수 있는 사람.** 기본은 모두다. 논문마다 [고른 사람만]으로 바꿔 그룹과 사람을 고른다. 볼 수 없는 사람에게 그 논문은 없는 논문이다. 목록에 나오지 않고, 주소로 열어도 404이고, 저장소와 폴더를 고르는 화면에도 나오지 않는다.
+
+- 그룹은 이름과 사람 목록이고 소유자가 만든다. 역할은 주지 않는다. 학생이 바뀔 때 논문마다 고치지 않고 그룹 하나만 고치려는 것이다.
+- 볼 사람을 고르는 것은 소유자와 그 논문을 추가한 편집자다. 소유자는 늘 모두 본다.
+- 에이전트는 만든 사람이 지금 보는 논문만 본다.
+- 역할은 논문마다 나누지 않는다. 볼 수 있으면 그 사람의 역할대로 일한다.
 
 ### 논문 목록
 
@@ -362,7 +368,7 @@ claude mcp add limn -- limn mcp
 ├── .home.lock                 # 이 폴더를 쓰는 홈의 배타 잠금
 ├── papers.json                # 논문 목록 (limn-papers/1)
 ├── github.json                # GitHub 토큰, 0600
-├── access/                    # people.json · access.json · tokens.json · audit.jsonl(접근 변경만) — 지금 형식
+├── access/                    # people.json · access.json · tokens.json · audit.jsonl(접근 변경만)은 지금 형식, readers.json은 새 파일
 ├── papers/<id>/
 │   ├── checkout/              # 홈이 받은 저장소 (폴더 원고에는 없다)
 │   └── state/                 # 지금의 상태 폴더 그대로
@@ -379,7 +385,7 @@ claude mcp add limn -- limn mcp
 - 응답에 든 경로 값은 바꾸지 않고, 쓰는 쪽이 같은 함수로 바탕 경로를 붙인다.
 - 서비스 워커는 `/p/<id>/sw.js`에서 받아 그 논문 안에서만 돈다.
 - 논문마다 나뉘어야 하는 브라우저 저장소는 이름에 바탕 경로를 붙인다: 읽은 자리, 알림 커서, 보내지 못한 답글, 쓰던 글, 보던 문서, 오프라인 데이터베이스와 캐시. 바탕 경로가 비어 있으면 지금 이름 그대로다. 화면 취향(`pinPrefs`)과 언어(`limnLang`)는 일부러 함께 쓴다.
-- [← 논문], 연결 상태, [에이전트에 부탁]의 주소가 바뀐다. 화면 변경이므로 `main`에 넣기 전에 네 기기군 PoC를 보인다.
+- 논문 위치 표시(`논문 › heat-pump`. 폰에서는 [←]), 연결 상태, [에이전트에 부탁]의 주소가 바뀐다. 화면 변경이므로 `main`에 넣기 전에 네 기기군 PoC를 보인다.
 
 홈 화면도 같은 디자인 토큰, 한국어 원본과 `ui_en.json` 대응표, 같은 페이지 정책을 쓴다.
 
@@ -389,11 +395,11 @@ claude mcp add limn -- limn mcp
 
 | 자리 | 더하는 것 |
 | --- | --- |
-| 홈 HTTP | `GET /api/home`(버전, 나, 할 수 있는 일, 백업), `GET /api/papers`, `POST /api/papers/add`·`/api/papers/{id}/retry`·`/restart`·`/refetch`·`/remove`, `GET /api/sources/github`·`/api/sources/github/manuscripts`·`/api/sources/folders`, `POST /api/sources/refresh`, `GET /api/agents`, `POST /api/agents/code`·`/api/agents/redeem`·`/api/agents/{id}/revoke` |
+| 홈 HTTP | `GET /api/home`(버전, 나, 할 수 있는 일, 백업), `GET /api/papers`, `POST /api/papers/add`·`/api/papers/{id}/retry`·`/restart`·`/refetch`·`/remove`, `GET /api/sources/github`·`/api/sources/github/manuscripts`·`/api/sources/folders`, `POST /api/sources/refresh`, `GET /api/agents`, `POST /api/agents/code`·`/api/agents/redeem`·`/api/agents/{id}/revoke`, `GET /api/people`, `POST /api/people/add`·`/role`·`/remove`, `POST /api/groups/add`·`/api/groups/{id}/change`·`/remove`, `GET`·`POST /api/papers/{id}/readers` |
 | 논문 HTTP | 경로는 그대로이고 앞에 `/p/<id>`가 붙는다. 응답 필드는 그대로다 |
 | CLI | `limn home …`, `limn connect`, `limn mcp`, `limn serve --home` |
 | 설정 | `KIND=home`. `limn member`·`limn token`이 이 이름을 받는다 |
-| 파일 | `papers.json`(`limn-papers/1`), `github.json`, `tokens.json`의 선택 필드 셋, `claims.json`의 `/p/<id>/` 비교 |
+| 파일 | `papers.json`(`limn-papers/1`), `github.json`, `readers.json`, `tokens.json`의 선택 필드 셋, `claims.json`의 `/p/<id>/` 비교 |
 
 - GET은 메모리에 든 저장소 목록만 답한다. GitHub에 묻는 일은 `POST /api/sources/refresh`가 시작한다.
 - `POST /api/agents/redeem`은 신원 검사보다 앞에서 코드로만 판단한다. 지금 이런 경로가 없으므로 보안 경계가 하나 늘어난다. 같은 횟수 제한과 Host 검사를 거치고, 성공과 실패 말고는 아무것도 알리지 않는다.
@@ -469,11 +475,12 @@ GitHub와 Docker가 필요한 시험은 가짜 GitHub 서버와 지역 저장소
 - **폴더를 더하는 명령.** `limn home add`는 허용 목록 밖의 폴더와 HWP·Word·Markdown 문서도 받는다. 서버 계정을 가진 사람의 명령이기 때문이다.
 - **`failed`와 `stopped`의 구별.** 논문이 아직 뜨는 중인 것(`starting`)을 답하지 않는 것과 나눠 보인다.
 - **홈이 아는 자리를 늘렸다.** `limn doctor`는 홈에 있는 원고를 그 논문의 주소로 안내하고, `limn add`·`limn start`는 그런 폴더를 거절한다.
+- **논문마다 볼 사람을 고른다.** 승인된 본문은 들어온 사람이 모든 논문을 보게 하고 열람 제한을 첫 버전에서 뺐다. 소유자가 구현을 보고 문서 보기 권한과 웹에서 권한을 바꾸는 화면을 요청했고, 시안을 본 뒤 세 가지(논문 위치 표시, [사람] 화면, 논문마다 볼 수 있는 사람)를 그대로 만들라고 했다. 볼 수 없는 논문은 목록에도 나오지 않게 하자는 것은 소유자의 뜻이고, 그룹은 소유자가 묻고 구현한 에이전트가 권해 넣었다. §사람과 역할이 지금의 설계다.
 - **한꺼번에 냈다.** 소유자가 세 단계를 모두 구현해 알려 달라고 했으므로 브랜치 하나에 담았다.
 
 ## ADR로 넘길 결정
 
-소유자가 판단을 맡겼으므로 여섯 모두 기록한다.
+소유자가 판단을 맡겼으므로 일곱 모두 기록한다.
 
 | 결정 | 해당하는 상황 |
 | --- | --- |
@@ -483,3 +490,4 @@ GitHub와 Docker가 필요한 시험은 가짜 GitHub 서버와 지역 저장소
 | 홈 모드의 본 빌드는 컨테이너에서만 돈다 | 보안 경계, 일부 원고가 바로 안 될 수 있는 비용 |
 | 연결 코드로 사람마다 에이전트 토큰을 낸다 | 보안 경계, 에이전트 계약 추가 |
 | `/p/<id>/` 주소와 `limn-papers/1`, 담당 선언의 경로 비교 | 에이전트 계약과 저장 형식 추가 |
+| 논문마다 볼 사람을 고르고, 볼 수 없는 논문은 없는 논문으로 답한다 | 보안 경계, 저장 형식 추가 |

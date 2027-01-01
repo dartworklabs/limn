@@ -14,8 +14,11 @@ from limn.security.access import AccessSettings, AuthorityScope
 from limn.security.access_store import AccessFile, read_access
 from limn.security.audit import AuditAction, append_audit, audit_entry
 from limn.security.people_parse import PersonRow
+from limn.security.readers_parse import ReaderBook, ReadersUnusable
+from limn.security.readers_service import Sight
+from limn.security.readers_store import read_readers
 from limn.security.token_parse import TokenRow
-from limn.security.values import ManagedAccess
+from limn.security.values import NO_SUCH_PAPER, ManagedAccess
 from limn.web.errors import HTTPError
 
 
@@ -68,6 +71,11 @@ class AccessRun(Protocol):
         ...
 
     @property
+    def readers_file(self) -> Path:
+        """readers.json."""
+        ...
+
+    @property
     def listed_only(self) -> bool:
         """Whether nobody comes in who is not in people.json, whatever access.json leaves open."""
         ...
@@ -89,6 +97,16 @@ class AccessResources(Protocol):
     @property
     def access_cache(self) -> access.FileCache[AccessFile]:
         """access.json as read last."""
+        ...
+
+    @property
+    def readers_cache(self) -> access.FileCache[ReaderBook | ReadersUnusable]:
+        """readers.json as read last."""
+        ...
+
+    @property
+    def readers_warning(self) -> access.BreakageWarning:
+        """For a readers.json that cannot be used."""
         ...
 
     @property
@@ -115,6 +133,7 @@ class DoorGuards:
     lookups: Callable[[], access.AccessLookups]
     roles: Callable[[], access.PeopleRoles]
     managed: Callable[[], ManagedAccess]
+    sight: Callable[[access.Principal], Sight]
 
     @property
     def config(self) -> AccessRun:
@@ -138,8 +157,12 @@ class DoorGuards:
         return access.identify(headers, peer, self.config.access_settings, self.lookups())
 
     def admit(self, principal: access.Principal, host: str | None, headers: Message | None = None) -> None:
-        """Apply membership and provider admission rules."""
-        access.admit(principal, host, headers, self.config.access_settings, self.roles, self.managed)
+        """Apply membership and provider admission rules, and for a paper of a home whether this principal may see it. One
+        they may not see is answered as one that is not there, so that nobody learns of it."""
+        settings = self.config.access_settings
+        access.admit(principal, host, headers, settings, self.roles, self.managed)
+        if settings.paper is not None and not self.sight(principal).sees(settings.paper):
+            raise HTTPError(404, NO_SUCH_PAPER % settings.paper, reason="not_found")
 
 
 @dataclass(frozen=True)
@@ -234,6 +257,32 @@ class SecurityApplication:
         """Return the current role of one person, including unreadable-file policy."""
         return access.person_role(self.people_roles(), login)
 
+    def readers(self) -> ReaderBook | ReadersUnusable:
+        """Who may see which paper now: re-read when the file changes, with one warning for each breakage."""
+        resources, path = self.resources(), self.settings().readers_file
+
+        def load() -> ReaderBook | ReadersUnusable:
+            """Read the file and let the process's warning see the result."""
+            read = read_readers(path)
+            resources.readers_warning.note(read.reason if type(read) is ReadersUnusable else None)
+            return read
+
+        return resources.readers_cache.get(path, load, lambda read: type(read) is ReaderBook)
+
+    def sight(self, principal: access.Principal) -> Sight:
+        """What this principal may see of the papers. An agent sees what the person it stands for may see now."""
+        if principal.via == "token":
+            maker = principal.maker
+            owns = maker is not None and self.role_of(maker) == "owner"
+            return Sight(self.readers(), owns, maker, principal.only)
+        login = None if principal.via == "loopback-agent" else principal.actor["login"]
+        return Sight(self.readers(), principal.role == "owner", login)
+
+    def shows_this_run_to(self, login: str) -> bool:
+        """Whether a person may see what this run shows: a home's paper that not everybody sees, or anything else."""
+        paper = self.settings().access_settings.paper
+        return paper is None or Sight(self.readers(), self.role_of(login) == "owner", login).sees(paper)
+
     def access_lookups(self) -> access.AccessLookups:
         """Provide identity with current token and role reads and this run's warning memo."""
         return access.AccessLookups(self.current_tokens, self.people_roles, self.resources().loopback_warning)
@@ -247,7 +296,7 @@ class SecurityApplication:
 
     def door(self, settings: Callable[[], AccessRun]) -> DoorGuards:
         """Who comes in by one of a home's doors: settings says for which paper's requests it is."""
-        return DoorGuards(settings, self.access_lookups, self.people_roles, self.managed_access)
+        return DoorGuards(settings, self.access_lookups, self.people_roles, self.managed_access, self.sight)
 
     def guards(
         self,
@@ -261,6 +310,7 @@ class SecurityApplication:
             self.access_lookups,
             self.people_roles,
             self.managed_access,
+            self.sight,
             docs,
             authority_scope,
             trash_days,

@@ -13,7 +13,8 @@ from limn.security.people_parse import PersonRow
 
 @dataclass(frozen=True)
 class PeopleDirectory:
-    """The run's people file, write memo, candidate sources and role lookup."""
+    """The run's people file, write memo, candidate sources and role lookup. sees is whether a person may see the paper
+    this run shows: who may not is nobody to mention or to hand a pin to."""
 
     state: Callable[[], Path]
     people_file: Callable[[], Path]
@@ -23,6 +24,7 @@ class PeopleDirectory:
     participants: Callable[[bool], Sequence[Mapping[str, object]]]
     roles: Callable[[], access.PeopleRoles]
     row_admits: Callable[[str], bool]
+    sees: Callable[[str], bool]
     clock: Callable[[], float]
 
     def book(self) -> people.PeopleBook:
@@ -57,4 +59,5 @@ class PeopleDirectory:
     def candidates(self) -> list[people.Candidate]:
         """Read roles first, then resynchronize pins and order the candidates."""
         roles = self.roles()
-        return people.candidates(self.known(self.participants(True)), lambda login: access.person_role(roles, login))
+        known = {login: one for login, one in self.known(self.participants(True)).items() if self.sees(login)}
+        return people.candidates(known, lambda login: access.person_role(roles, login))

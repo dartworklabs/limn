@@ -14,11 +14,23 @@ from pathlib import Path
 
 from limn.home.catalogue_service import MISSING, Catalogue
 from limn.home.clone_service import Cloned, Cloner, room_for
-from limn.home.contracts import CannotDo, NoPaper, Other, OtherHome, OtherInstance, Reach, Starting, Stopped
+from limn.home.contracts import (
+    CannotDo,
+    NoPaper,
+    NotSaid,
+    Other,
+    OtherHome,
+    OtherInstance,
+    Reach,
+    Starting,
+    Stopped,
+    Wanted,
+)
 from limn.home.github_parse import Repository
 from limn.home.launch_service import Folders
 from limn.home.manuscript_service import allowed, manuscript_at
 from limn.home.papers_store import Registry
+from limn.home.readers_service import Adder, PaperReaders
 from limn.home.rules import counts_from_elsewhere, free_id, listed_no_more, main_below_root, paper_id, paper_of
 from limn.home.settings_parse import HomeSettings
 from limn.home.state_service import arrived, as_it_was, mend, never_listed, replace_checkout, runs_over, take_back
@@ -30,7 +42,6 @@ from limn.home.values import (
     FolderSource,
     GithubSource,
     InstanceName,
-    Login,
     MainFile,
     Moment,
     Origin,
@@ -101,6 +112,7 @@ class PaperDesk:
     others: Callable[[Paper], tuple[Other, ...]]
     settings: Callable[[], HomeSettings]
     now: Callable[[], Moment]
+    readers: PaperReaders
     say: Callable[[str], None] = print
     free: Callable[[Path], int] | None = None
     moved: Callable[[], None] = lambda: None  # called when a paper's address before the home came or went
@@ -223,16 +235,17 @@ class PaperDesk:
     # ------------------------------------------------------------ adding
 
     def add_repository(
-        self, number: RepositoryNumber, main: MainFile, build_root: BuildRoot | None, login: Login
+        self, number: RepositoryNumber, main: MainFile, build_root: BuildRoot | None, adder: Adder
     ) -> Added | CannotDo:
-        """Connect a manuscript of a repository the home's tokens can read."""
+        """Connect a manuscript of a repository the home's tokens can read. To who may not see another paper of it the
+        repository is not there."""
         repository = self.catalogue.known(number)
         if repository is None or self.catalogue.token_of(repository) is None:
             return MISSING
         if (full := room_for(self.folders.data, repository.size, self.free)) is not None:
             return full
         source = GithubSource(repository.number, repository.name, repository.branch)
-        added = self._add(source, main, build_root or BuildRoot("."), login, Connecting())
+        added = self._add(source, main, build_root or BuildRoot("."), adder, Connecting())
         match added:
             case Added(paper=paper):
                 self._later(self._connect, paper.id, build_root is None)
@@ -240,16 +253,19 @@ class PaperDesk:
                 pass
         return added
 
-    def add_folder(self, folder: Path, main: MainFile, login: Login) -> Added | CannotDo:
-        """Connect a manuscript of an allowed folder."""
+    def add_folder(self, folder: Path, main: MainFile, adder: Adder) -> Added | CannotDo:
+        """Connect a manuscript of an allowed folder. One with files of a paper that adder may not see is not allowed."""
         place = allowed(folder, self.settings().roots)
         if place is None:
+            return NOT_ALLOWED
+        source = FolderSource(place, False)
+        if self.readers.closed(self.registry.now(), source, adder.sight):
             return NOT_ALLOWED
         found = manuscript_at(place, main)
         if found is None:
             return NO_MAIN
         title = found.title or Title(place.name)
-        added = self._add(FolderSource(place, False), main, found.build_root, login, Ready(), title)
+        added = self._add(source, main, found.build_root, adder, Ready(), title)
         match added:
             case Added(paper=paper):
                 self._later(self._start_folder, paper.id)
@@ -262,15 +278,18 @@ class PaperDesk:
         if (paper := self.paper(wanted)) is not None:
             self.supervisor.start(paper)
 
-    def put(self, paper: Paper, settle: Callable[[PaperId, Paper | None], None]) -> Added | CannotDo:
+    def put(
+        self, paper: Paper, settle: Callable[[PaperId, Paper | None], None], wanted: Wanted | None = None
+    ) -> Added | CannotDo:
         """Put a paper on the list as it is, for an import or an administrator: under its id, or the next free one, or
         as the one that was taken off the list before. settle puts its pins in their place, before the list says that it
-        is there; it is given the id, and the paper as it was taken off, and may refuse (Refused)."""
+        is there; it is given the id, and the paper as it was taken off, and may refuse (Refused). wanted says who is to see
+        it."""
         return self._add(
             paper.source,
             paper.main,
             paper.build_root,
-            paper.added_by,
+            Adder(paper.added_by, None, wanted or NotSaid()),
             paper.standing,
             paper.title,
             _Like(paper, settle),
@@ -316,7 +335,7 @@ class PaperDesk:
         source: Source,
         main: MainFile,
         build_root: BuildRoot,
-        login: Login,
+        adder: Adder,
         standing: Standing,
         title: Title | None = None,
         like: "_Like | None" = None,
@@ -327,6 +346,8 @@ class PaperDesk:
 
         def step(papers: Papers) -> Papers:
             """Add the paper, or refuse."""
+            if self.readers.closed(papers, source, adder.sight):
+                raise Refused(MISSING if type(source) is GithubSource else NOT_ALLOWED)
             before = paper_of(papers, source, main if like is None else main_below_root(like.paper))
             if before is not None and not listed_no_more(before):
                 raise Refused(
@@ -338,7 +359,7 @@ class PaperDesk:
                 paper = replace(like.paper, id=wanted, added_at=self.now())
             else:
                 called = title or (Title(paper_id(source)) if before is None else before.title)
-                paper = Paper(wanted, standing, source, main, build_root, called, login, self.now())
+                paper = Paper(wanted, standing, source, main, build_root, called, adder.login, self.now())
             if before is not None:
                 paper = _with_what_it_had(paper, before, like is not None)
             for other in self.others(paper):
@@ -346,6 +367,8 @@ class PaperDesk:
                     raise Refused(served_by(other) if like is None or like.paper.origin is None else beside(other))
             if type(standing) is Ready and (claimed := self.claimed(paper)) is not None:
                 raise Refused(CannotDo(ReasonCode("claimed_elsewhere"), Words(claimed)))
+            if (unsaid := self.readers.settle(papers, paper, before is not None, adder)) is not None:
+                raise Refused(unsaid)
             if like is not None:
                 like.settle(wanted, before)
             placed.append(Added(paper, before))

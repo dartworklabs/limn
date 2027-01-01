@@ -18,6 +18,7 @@ from pathlib import Path
 from limn.home.application import Home, HomeNeeds, HomeOptions, assemble_home
 from limn.home.contracts import Other
 from limn.home.launch_service import Folders
+from limn.home.readers_service import Adder
 from limn.home.values import FolderSource, Login, MainFile, Paper, PaperId
 from limn.platform.text import is_text
 from limn.runtime import startup
@@ -246,7 +247,7 @@ class Bench:
     def add(self, name: str, login: str = ALICE, summary: Mapping[str, object] | None = None) -> str:
         """A folder's paper that answers; its id."""
         folder = self.manuscript(name)
-        added = self.home.desk.add_folder(folder, MainFile("main.tex"), Login(login))
+        added = self.home.desk.add_folder(folder, MainFile("main.tex"), Adder(Login(login)))
         paper = added.paper
         until(lambda: type(self.home.desk.reach(paper.id)).__name__ == "Listening")
         self.summary(paper.id, **(summary or {}))
