@@ -22,7 +22,7 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 | `bell` | the browser notifications switch in [More] |
 | `bot` | local/agent avatar (distinct from a person's initial circle) |
 | `check` | closed-pin row head; current document in the document list; current page in the page list |
-| `chevron-down` · `chevron-right` | collapse/expand archive sections, card collapse (narrow screens), [Documents] button, the page count that opens the page list |
+| `chevron-down` · `chevron-right` | `chevron-right` also between [논문] and the paper's name in the nav bar; collapse/expand archive sections, card collapse (narrow screens), [Documents] button, the page count that opens the page list |
 | `chevron-left` | the collapsed wide panel's [Pins N ‹] (#nav-side) |
 | `chevron-up` | previous hit of the in-document search (`chevron-down` is next) |
 | `circle-check` · `circle-x` | a message's lead icon (banners, undo rows and chips, the status line) — done/error. Warnings use `triangle-alert` |
@@ -70,6 +70,7 @@ Icons are drawn with the original `<svg>` attributes: `viewBox="0 0 24 24"`, `fi
 ## The home's own icons
 
 `limn home`'s page (`src/limn/home/page/index.html`) draws its icons from a sprite of its own, in the same outlines as the
-viewer's. Three of them stand on no screen of the viewer, so the table above does not list them: `ellipsis` (a paper's other
-actions), `folder` (a paper from a folder of this server) and `git-branch` (a paper from a repository).
+viewer's. Five of them stand on no screen of the viewer, so the table above does not list them: `ellipsis` (a paper's other
+actions), `folder` (a paper from a folder of this server), `git-branch` (a paper from a repository), `lock` (a paper that
+not everybody may see) and `users` (the people of the home, and a group of them).
 `src/limn/home/tests/test_page_answer.py` holds the page to this.

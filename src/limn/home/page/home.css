@@ -37,7 +37,8 @@ body {
   word-break: keep-all;
 }
 button,
-input {
+input,
+select {
   font: inherit;
   color: inherit;
 }
@@ -157,8 +158,16 @@ input[type='search'] {
   background: var(--field);
   appearance: none;
 }
+select {
+  height: var(--tap);
+  padding: 0 6px;
+  border: 1px solid var(--input);
+  border-radius: var(--radius);
+  background: var(--field);
+}
 /* 16px on touch: iOS zooms the page on a smaller field. */
 @media (pointer: coarse) {
+  select,
   input[type='text'],
   input[type='search'] {
     font-size: var(--text-xl);
@@ -215,6 +224,10 @@ button.round {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+.face.group {
+  background: var(--accent);
+  color: var(--muted-foreground);
 }
 .face.agent {
   background: var(--success);
@@ -664,6 +677,34 @@ dialog h2 {
 .agent-row > div {
   flex: 1;
 }
+/* Somebody new: who, what they may do, and the button. */
+.enter {
+  display: flex;
+  gap: 8px;
+  margin: var(--space-4) 0 var(--space-2);
+}
+.enter input {
+  flex: 1;
+}
+.enter select,
+.enter button {
+  height: var(--field-h);
+}
+.card .over {
+  display: block;
+  margin: var(--space-4) 0 4px;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--foreground);
+}
+#readers-choice > :first-child {
+  margin-top: var(--space-4);
+}
+#readers-shared,
+#readers-trouble,
+#group-trouble {
+  margin-top: var(--space-3);
+}
 .trouble {
   color: var(--destructive);
 }
@@ -792,6 +833,22 @@ dialog h2 {
 .opt input:disabled {
   opacity: 0.5;
 }
+.opt.tick {
+  grid-template-columns: 16px 28px minmax(0, 1fr);
+}
+.opt.tick:has(:checked) {
+  background: none;
+}
+.opt.tick:hover:not(:has(:disabled)) {
+  background: var(--accent);
+}
+.opt.tick input {
+  appearance: auto;
+  accent-color: var(--primary);
+}
+.ticks {
+  max-height: min(392px, 48dvh);
+}
 .opt small,
 .opt em,
 .agent-row small {
@@ -898,9 +955,19 @@ dialog h2 {
     min-height: 52px;
     padding: 0 max(8px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
   }
+  #people-open,
   #connect-open {
     width: var(--tap);
     padding: 0;
+  }
+  .enter {
+    flex-wrap: wrap;
+  }
+  .enter input {
+    flex: 1 0 100%;
+  }
+  .enter select {
+    flex: 1;
   }
   main {
     padding: 20px 16px 24px;

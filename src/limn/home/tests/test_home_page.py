@@ -15,7 +15,18 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from helpers_browser import ChromiumTestCase
-from helpers_home import LONG_TITLE, MARKUP_TITLE, Stub, StubServer, every_state, may, paper, stamp, wait_for
+from helpers_home import (
+    LONG_TITLE,
+    MARKUP_TITLE,
+    Stub,
+    StubServer,
+    every_state,
+    may,
+    paper,
+    person,
+    stamp,
+    wait_for,
+)  # fmt: skip
 
 WIDTHS = (320, 344, 390, 673, 768, 1024, 1440)
 HANGUL = re.compile("[가-힣]")
@@ -24,14 +35,14 @@ HANGUL = re.compile("[가-힣]")
 TOO_WIDE = """() => {
   const wide = document.scrollingElement.scrollWidth > innerWidth ? ['page'] : [];
   for (const open of document.querySelectorAll('dialog[open]')) if (open.scrollWidth > open.clientWidth) wide.push('#' + open.id);
-  for (const one of document.querySelectorAll('button, a, input, h1, h2, p, li, code')) {
+  for (const one of document.querySelectorAll('button, a, input, select, h1, h2, p, li, code')) {
     const at = one.getBoundingClientRect();
     if (one.checkVisibility() && at.width > 1 && (at.left < -0.5 || at.right > innerWidth + 0.5)) wide.push(one.outerHTML.slice(0, 80));
   }
   return wide;
 }"""
 # Controls on the screen smaller than 44 by 44 px; a radio button counts as the line it stands on.
-TOO_SMALL = """() => [...document.querySelectorAll('button, a, input')].filter(one => one.checkVisibility()).map(one => {
+TOO_SMALL = """() => [...document.querySelectorAll('button, a, input, select')].filter(one => one.checkVisibility()).map(one => {
   const line = one.closest('.opt') || (one.closest('.row-title') ? one.closest('.row') : one), at = line.getBoundingClientRect();
   return at.width < 44 || at.height < 40 || (at.height < 44 && !one.closest('.seg')) ? line.outerHTML.slice(0, 90) + ' ' + at.width + 'x' + at.height : '';
 }).filter(Boolean)"""
@@ -211,11 +222,10 @@ class TheList(HomeTestCase):
         page = self.open()
         self.expect(page.locator("[data-paper]")).to_have_count(len(self.stub.papers))
         self.assertEqual(page.locator("[data-paper] button").count(), 0)
-        for name in ("#add-open", "#connect-open"):
+        for name in ("#add-open", "#connect-open", "#people-open"):
             self.expect(page.locator(name)).to_be_hidden()
         page.locator("#account-open").click()
         self.expect(page.locator("#account-role")).to_have_text("보기 전용")
-        self.expect(page.locator("#access")).to_be_hidden()
 
     def test_the_backup_is_told_at_the_foot(self):
         for backup, texts in (
@@ -436,7 +446,7 @@ class Adding(HomeTestCase):
         self.expect(page.locator("#add-places label")).to_have_count(2)
         self.expect(page.locator("input[value='paper/main.tex']")).to_be_checked()
         self.expect(page.locator("input[value='old/main.tex']")).to_be_disabled()
-        self.expect(page.locator("#add-says")).to_contain_text("모두가 이 저장소의 파일을 볼 수 있습니다")
+        self.expect(page.locator("#add-says")).to_contain_text("이 저장소의 파일도 모두 볼 수 있습니다")
         self.expect(page.locator("#add-says")).not_to_contain_text("전에 연결했다가")
         page.locator("label", has_text="paper/supplement.tex").click()
         self.expect(page.locator("#add-says")).to_contain_text("그때의 핀이 함께 돌아옵니다")
@@ -445,7 +455,8 @@ class Adding(HomeTestCase):
         self.expect(page.locator("#add-progress-title")).to_be_focused()
         self.expect(page.locator("#add-progress [aria-current=step]")).to_have_text("저장소 가져오기")
         self.assertEqual(
-            self.posted("/api/papers/add"), [{"source": "github", "repository": 1, "main": "paper/supplement.tex"}]
+            self.posted("/api/papers/add"),
+            [{"source": "github", "repository": 1, "main": "paper/supplement.tex", "readers": None}],
         )
         self.stub.papers[-1]["step"] = "link"
         page.clock.run_for(2500)
@@ -469,11 +480,12 @@ class Adding(HomeTestCase):
         self.expect(page.locator("#add-source")).to_be_hidden()
         self.choose(page, "/srv/papers/dust")
         self.expect(page.locator("#add-mains label")).to_have_count(2)
-        self.expect(page.locator("#add-says")).to_contain_text("모두가 이 폴더의 파일을 볼 수 있습니다")
+        self.expect(page.locator("#add-says")).to_contain_text("이 폴더의 파일도 모두 볼 수 있습니다")
         page.locator("#add-go").click()
         self.expect(page.locator("#add-progress [aria-current=step]")).to_have_text("폴더 읽기")
         self.assertEqual(
-            self.posted("/api/papers/add"), [{"source": "folder", "folder": "/srv/papers/dust", "main": "main.tex"}]
+            self.posted("/api/papers/add"),
+            [{"source": "folder", "folder": "/srv/papers/dust", "main": "main.tex", "readers": None}],
         )
         self.assertNotIn("/api/sources/github", self.stub.reads)
 
@@ -771,17 +783,26 @@ class LanguageAndAccount(HomeTestCase):
         page.locator("#connect-open").click()
         self.expect(page.locator("#connect-copy")).to_be_enabled()
         self.assertEqual(korean(), set())
-
-    def test_access_opens_from_a_paper_that_answers(self):
-        self.stub.papers = [paper("silent", answering=False), paper("heat-pump")]
-        page = self.open()
-        page.locator("#account-open").click()
-        self.expect(page.locator("#access")).to_have_attribute("href", "/p/heat-pump/#access")
-        self.stub.papers.pop()
-        page = self.open()
-        page.locator("#account-open").click()
-        self.expect(page.locator("#access")).to_be_hidden()
-        self.expect(page.locator("#access-none")).to_be_visible()
+        page.keyboard.press("Escape")
+        self.stub.people["groups"] = [{"id": "g", "name": "Team", "people": [], "papers": 1}]
+        self.stub.readers = {"readers": {"people": [], "groups": ["g"]}, "shared": True}
+        page.locator("#people-open").click()
+        self.expect(page.locator("#people-list .agent-row")).to_have_count(4)
+        self.assertEqual(korean(), set())
+        for opener, sheet in (
+            ("out/bob@example.com", "#ask"),
+            ("ungroup/g", "#ask"),
+            ("group/g", "#group"),
+        ):
+            page.locator("[data-key='%s']" % opener).click()
+            self.expect(page.locator(sheet)).to_be_visible()
+            self.assertEqual(korean(), set())
+            page.keyboard.press("Escape")
+        page.keyboard.press("Escape")
+        page.locator("[data-key='heat-pump/more']").click()
+        page.locator("[data-key='heat-pump/readers']").click()
+        self.expect(page.locator("#readers-shared")).to_be_visible()
+        self.assertEqual(korean(), set())
 
     def test_the_panel_closes_by_escape_outside_and_leaving(self):
         page = self.open()
@@ -800,6 +821,265 @@ class LanguageAndAccount(HomeTestCase):
             self.expect(opener).to_have_attribute("aria-expanded", "false")
 
 
+class ThePeople(HomeTestCase):
+    """Who is let in, the groups, and who sees a paper."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub.papers = [paper("heat-pump", seen_by=3, can=may("readers", "remove")), paper("snails")]
+
+    def people_page(self, **options):
+        """The page with the list of people open."""
+        page = self.open(**options)
+        page.locator("#people-open").click()
+        self.expect(page.locator("#people-list .agent-row")).to_have_count(len(self.stub.people["people"]))
+        return page
+
+    def readers_page(self, **options):
+        """The page with the form of who sees heat-pump open."""
+        page = self.open(**options)
+        page.locator("[data-key='heat-pump/more']").click()
+        page.locator("[data-key='heat-pump/readers']").click()
+        self.expect(page.locator("#readers-save")).to_be_enabled()
+        return page
+
+    def test_somebody_is_let_in_with_a_role(self):
+        def take(path, body):
+            if path == "/api/people/add":
+                self.stub.people["people"].append(person(body["login"], body["role"]))
+
+        self.stub.on_post = take
+        page = self.people_page()
+        self.expect(page.locator("#people-title")).to_be_focused()
+        self.expect(page.locator("#people-near option")).to_have_attribute("value", "erin@example.com")
+        self.expect(page.locator("#people-list .agent-row").first).to_contain_text("소유자")
+        self.assertEqual(page.locator("#people-list .agent-row").first.locator("button, select").count(), 0)
+        page.locator("#people-add").click()  # nothing typed yet
+        self.expect(page.locator("#people-login")).to_be_focused()
+        page.locator("#people-login").fill(" erin@example.com ")
+        page.locator("#people-role").select_option("editor")
+        page.locator("#people-login").press("Enter")
+        self.expect(page.locator("#people-list .agent-row")).to_have_count(5)
+        self.expect(page.locator("#people-login")).to_have_value("")
+        self.assertEqual(self.stub.posts, [("/api/people/add", {"login": "erin@example.com", "role": "editor"})])
+
+    def test_a_refusal_is_told_and_what_was_typed_stays(self):
+        self.stub.instead["/api/people/add"] = (409, {"error": "이미 멤버입니다.", "reason": "already_member"})
+        for lang, text in (("ko", "이미 멤버입니다."), ("en", "on the list already")):
+            page = self.people_page(lang=lang)
+            page.locator("#people-login").fill("bob@example.com")
+            page.locator("#people-add").click()
+            self.expect(page.locator("#people-trouble")).to_contain_text(text)
+            self.expect(page.locator("#people-login")).to_have_value("bob@example.com")
+
+    def test_a_role_that_is_refused_goes_back(self):
+        self.stub.instead["/api/people/role"] = (409, {"error": "바꿀 수 없습니다.", "reason": "last_owner"})
+        page = self.people_page()
+        role = page.locator("[data-key='role/bob@example.com']")
+        self.expect(role).to_have_value("editor")
+        role.select_option("viewer")
+        self.expect(page.locator("#people-trouble")).to_have_text("바꿀 수 없습니다.")
+        self.expect(role).to_have_value("editor")
+        self.assertEqual(self.posted("/api/people/role"), [{"login": "bob@example.com", "role": "viewer"}])
+
+    def test_somebody_leaves_only_after_a_yes(self):
+        self.stub.on_post = lambda path, body: self.stub.people["people"].pop(1)
+        page = self.people_page()
+        out = page.get_by_role("button", name="Bob 내보내기")
+        out.click()
+        self.expect(page.get_by_role("alertdialog")).to_contain_text("에이전트도 끊깁니다")
+        page.keyboard.press("Escape")
+        self.assertEqual(self.stub.posts, [])
+        out.click()
+        page.get_by_role("alertdialog").get_by_role("button", name="내보내기").click()
+        self.expect(page.locator("#people-list .agent-row")).to_have_count(3)
+        self.assertEqual(self.stub.posts, [("/api/people/remove", {"login": "bob@example.com"})])
+        self.expect(page.locator("#people")).to_be_visible()
+
+    def test_a_group_is_made_changed_and_taken_away(self):
+        groups = self.stub.people["groups"]
+        groups.clear()
+
+        def take(path, body):
+            if path == "/api/groups/add":
+                groups.append({"id": "g2", "papers": 2, **body})
+            elif path == "/api/groups/g2/change":
+                groups[0].update(body)
+            elif path == "/api/groups/g2/remove":
+                groups.clear()
+
+        self.stub.on_post = take
+        page = self.people_page()
+        self.expect(page.locator("#people-nogroup")).to_be_visible()
+        page.locator("#group-add").click()
+        self.expect(page.locator("#group-name")).to_be_focused()
+        page.locator("#group-save").click()  # a group has a name
+        self.expect(page.locator("#group-name")).to_be_focused()
+        page.locator("#group-name").fill("난방팀")
+        page.locator("[data-key='member/bob@example.com']").check()
+        page.locator("#group-save").click()
+        self.expect(page.locator("#group")).to_be_hidden()
+        self.expect(page.locator("#people-groups")).to_contain_text("난방팀")
+        self.expect(page.locator("#people-groups small")).to_have_text("Bob")
+        page.get_by_role("button", name="난방팀 고치기").click()
+        self.expect(page.locator("[data-key='member/bob@example.com']")).to_be_checked()
+        page.locator("[data-key='member/bob@example.com']").uncheck()
+        page.locator("[data-key='member/carol@example.com']").check()
+        page.locator("#group-name").press("Enter")
+        self.expect(page.locator("#people-groups small")).to_have_text("Carol")
+        page.get_by_role("button", name="난방팀 지우기").click()
+        self.expect(page.get_by_role("alertdialog")).to_contain_text("논문 2편")
+        page.get_by_role("alertdialog").get_by_role("button", name="지우기").click()
+        self.expect(page.locator("#people-nogroup")).to_be_visible()
+        self.assertEqual(
+            self.stub.posts,
+            [
+                ("/api/groups/add", {"name": "난방팀", "people": ["bob@example.com"]}),
+                ("/api/groups/g2/change", {"name": "난방팀", "people": ["carol@example.com"]}),
+                ("/api/groups/g2/remove", {}),
+            ],
+        )
+
+    def test_a_group_s_name_that_is_taken_is_told_in_its_form(self):
+        self.stub.instead["/api/groups/add"] = (409, {"error": "같은 이름의 그룹이 있습니다.", "reason": "name_taken"})
+        page = self.people_page()
+        page.locator("#group-add").click()
+        page.locator("#group-name").fill("난방팀")
+        page.locator("#group-save").click()
+        self.expect(page.locator("#group-trouble")).to_have_text("같은 이름의 그룹이 있습니다.")
+        self.expect(page.locator("#group")).to_be_visible()
+        self.expect(page.locator("#people-trouble")).to_be_hidden()
+
+    def test_a_list_that_cannot_be_read_says_so(self):
+        self.stub.instead["/api/people"] = (503, {"error": "명단을 읽을 수 없습니다.", "reason": "people_unreadable"})
+        page = self.open()
+        page.locator("#people-open").click()
+        self.expect(page.locator("#people-trouble")).to_have_text("명단을 읽을 수 없습니다.")
+        self.expect(page.locator("#people-rest")).to_be_hidden()
+        page.keyboard.press("Escape")
+        page.locator("[data-key='heat-pump/more']").click()
+        page.locator("[data-key='heat-pump/readers']").click()
+        self.expect(page.locator("#readers-trouble")).to_have_text("명단을 읽을 수 없습니다.")
+        self.expect(page.locator("#readers-save")).to_be_disabled()
+
+    def test_the_address_of_the_people_opens_them_for_an_owner(self):
+        page = self.open()
+        page.goto(self.address + "/#people")
+        self.expect(page.locator("#people")).to_be_visible()
+        self.assertEqual(page.evaluate("location.hash"), "")
+        self.stub.home["can"]["access"] = False
+        page = self.open()
+        page.goto("about:blank")
+        page.goto(self.address + "/#people")
+        self.expect(page.locator("[data-paper]")).to_have_count(2)
+        self.expect(page.locator("#account-open")).to_be_visible()
+        self.expect(page.locator("#people")).to_be_hidden()
+        self.assertNotIn("/api/people", self.stub.reads[-3:])
+
+    def test_a_paper_is_shown_to_chosen_people_only(self):
+        page = self.readers_page()
+        self.expect(self.row(page, "heat-pump")).to_contain_text("3명만")
+        self.expect(self.row(page, "snails")).not_to_contain_text("명만")
+        form = page.locator("#readers")
+        self.expect(form.get_by_label("모두", exact=False).first).to_be_checked()
+        self.expect(form.locator(".tick")).to_have_count(0)
+        form.locator("label", has_text="고른 사람만").click()
+        self.expect(form.locator("input[value=some]")).to_be_focused()
+        owner = page.locator("[data-key='readers/person/alice@example.com']")
+        self.expect(owner).to_be_checked()
+        self.expect(owner).to_be_disabled()
+        self.expect(form.locator(".tick").first).to_contain_text("Bob, Carol")
+        form.locator("label", has_text="난방팀").click()
+        page.locator("[data-key='readers/person/dave@example.com']").check()
+        page.locator("#readers-save").click()
+        self.expect(form).to_be_hidden()
+        self.expect(page.locator("#toast")).to_have_text("저장했습니다.")
+        self.expect(page.locator("[data-key='heat-pump/more']")).to_be_focused()
+        self.assertEqual(
+            self.posted("/api/papers/heat-pump/readers"),
+            [{"readers": {"people": ["dave@example.com"], "groups": ["g1"]}}],
+        )
+
+    def test_a_paper_is_opened_to_everybody_again(self):
+        self.stub.readers = {"readers": {"people": ["bob@example.com"], "groups": []}, "shared": True}
+        page = self.readers_page()
+        self.expect(page.locator("#readers input[value=some]")).to_be_checked()
+        self.expect(page.locator("[data-key='readers/person/bob@example.com']")).to_be_checked()
+        self.expect(page.locator("#readers-shared")).to_contain_text("같은 파일을 쓰는 다른 논문")
+        page.locator("#readers label", has_text="이 서버에 들어오는 사람 모두").click()
+        page.locator("#readers-save").click()
+        self.expect(page.locator("#readers")).to_be_hidden()
+        self.assertEqual(self.posted("/api/papers/heat-pump/readers"), [{"readers": None}])
+
+    def test_who_is_no_owner_cannot_leave_themselves_out(self):
+        self.stub.home["me"].update(login="bob@example.com", name="Bob", role="editor")
+        self.stub.readers["readers"] = {"people": ["bob@example.com"], "groups": []}
+        page = self.readers_page()
+        own = page.locator("[data-key='readers/person/bob@example.com']")
+        self.expect(own).to_be_checked()
+        self.expect(own).to_be_disabled()
+
+    def test_a_choice_that_is_refused_stays_on_the_form(self):
+        self.stub.instead["/api/papers/heat-pump/readers"] = (
+            409,
+            {"error": "없어진 그룹입니다.", "reason": "no_such_group"},
+        )
+        page = self.open()
+        page.locator("[data-key='heat-pump/more']").click()
+        page.locator("[data-key='heat-pump/readers']").click()
+        self.expect(page.locator("#readers-trouble")).to_have_text("없어진 그룹입니다.")  # the reading itself
+        page.locator("#readers-close").click()
+        self.stub.instead.clear()
+        page.locator("[data-key='heat-pump/more']").click()
+        page.locator("[data-key='heat-pump/readers']").click()
+        self.expect(page.locator("#readers-save")).to_be_enabled()
+        page.locator("#readers label", has_text="고른 사람만").click()
+        self.stub.instead["/api/papers/heat-pump/readers"] = (
+            409,
+            {"error": "없어진 그룹입니다.", "reason": "no_such_group"},
+        )
+        page.locator("#readers-save").click()
+        self.expect(page.locator("#readers-trouble")).to_have_text("없어진 그룹입니다.")
+        self.expect(page.locator("#readers input[value=some]")).to_be_checked()
+
+    def test_a_new_paper_starts_with_what_the_server_proposes(self):
+        self.stub.manuscripts["readers"] = {"people": ["bob@example.com"], "groups": []}
+        self.stub.manuscripts["manuscripts"][1]["limited"] = True
+        page = self.open()
+        page.locator("#add-open").click()
+        self.expect(page.locator("#add-readers")).to_be_hidden()
+        page.locator("#add-places label", has_text="bakery-queue").click()
+        self.expect(page.locator("[data-key='add-readers/person/bob@example.com']")).to_be_checked()
+        page.locator("label", has_text="paper/supplement.tex").click()  # it comes back to those who saw it
+        self.expect(page.locator("#add-says")).to_contain_text("볼 수 있는 사람도 그때 그대로")
+        self.expect(page.locator("#add-readers")).to_be_hidden()
+        page.locator("#add-go").click()
+        wait_for(lambda: bool(self.posted("/api/papers/add")))
+        self.assertNotIn("readers", self.posted("/api/papers/add")[0])
+        page = self.open()
+        page.locator("#add-open").click()
+        page.locator("#add-places label", has_text="bakery-queue").click()
+        page.locator("[data-key='add-readers/person/carol@example.com']").check()
+        page.locator("#add-go").click()
+        wait_for(lambda: len(self.posted("/api/papers/add")) == 2)
+        self.assertEqual(
+            self.posted("/api/papers/add")[1]["readers"],
+            {"people": ["bob@example.com", "carol@example.com"], "groups": []},
+        )
+
+    def test_without_the_people_nothing_is_said_of_who_sees_it(self):
+        """The server's own way holds then, which may be narrower than everybody."""
+        self.stub.instead["/api/people"] = (503, {"error": "x", "reason": "readers_unusable"})
+        page = self.open()
+        page.locator("#add-open").click()
+        page.locator("#add-places label", has_text="bakery-queue").click()
+        self.expect(page.locator("#add-go")).to_be_enabled()
+        self.expect(page.locator("#add-readers")).to_be_hidden()
+        page.locator("#add-go").click()
+        wait_for(lambda: bool(self.posted("/api/papers/add")))
+        self.assertNotIn("readers", self.posted("/api/papers/add")[0])
+
+
 class Shape(HomeTestCase):
     """The page's size on each device, its touch targets, its theme and its motion."""
 
@@ -816,7 +1096,11 @@ class Shape(HomeTestCase):
                 "mine": True,
             }
         ]
+        self.stub.people["people"].append(person("a-long-login-" * 5 + "@example.com", "editor", "E" * 60))
+        self.stub.people["groups"][0]["name"] = "A group with a long name of sixty characters, as many as may"
+        self.stub.readers = {"readers": {"people": [], "groups": ["g1"]}, "shared": True}
         self.stub.manuscripts["truncated"] = True
+        self.stub.manuscripts["readers"] = {"people": [], "groups": ["g1"]}
         self.stub.manuscripts["manuscripts"][0].update(title=LONG_TITLE, main="paper/" + "long-name-" * 12 + "main.tex")
         self.stub.github["repositories"][0]["name"] = "example/" + "a-long-repository-name-" * 4
 
@@ -835,9 +1119,23 @@ class Shape(HomeTestCase):
         self.expect(page.locator(".agent-row")).to_have_count(1)
         yield "connect"
         page.keyboard.press("Escape")
+        page.locator("#people-open").click()
+        self.expect(page.locator("#people-list .agent-row")).to_have_count(5)
+        yield "people"
+        page.locator("[data-key='group/g1']").click()
+        yield "group"
+        page.keyboard.press("Escape")
+        page.keyboard.press("Escape")
+        page.locator("[data-key='heat-pump/more']").click()
+        yield "more"
+        page.locator("[data-key='heat-pump/readers']").click()
+        self.expect(page.locator("#readers-choice .tick")).to_have_count(6)
+        yield "readers"
+        page.keyboard.press("Escape")
         page.locator("#add-open").click()
         page.locator("#add-places label").first.click()
         self.expect(page.locator("#add-mains label")).to_have_count(3)
+        self.expect(page.locator("#add-choice .tick")).to_have_count(6)
         yield "add"
 
     def test_nothing_is_wider_than_the_window(self):
@@ -854,7 +1152,7 @@ class Shape(HomeTestCase):
             for screen in self.screens(page):
                 self.assertEqual(page.evaluate(TOO_SMALL), [], (screen, width))
             sizes = "all => all.map(one => parseFloat(getComputedStyle(one).fontSize))"
-            fields = page.locator("input[type=text], input[type=search]").evaluate_all(sizes)
+            fields = page.locator("input[type=text], input[type=search], select").evaluate_all(sizes)
             self.assertEqual([size for size in fields if size < 16], [], "iOS zooms the page on a smaller field")
 
     def test_the_numbers_stand_under_each_other(self):

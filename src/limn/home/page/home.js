@@ -95,6 +95,11 @@ function asList(value, read) {
   if (!Array.isArray(value)) throw new Malformed('not a list');
   return value.map((entry) => read(asRecord(entry)));
 }
+/** @param {unknown} value @returns {string[]} */
+function asNames(value) {
+  if (!Array.isArray(value)) throw new Malformed('not a list');
+  return value.map(asText);
+}
 /**
  * An address of this page's own origin under /p/, the only kind a paper's link or picture may be.
  * @param {unknown} value
@@ -204,8 +209,11 @@ class Paper {
     this.review = asCount(entry.review);
     this.open = asCount(entry.open);
     this.cover = entry.cover === null || entry.cover === undefined ? '' : asPaperAddress(entry.cover);
+    /** how many see it, the owners among them; null for one that everybody sees */
+    this.seenBy = entry.seen_by === null || entry.seen_by === undefined ? null : asCount(entry.seen_by);
     const can = asRecord(entry.can);
     this.may = {
+      readers: asFlag(can.readers),
       retry: asFlag(can.retry),
       restart: asFlag(can.restart),
       refetch: asFlag(can.refetch),
@@ -599,10 +607,21 @@ function countsOf(paper) {
   );
 }
 
-/** The ... button of a line with [빼기] under it; null for one that shows it already or may not. @param {Paper} paper */
+/** The ... button of a line with what its person may do to the paper under it; null where that is nothing. A paper that
+ * could not be connected shows [빼기] on the line itself. @param {Paper} paper */
 function moreOf(paper) {
-  if (!paper.may.remove || paper.condition instanceof Failed) return null;
-  const panel = make('div', { class: 'panel', hidden: true }, actionButton(paper, 'remove', say('빼기')));
+  const offered = [
+    paper.may.readers
+      ? make(
+          'button',
+          { 'data-key': paper.id + '/readers', click: () => void openReaders(paper) },
+          say('볼 수 있는 사람'),
+        )
+      : null,
+    paper.may.remove && !(paper.condition instanceof Failed) ? actionButton(paper, 'remove', say('빼기')) : null,
+  ];
+  if (!offered.some(Boolean)) return null;
+  const panel = make('div', { class: 'panel', hidden: true }, ...offered);
   const opener = make(
     'button',
     {
@@ -643,6 +662,7 @@ function drawLine(paper) {
           make('span', {}, paper.local ? endOf(paper.place) : paper.place),
         ),
         when ? make('time', { title: paper.updated }, when) : null,
+        paper.seenBy === null ? null : make('span', {}, icon('lock'), say('{n}명만', { n: paper.seenBy })),
       ),
       ...newsOf(paper),
     ),
@@ -769,6 +789,7 @@ function faceOf(picture, name) {
 /** The bar's buttons and the account panel. */
 function drawAccount() {
   if (!home) return;
+  button('people-open').hidden = !home.may.access;
   button('connect-open').hidden = !home.may.connect;
   button('account-open').hidden = false;
   const drawn = home.picture + '\n' + home.name;
@@ -779,11 +800,6 @@ function drawAccount() {
   box('account-name').textContent = home.name;
   box('account-login').textContent = home.login === home.name ? '' : home.login;
   box('account-role').textContent = roleName(home.role);
-  const paper = papers?.find((one) => one.condition instanceof Ready && one.condition.answering);
-  const link = part('access', HTMLAnchorElement);
-  link.hidden = !home.may.access || !paper;
-  if (paper) link.href = paper.address + '#access';
-  box('access-none').hidden = !home.may.access || !!paper;
 }
 
 /** The page for someone the server does not let in. @param {Refused} refused */
@@ -796,7 +812,7 @@ function drawRefused(refused) {
   box('refused-text').textContent = refused.trouble.sentence(
     unknown ? say('로그인한 뒤 다시 여세요.') : say('이 서버의 소유자에게 명단에 넣어 달라고 하세요.'),
   );
-  button('connect-open').hidden = button('account-open').hidden = true;
+  for (const id of ['people-open', 'connect-open', 'account-open']) button(id).hidden = true;
   if (box('refused').hidden) {
     box('refused').hidden = false;
     box('home').hidden = true;
@@ -945,6 +961,7 @@ class Manuscript {
     this.title = asKnownText(entry.title);
     this.added = asKnownText(entry.added) !== '';
     this.former = asKnownText(entry.former) !== '';
+    this.limited = entry.limited === true; // it comes back to those who saw it before
   }
 }
 
@@ -959,6 +976,11 @@ class Adding {
     this.problems = [];
     /** @type {Map<string, Manuscript[]>} the manuscripts of each folder */
     this.inFolders = new Map();
+    /** @type {Map<string, unknown>} who sees a new paper of each folder when nothing else is chosen */
+    this.seenInFolders = new Map();
+    /** @type {People | null} whom the paper can be shown to; null while they are not read, and nothing is chosen then */
+    this.all = null;
+    this.choice = new Choice(null);
     this.chosen = '';
     /** @type {Manuscript[] | null} null while they are looked for */
     this.manuscripts = null;
@@ -997,6 +1019,13 @@ function openAdd() {
     void readPlaces(adding);
   } else button('add-back').focus();
 }
+/** Read whom a new paper can be shown to. Without them the server's own way holds. @param {Adding} mine */
+async function readAddPeople(mine) {
+  const all = await readPeople();
+  if (mine !== adding || !(all instanceof People)) return;
+  mine.all = all;
+  drawAdd();
+}
 /** Close it by a button. */
 function leaveAdd() {
   dialog('add').close();
@@ -1014,6 +1043,7 @@ window.addEventListener('popstate', () => {
 /** Read what can be added: the folders, or the repositories, which the server first looks up anew. @param {Adding} mine */
 async function readPlaces(mine) {
   mine.placesTrouble = '';
+  if (!mine.all) void readAddPeople(mine);
   const outcome = await (mine.fromFolder ? readFolders(mine) : readRepositories(mine));
   if (mine !== adding || outcome === null) return;
   mine.placesTrouble = failure(outcome);
@@ -1028,6 +1058,7 @@ async function readFolders(mine) {
     const found = new Map();
     for (const entry of asList(outcome.body.folders, (one) => one)) {
       const folder = asText(entry.folder);
+      mine.seenInFolders.set(folder, entry.readers);
       found.set(folder, [...(found.get(folder) ?? []), new Manuscript(entry)]);
     }
     mine.inFolders = found;
@@ -1088,6 +1119,7 @@ function choosePlace(key) {
   adding.mayType = false;
   adding.mainsTrouble = '';
   adding.manuscripts = adding.fromFolder ? (adding.inFolders.get(key) ?? []) : null;
+  adding.choice = new Choice(adding.fromFolder ? adding.seenInFolders.get(key) : null);
   box('add-trouble').textContent = '';
   field('add-typed').value = '';
   if (adding.manuscripts) preferFirst(adding);
@@ -1118,6 +1150,7 @@ async function readManuscripts(mine, key) {
       if (!asFlag(outcome.body.busy) && (asKnownText(outcome.body.checked) || outcome.body.error || tries > 10)) {
         mine.manuscripts = asList(outcome.body.manuscripts, (entry) => new Manuscript(entry));
         mine.mayType = asFlag(outcome.body.truncated) || !mine.manuscripts.length;
+        mine.choice = new Choice(outcome.body.readers);
         if (outcome.body.error)
           mine.mainsTrouble = Trouble.read(outcome.body).sentence(say('이 저장소를 살펴보지 못했습니다.'));
         preferFirst(mine);
@@ -1314,21 +1347,31 @@ function drawMains(mine) {
     shown.scrollTop = scrolled;
   }
   const chosen = list?.find((one) => one.main === wantedMain(mine));
+  box('add-readers').hidden = !choosesReaders(mine);
+  if (mine.all) drawChoice(box('add-choice'), 'add-readers', mine.all, mine.choice, drawAdd);
   box('add-says').replaceChildren(
     ...(chosen?.former
       ? [make('p', {}, say('전에 연결했다가 뺀 원고입니다. 추가하면 그때의 핀이 함께 돌아옵니다.'))]
       : []),
+    ...(chosen?.limited ? [make('p', {}, say('이 논문을 볼 수 있는 사람도 그때 그대로입니다.'))] : []),
     make(
       'p',
       { class: 'hint' },
       mine.fromFolder
-        ? say(
-            '연결하면 이 서버에 들어오는 모두가 이 폴더의 파일을 볼 수 있습니다. 파일을 저장하면 PDF를 다시 만듭니다.',
-          )
+        ? say('논문을 볼 수 있는 사람은 이 폴더의 파일도 모두 볼 수 있습니다. 파일을 저장하면 PDF를 다시 만듭니다.')
         : say(
-            '연결하면 이 서버에 들어오는 모두가 이 저장소의 파일을 볼 수 있습니다. 기본 브랜치에 새 커밋이 올라오면 PDF를 다시 만듭니다.',
+            '논문을 볼 수 있는 사람은 이 저장소의 파일도 모두 볼 수 있습니다. 기본 브랜치에 새 커밋이 올라오면 PDF를 다시 만듭니다.',
           ),
     ),
+  );
+}
+
+/** Whether the add screen offers who sees the paper: not while the people are unknown, nor for one that comes back to
+ * those who saw it before. @param {Adding} mine */
+function choosesReaders(mine) {
+  const main = wantedMain(mine);
+  return (
+    mine.all !== null && mine.manuscripts !== null && !mine.manuscripts.some((one) => one.main === main && one.limited)
   );
 }
 
@@ -1341,12 +1384,13 @@ async function sendAdd() {
   mine.sending = true;
   box('add-trouble').textContent = '';
   drawAdd();
-  const outcome = await ask(
-    '/api/papers/add',
-    mine.fromFolder
-      ? { source: 'folder', folder: mine.chosen, main }
-      : { source: 'github', repository: Number(mine.chosen), main },
-  );
+  const outcome = await ask('/api/papers/add', {
+    ...(mine.fromFolder
+      ? { source: 'folder', folder: mine.chosen }
+      : { source: 'github', repository: Number(mine.chosen) }),
+    main,
+    ...(choosesReaders(mine) && { readers: mine.choice.readers }),
+  });
   mine.sending = false;
   void refresh();
   if (mine !== adding) {
@@ -1612,6 +1656,407 @@ async function copyCommand() {
   }
 }
 
+// ---------------------------------------------------------------- who is let in, and who sees a paper
+
+/** Somebody on this server's list. */
+class Person {
+  /** @param {Record<string, unknown>} entry */
+  constructor(entry) {
+    const picture = asKnownText(entry.picture);
+    this.login = asText(entry.login);
+    this.name = asKnownText(entry.name) || this.login;
+    this.role = asText(entry.role);
+    this.picture = picture.startsWith('https://') ? picture : '';
+  }
+}
+/** People who are chosen together. */
+class Group {
+  /** @param {Record<string, unknown>} entry */
+  constructor(entry) {
+    this.id = asText(entry.id);
+    this.name = asText(entry.name);
+    this.people = new Set(asNames(entry.people));
+    this.papers = entry.papers === undefined ? 0 : asCount(entry.papers);
+  }
+}
+/** Everybody on the list, their groups, and for an owner whom else they might let in. */
+class People {
+  /** @param {Record<string, unknown>} body */
+  constructor(body) {
+    this.people = asList(body.people, (entry) => new Person(entry));
+    this.groups = asList(body.groups, (entry) => new Group(entry));
+    this.near = asList(body.neighbours, (entry) => ({ login: asText(entry.login), name: asKnownText(entry.name) }));
+  }
+}
+/** Who sees a paper, as it stands in a form: everybody, or only these besides the owners. */
+class Choice {
+  /** @param {unknown} readers null for everybody */
+  constructor(readers) {
+    const given = readers === null || readers === undefined ? null : asRecord(readers);
+    this.only = given !== null;
+    this.people = new Set(given ? asNames(given.people) : []);
+    this.groups = new Set(given ? asNames(given.groups) : []);
+  }
+  /** What the server is told. */
+  get readers() {
+    return this.only ? { people: [...this.people], groups: [...this.groups] } : null;
+  }
+}
+
+/** Read the list of people. @returns {Promise<People | Refused | Lost>} */
+async function readPeople() {
+  const outcome = await ask('/api/people');
+  if (!(outcome instanceof Answer)) return outcome;
+  try {
+    return new People(outcome.body);
+  } catch {
+    return new Lost();
+  }
+}
+
+/** Put something into a set or take it out. @param {Set<string>} set @param {string} one @param {boolean} on */
+const keep = (set, one, on) => void (on ? set.add(one) : set.delete(one));
+
+/** The sign of a group in the place of a face. */
+const groupFace = () => make('span', { class: 'face group', 'aria-hidden': 'true' }, icon('users'));
+
+/** The names of some of the people, in the list's order. @param {People} all @param {Set<string>} some */
+const namesOf = (all, some) =>
+  all.people
+    .filter((one) => some.has(one.login))
+    .map((one) => one.name)
+    .join(', ');
+
+/**
+ * A line with a box to tick. Without `change` it is ticked for good.
+ * @param {string} key @param {HTMLElement} face @param {string} name @param {string} small @param {boolean} on
+ * @param {((on: boolean) => void) | null} change
+ */
+function tickLine(key, face, name, small, on, change) {
+  const input = make('input', {
+    type: 'checkbox',
+    'data-key': key,
+    disabled: !change,
+    change: () => change?.(input.checked),
+  });
+  input.checked = on;
+  return make('label', { class: 'opt tick' }, input, face, make('span', { translate: 'no' }, name, smallText(small)));
+}
+/** The second line of a name; none for ''. @param {string} text */
+const smallText = (text) => (text ? make('small', {}, text) : null);
+
+/**
+ * Draw who sees a paper: everybody, or the ticked groups and people. Owners always do, and whoever chooses without being
+ * one cannot leave themselves out.
+ * @param {HTMLElement} place @param {string} group the name of its two radio buttons @param {People} all
+ * @param {Choice} choice @param {() => void} changed
+ */
+function drawChoice(place, group, all, choice, changed) {
+  const owner = home?.role === 'owner';
+  /** @param {boolean} only */
+  const pick = (only) => () => {
+    choice.only = only;
+    changed();
+  };
+  const how = make(
+    'div',
+    { class: 'box', role: 'radiogroup', 'aria-label': say('볼 수 있는 사람') },
+    option(group, 'all', say('모두'), say('이 서버에 들어오는 사람 모두'), '', !choice.only, false, pick(false)),
+    option(
+      group,
+      'some',
+      say('고른 사람만'),
+      say('다른 사람의 목록에는 나오지 않습니다'),
+      '',
+      choice.only,
+      false,
+      pick(true),
+    ),
+  );
+  const lines = [
+    ...all.groups.map((one) =>
+      tickLine(
+        group + '/group/' + one.id,
+        groupFace(),
+        one.name,
+        namesOf(all, one.people) || say('아직 아무도 없습니다'),
+        choice.groups.has(one.id),
+        (on) => keep(choice.groups, one.id, on),
+      ),
+    ),
+    ...all.people.map((one) => {
+      const own = one.login === home?.login && !owner,
+        always = one.role === 'owner' || own;
+      return tickLine(
+        group + '/person/' + one.login,
+        faceOf(one.picture, one.name),
+        one.name,
+        one.role === 'owner'
+          ? say('소유자는 늘 볼 수 있습니다')
+          : own
+            ? say('나는 뺄 수 없습니다')
+            : one.login === one.name
+              ? ''
+              : one.login,
+        always || choice.people.has(one.login),
+        always ? null : (on) => keep(choice.people, one.login, on),
+      );
+    }),
+  ];
+  const scrolled = place.querySelector('.ticks')?.scrollTop ?? 0;
+  const ticks = make('div', { class: 'box ticks', role: 'group', 'aria-label': say('고른 사람') }, ...lines);
+  place.replaceChildren(how, ...(choice.only ? [ticks] : []));
+  ticks.scrollTop = scrolled;
+}
+
+// The people of the server, for an owner.
+
+/** @type {People | null} */
+let everybody = null;
+let peopleAsked = false;
+
+/** Open the list of people. */
+function openPeople() {
+  if (dialog('people').open) return;
+  box('people-trouble').textContent = '';
+  field('people-login').value = '';
+  part('people-role', HTMLSelectElement).value = 'viewer';
+  drawPeople();
+  dialog('people').showModal();
+  box('people-title').focus();
+  void lookAtPeople();
+}
+
+/** Read the people again and draw them. */
+async function lookAtPeople() {
+  const outcome = await readPeople();
+  if (outcome instanceof People) everybody = outcome;
+  else if (!box('people-trouble').textContent) box('people-trouble').textContent = failure(outcome);
+  drawPeople();
+}
+
+/**
+ * Ask for one change of the people or their groups, and show how they are then. One is asked at a time.
+ * @param {string} path @param {object} body @returns {Promise<boolean>} whether it was done
+ */
+async function changePeople(path, body) {
+  if (peopleAsked) return false;
+  peopleAsked = true;
+  const trouble = box(dialog('group').open ? 'group-trouble' : 'people-trouble');
+  trouble.textContent = '';
+  const outcome = await ask(path, body);
+  peopleAsked = false;
+  if (!(outcome instanceof Answer)) trouble.textContent = failure(outcome);
+  await lookAtPeople();
+  void refresh(); // how many see a paper
+  return outcome instanceof Answer;
+}
+
+/** One person's line: who they are, what they may do, and the way out. @param {Person} one */
+function personLine(one) {
+  const fixed = one.role !== 'viewer' && one.role !== 'editor';
+  const role = make(
+    'select',
+    {
+      'data-key': 'role/' + one.login,
+      'aria-label': say('{name}의 권한', { name: one.name }),
+      change: () => void changePeople('/api/people/role', { login: one.login, role: role.value }),
+    },
+    make('option', { value: 'viewer' }, roleName('viewer')),
+    make('option', { value: 'editor' }, roleName('editor')),
+  );
+  if (!fixed) role.value = one.role;
+  return make(
+    'div',
+    { class: 'agent-row' },
+    faceOf(one.picture, one.name),
+    make('div', { translate: 'no' }, one.name, smallText(one.login === one.name ? '' : one.login)),
+    fixed ? make('span', { class: 'hint' }, roleName(one.role)) : role,
+    fixed
+      ? null
+      : closingButton('out/' + one.login, say('{name} 내보내기', { name: one.name }), () => void letOut(one)),
+  );
+}
+/** A button with an X. @param {string} key @param {string} label @param {() => void} click */
+const closingButton = (key, label, click) =>
+  make('button', { class: 'square', 'data-key': key, 'aria-label': label, click }, icon('x'));
+
+/** The people and the groups. */
+function drawPeople() {
+  const all = everybody;
+  box('people-rest').hidden = !all;
+  if (!all) return;
+  part('people-near', HTMLDataListElement).replaceChildren(
+    ...all.near.map((one) => make('option', { value: one.login }, one.name)),
+  );
+  keepFocus(() => {
+    box('people-list').replaceChildren(...all.people.map(personLine));
+    box('people-groups').replaceChildren(
+      ...all.groups.map((one) =>
+        make(
+          'div',
+          { class: 'agent-row' },
+          groupFace(),
+          make(
+            'div',
+            { translate: 'no' },
+            one.name,
+            smallText(namesOf(all, one.people) || say('아직 아무도 없습니다')),
+          ),
+          make(
+            'button',
+            {
+              'data-key': 'group/' + one.id,
+              'aria-label': say('{name} 고치기', { name: one.name }),
+              click: () => openGroup(one),
+            },
+            say('고치기'),
+          ),
+          closingButton('ungroup/' + one.id, say('{name} 지우기', { name: one.name }), () => void removeGroup(one)),
+        ),
+      ),
+    );
+    box('people-nogroup').hidden = all.groups.length > 0;
+  }, box('people-title'));
+}
+
+/** Let the typed person in. */
+async function letIn() {
+  const login = field('people-login').value.trim();
+  if (!login) return field('people-login').focus();
+  const role = part('people-role', HTMLSelectElement).value;
+  if (await changePeople('/api/people/add', { login, role })) field('people-login').value = '';
+  field('people-login').focus();
+}
+
+/** Take somebody off the list, once the owner has said so. @param {Person} one */
+async function letOut(one) {
+  const yes = await confirmed(
+    say('이 사람을 내보낼까요?'),
+    say('{name}: 더는 이 서버에 들어올 수 없고, 연결한 에이전트도 끊깁니다. 남긴 핀과 답글은 그대로 있습니다.', {
+      name: one.name,
+    }),
+    say('내보내기'),
+  );
+  if (yes) await changePeople('/api/people/remove', { login: one.login });
+}
+
+/** Take a group away, once the owner has said so. @param {Group} one */
+async function removeGroup(one) {
+  const yes = await confirmed(
+    say('이 그룹을 지울까요?'),
+    one.papers
+      ? say('“{name}” 덕분에 볼 수 있던 논문 {n}편을 그 사람들이 더 볼 수 없게 됩니다.', {
+          name: one.name,
+          n: one.papers,
+        })
+      : say('“{name}” 그룹만 없어집니다. 그 안의 사람은 그대로 있습니다.', { name: one.name }),
+    say('지우기'),
+  );
+  if (yes) await changePeople(`/api/groups/${encodeURIComponent(one.id)}/remove`, {});
+}
+
+/** The group in the form: its id, '' for a new one, and who is ticked. */
+let grouping = { id: '', people: /** @type {Set<string>} */ (new Set()) };
+/** Open the form of a group. @param {Group | null} one null for a new one */
+function openGroup(one) {
+  grouping = { id: one?.id ?? '', people: new Set(one?.people) };
+  box('group-title').textContent = one ? say('그룹 고치기') : say('그룹 추가');
+  box('group-trouble').textContent = '';
+  field('group-name').value = one?.name ?? '';
+  box('group-people').replaceChildren(
+    ...(everybody?.people ?? []).map((person) =>
+      tickLine(
+        'member/' + person.login,
+        faceOf(person.picture, person.name),
+        person.name,
+        person.login === person.name ? '' : person.login,
+        grouping.people.has(person.login),
+        (on) => keep(grouping.people, person.login, on),
+      ),
+    ),
+  );
+  dialog('group').showModal();
+  field('group-name').focus();
+}
+/** Keep the group of the form. */
+async function saveGroup() {
+  const name = field('group-name').value.trim();
+  if (!name) return field('group-name').focus();
+  const path = grouping.id ? `/api/groups/${encodeURIComponent(grouping.id)}/change` : '/api/groups/add';
+  if (await changePeople(path, { name, people: [...grouping.people] })) dialog('group').close();
+}
+
+// Who sees one paper.
+
+/** What the form of one paper holds; a fresh one for every opening. @type {{paper: string, choice: Choice, all: People} | null} */
+let seeing = null;
+let seeingAsked = false;
+/** Open the form of who sees a paper. @param {Paper} paper */
+async function openReaders(paper) {
+  closePanel(true); // the focus comes back to its button when the form is closed
+  seeing = null;
+  box('readers-of').textContent = paper.title;
+  box('readers-trouble').textContent = '';
+  box('readers-choice').replaceChildren(make('p', { class: 'hint' }, say('불러오고 있습니다.')));
+  box('readers-shared').hidden = button('readers-save').disabled = true;
+  dialog('readers').dataset.of = paper.id;
+  dialog('readers').showModal();
+  box('readers-title').focus();
+  const [all, now] = await Promise.all([readPeople(), ask(`/api/papers/${encodeURIComponent(paper.id)}/readers`)]);
+  if (!dialog('readers').open || dialog('readers').dataset.of !== paper.id) return;
+  box('readers-choice').replaceChildren();
+  if (!(all instanceof People) || !(now instanceof Answer)) {
+    box('readers-trouble').textContent = failure(now instanceof Answer ? /** @type {Refused | Lost} */ (all) : now);
+    return;
+  }
+  try {
+    seeing = { paper: paper.id, choice: new Choice(now.body.readers), all };
+    box('readers-shared').hidden = !asFlag(now.body.shared);
+  } catch {
+    box('readers-trouble').textContent = failure(new Lost());
+    return;
+  }
+  button('readers-save').disabled = false;
+  drawReaders();
+}
+/** Draw the form of who sees a paper. */
+function drawReaders() {
+  const mine = seeing;
+  if (mine)
+    keepFocus(
+      () => drawChoice(box('readers-choice'), 'readers', mine.all, mine.choice, drawReaders),
+      box('readers-title'),
+    );
+}
+/** Keep it. */
+async function saveReaders() {
+  const mine = seeing;
+  if (!mine || seeingAsked) return;
+  seeingAsked = true;
+  box('readers-trouble').textContent = '';
+  const outcome = await ask(`/api/papers/${encodeURIComponent(mine.paper)}/readers`, { readers: mine.choice.readers });
+  seeingAsked = false;
+  void refresh();
+  if (mine !== seeing || !dialog('readers').open) {
+    if (!(outcome instanceof Answer)) toast(failure(outcome)); // the form was closed meanwhile
+    return;
+  }
+  if (outcome instanceof Answer) {
+    dialog('readers').close();
+    toast(say('저장했습니다.'));
+  } else box('readers-trouble').textContent = failure(outcome);
+}
+
+// The address /#people opens the list of people: a paper's viewer sends an owner here.
+const PEOPLE_PLACE = '#people';
+/** Open the list of people when the address asks for it and the person may see it. */
+function openWhatIsAskedFor() {
+  if (window.location.hash !== PEOPLE_PLACE || !home) return;
+  window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+  if (home.may.access) openPeople();
+}
+
 // ---------------------------------------------------------------- start
 
 const MENU_AGAIN = 'limnHomeAccount';
@@ -1674,6 +2119,28 @@ function listen() {
     drawAdd();
     void readPlaces(adding);
   });
+  button('people-open').addEventListener('click', openPeople);
+  button('people-close').addEventListener('click', () => dialog('people').close());
+  button('people-add').addEventListener('click', () => void letIn());
+  field('people-login').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) void letIn();
+  });
+  button('group-add').addEventListener('click', () => openGroup(null));
+  button('group-cancel').addEventListener('click', () => dialog('group').close());
+  button('group-save').addEventListener('click', () => void saveGroup());
+  field('group-name').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) void saveGroup();
+  });
+  for (const id of ['readers-close', 'readers-cancel'])
+    button(id).addEventListener('click', () => dialog('readers').close());
+  button('readers-save').addEventListener('click', () => void saveReaders());
+  dialog('readers').addEventListener('close', () => {
+    // The list may have drawn the line anew while the form was open.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const opener = document.querySelector(`[data-key="${CSS.escape(dialog('readers').dataset.of + '/more')}"]`);
+    (opener instanceof HTMLElement ? opener : box('home-title')).focus();
+  });
+  window.addEventListener('hashchange', openWhatIsAskedFor);
   button('connect-open').addEventListener('click', openConnect);
   button('connect-close').addEventListener('click', () => dialog('connect').close());
   button('connect-new').addEventListener('click', () => void newCode());
@@ -1684,7 +2151,7 @@ function listen() {
     asMcp = chosen.dataset.how === 'mcp';
     drawCode();
   });
-  for (const id of ['connect', 'ask'])
+  for (const id of ['people', 'connect', 'ask'])
     dialog(id).addEventListener('click', (event) => {
       if (event.target !== dialog(id)) return;
       const edge = dialog(id).getBoundingClientRect();
@@ -1712,3 +2179,4 @@ listen();
 drawList();
 await refresh();
 openAccountAgain();
+openWhatIsAskedFor();

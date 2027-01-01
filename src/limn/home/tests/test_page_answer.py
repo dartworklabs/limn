@@ -181,7 +181,7 @@ class Drawing(unittest.TestCase):
         for name in drawn.keys() & assemble.LUCIDE.keys():
             self.assertEqual(drawn[name], assemble.LUCIDE[name], name)
         # Lucide's own, which no screen of the viewer draws (vendor/lucide/README.md)
-        self.assertEqual(drawn.keys() - assemble.LUCIDE.keys(), {"ellipsis", "folder", "git-branch"})
+        self.assertEqual(drawn.keys() - assemble.LUCIDE.keys(), {"ellipsis", "folder", "git-branch", "lock", "users"})
         used = set(re.findall(r'href="#i-([a-z-]+)"', PAGE)) | set(re.findall(r"'([a-z-]+)'", SCRIPT))
         self.assertEqual(drawn.keys() - used, set())
         self.assertEqual(set(re.findall(r'href="#i-([a-z-]+)"', PAGE)) - drawn.keys(), set())
