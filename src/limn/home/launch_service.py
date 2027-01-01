@@ -56,6 +56,7 @@ class HomeFacts:
     provider: AuthProvider
     public_hosts: tuple[HostEntry, ...]
     turns: int
+    ui_lang: str | None = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +102,8 @@ class Launcher:
         args = ["serve", "--home", str(launch), "--manuscript", str(manuscript), "--state-dir", str(state)]
         if _pulls(paper):
             args.append("--git-pull")
+        if self.facts.ui_lang is not None and "--ui-lang" not in paper.serve_args:
+            args += ["--ui-lang", self.facts.ui_lang]
         line = self.command(*args, *documents_of(paper))
         return Launched(tuple(ServeArg(part) for part in line), socket, state)
 

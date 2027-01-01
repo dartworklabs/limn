@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from limn.administration.document_claims_rules import (
     DocumentClaims,
     DocumentPath,
+    HomePaper,
     Host,
     InstanceClaim,
     Origin,
@@ -36,6 +37,8 @@ LABEL_MAX = 80
 DEFAULT_PORTS: dict[Scheme, int] = {"http": 80, "https": 443}
 # One DNS label: letters, digits and '-', not starting or ending with '-'; 63 characters at most.
 DNS_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+# The address of one paper of a home (limn.runtime.home_launch.BASE).
+PAPER_PATH = re.compile(r"/p/([a-z0-9-]{1,40})/?")
 # json.loads as a function of object: what it returns is checked here before anything reads it.
 _loads: Callable[..., object] = json.loads
 # getattr with a default, as a function of object: a parsed command line's values are checked before use.
@@ -93,7 +96,7 @@ def parse_host(text: str) -> Host | None:
 
 def parse_origin(text: object) -> Origin | ClaimsMalformed:
     """The origin a claim URL names - scheme, lower-case host, port (the scheme's default when absent) - or why it is
-    not one. The path and a trailing slash are ignored; user information, a query or a fragment are refused, and so is
+    not one. A paper's path at a home (/p/<id>/) is part of it, any other path and a trailing slash are ignored; user information, a query or a fragment are refused, and so is
     a host that is not a DNS name or an IP address."""
     if not isinstance(text, str) or not text.strip():
         return ClaimsMalformed("a url is a non-empty string")
@@ -120,15 +123,18 @@ def parse_origin(text: object) -> Origin | ClaimsMalformed:
         return ClaimsMalformed("the url %r has no valid host" % text)
     if port == 0:
         return ClaimsMalformed("the url %r has port 0" % text)
-    return Origin(scheme, host, Port(port if port is not None else DEFAULT_PORTS[scheme]))
+    paper = PAPER_PATH.fullmatch(parts.path)
+    at = HomePaper("" if paper is None else paper[1])
+    return Origin(scheme, host, Port(port if port is not None else DEFAULT_PORTS[scheme]), at)
 
 
 def origin_text(origin: Origin) -> str:
     """The origin as a URL a person can paste: scheme://host[:port]/ - the port left out when it is the scheme's
-    default, an IPv6 host in brackets."""
+    default, an IPv6 host in brackets, and a home's paper as its path."""
     host = "[%s]" % origin.host if ":" in origin.host else origin.host
     port = "" if origin.port == DEFAULT_PORTS[origin.scheme] else ":%d" % origin.port
-    return "%s://%s%s/" % (origin.scheme, host, port)
+    paper = "p/%s/" % origin.paper if origin.paper else ""
+    return "%s://%s%s/%s" % (origin.scheme, host, port, paper)
 
 
 def document_path(text: object) -> DocumentPath | ClaimsMalformed:

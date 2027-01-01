@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from .doctor_application import cmd_doctor as cmd_doctor
     from .document_claims_service import startup_claims as startup_claims
     from .earlier_state_service import earlier_lines as earlier_lines
+    from .home_claims_application import instance_serving as instance_serving, paper_claimed as paper_claimed
     from .instance_config_store import CliError as CliError, config_dir as config_dir
     from .members import cmd_member as cmd_member
     from .migrate import main as migrate_main
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from .state_folder_application import state_troubles as state_troubles
     from .state_folder_service import trouble_lines as trouble_lines
     from .token_files import repository_refusal as repository_refusal
+    from .token_state import AgentOf as AgentOf, token_create as token_create, token_revoke as token_revoke
     from .tokens import cmd_token as cmd_token, temporary_token as temporary_token
     from .update_http import viewer_update_routes as viewer_update_routes
     from .update_journal_store import manual_update_lock as manual_update_lock
@@ -35,6 +37,11 @@ if TYPE_CHECKING:
     from .wait_command_service import cmd_wait as cmd_wait
 
 __all__ = [
+    "AgentOf",
+    "instance_serving",
+    "paper_claimed",
+    "token_create",
+    "token_revoke",
     "doc_awaiting_map_line",
     "doc_start_line",
     "CliError",
@@ -66,6 +73,11 @@ __all__ = [
 ]
 
 _EXPORTS = {
+    "AgentOf": ("token_state", "AgentOf"),
+    "instance_serving": ("home_claims_application", "instance_serving"),
+    "paper_claimed": ("home_claims_application", "paper_claimed"),
+    "token_create": ("token_state", "token_create"),
+    "token_revoke": ("token_state", "token_revoke"),
     "run_demo": ("demo_service", "run_demo"),
     "command_help": ("command_help_parse", "command_help"),
     "cmd_auto_update": ("update_schedule_service", "cmd_auto_update"),

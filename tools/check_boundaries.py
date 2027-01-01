@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TypeAlias
 
-ENTRY_POINTS = {"limn.server", "limn.cli", "limn.__main__"}
+ENTRY_POINTS = {"limn.server", "limn.home_server", "limn.cli", "limn.__main__"}
 CAPABILITIES = {
     "administration",
     "builds",
@@ -42,6 +42,20 @@ TestExports: TypeAlias = Mapping[str, set[str]]
 
 # Entry point -> the names it imports from feature packages. An approval the entry point does not use fails.
 ENTRYPOINT_IMPORTS: EntrypointImports = {
+    "limn.home_server": {
+        "AgentOf",
+        "instance_serving",
+        "paper_claimed",
+        "token_create",
+        "token_revoke",
+        "Home",
+        "HomeNeeds",
+        "HomeOptions",
+        "Opened",
+        "assemble_home",
+        "open_home",
+        "read_shared_look",
+    },
     "limn.server": {
         "doc_awaiting_map_line",
         "doc_start_line",

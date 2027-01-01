@@ -4,4 +4,31 @@ Every paper is a `limn serve` process of its own; this feature starts it, hands 
 pins itself (docs/handbook/home.md). The page at GET / is in page/ and is turned into answers by page_answer.py.
 """
 
-__all__ = ()
+from typing import TYPE_CHECKING
+
+from limn.platform.on_demand import load_contract
+
+if TYPE_CHECKING:
+    from .application import (
+        Home as Home,
+        HomeNeeds as HomeNeeds,
+        HomeOptions as HomeOptions,
+        assemble_home as assemble_home,
+    )
+    from .start_application import Opened as Opened, open_home as open_home
+
+__all__ = ["Home", "HomeNeeds", "HomeOptions", "Opened", "assemble_home", "open_home"]
+
+_EXPORTS = {
+    "Home": ("application", "Home"),
+    "HomeNeeds": ("application", "HomeNeeds"),
+    "HomeOptions": ("application", "HomeOptions"),
+    "Opened": ("start_application", "Opened"),
+    "assemble_home": ("application", "assemble_home"),
+    "open_home": ("start_application", "open_home"),
+}
+
+
+def __getattr__(name: str) -> object:
+    """Load one declared contract without initializing the rest."""
+    return load_contract(__name__, _EXPORTS, name)

@@ -2,7 +2,7 @@
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,7 +15,7 @@ from limn.home.contracts import BackupStanding
 from limn.home.front_http import HomeHandler, HomeWeb
 from limn.home.github_service import API, Github
 from limn.home.github_store import FILE as TOKEN_FILE, read_tokens
-from limn.home.launch_service import Command, Folders, HomeFacts, Launcher
+from limn.home.launch_service import Command, Folders, HomeFacts, Launcher, documents_of
 from limn.home.old_doors_application import OldDoors
 from limn.home.page_answer import PAGE_DIR, home_page_answer, read_home_page
 from limn.home.papers_store import Registry
@@ -25,7 +25,7 @@ from limn.home.settings_parse import HomeSettings
 from limn.home.settings_store import SettingsUnusable, read_settings
 from limn.home.summary_service import Summaries
 from limn.home.supervisor_service import Supervisor, python_command
-from limn.home.values import Login, Moment, Paper, PaperId
+from limn.home.values import FolderSource, GithubSource, Login, Moment, Paper, PaperId
 from limn.platform.build_turns import BuildTurns
 from limn.platform.json_parse import is_object
 from limn.platform.text import is_text
@@ -40,7 +40,7 @@ from limn.web.errors import Messages
 from limn.web.reply import Reply
 
 _loads: Callable[[str], object] = json.loads
-Recorder = Callable[[str, dict[str, object]], object]
+Recorder = Callable[[str, Mapping[str, object]], object]
 
 
 @dataclass(frozen=True)
@@ -64,12 +64,13 @@ class HomeOptions:
 
 @dataclass(frozen=True)
 class HomeNeeds:
-    """What other features do for a home. claimed answers why another server has a paper's manuscript, or None; other
-    names the instance of this account that serves it. create_token makes a token in the folder of the people for the
+    """What other features do for a home. claimed answers why another server has a manuscript, or None, given its folder,
+    the document arguments of its server, the paper's id and its former address; other names the instance of this account
+    that serves it, given the same first two, the repository's name (None for a folder) and the main file. create_token makes a token in the folder of the people for the
     agent of a login on a computer, revoke_token ends one by its id; both record it with what they are given."""
 
-    claimed: Callable[[Paper], str | None]
-    other: Callable[[Paper], str | None]
+    claimed: Callable[[Path, tuple[str, ...], str, str | None], str | None]
+    other: Callable[[Path, tuple[str, ...], str | None, str], str | None]
     create_token: Callable[[Path, str, str, Recorder], tuple[TokenRow, str]]
     revoke_token: Callable[[Path, str, Recorder], TokenRow | None]
     tokens_css: str
@@ -147,7 +148,7 @@ def known_address(options: HomeOptions, host: str) -> str:
     return options.address or access.remote_base_for(host, options.access.public_hosts, options.port)
 
 
-def assemble_home(options: HomeOptions, needs: HomeNeeds, backup: Callable[[], BackupStanding]) -> Home:
+def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
     """Put a home together. Nothing is started; PapersUnusable when the list cannot be read."""
     data, folders = options.folders.data, options.folders
     run, kept = home_run(data, options.access, options.ui_lang), HomeAccess()
@@ -176,10 +177,25 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds, backup: Callable[[], B
         """Writes what a person did to the tokens beside the tokens."""
         return lambda action, details: security.http_audit(audit_action(action), {"login": login}, details)
 
+    def claimed(paper: Paper) -> str | None:
+        """Why another server has the paper's manuscript."""
+        former = None if paper.former is None else paper.former.url
+        return needs.claimed(folders.manuscript(paper), documents_of(paper), paper.id, former)
+
+    def other(paper: Paper) -> str | None:
+        """The instance of this account that serves it."""
+        match paper.source:
+            case GithubSource(name=name):
+                repository: str | None = name
+            case FolderSource():
+                repository = None
+        return needs.other(folders.manuscript(paper), documents_of(paper), repository, paper.main)
+
     cloner = Cloner(data / TOKEN_FILE, options.github)
     catalogue = Catalogue(Github(options.github_api), lambda: read_tokens(data), lambda: Moment(needs.now()))
-    facts = HomeFacts(options.key, options.port, _provider(options.access), options.access.public_hosts, options.turns)
-    launcher = Launcher(folders, facts, needs.claimed, cloner.settle, options.command)
+    hosts, turns = options.access.public_hosts, options.turns
+    facts = HomeFacts(options.key, options.port, _provider(options.access), hosts, turns, options.ui_lang)
+    launcher = Launcher(folders, facts, claimed, cloner.settle, options.command)
     supervisor = Supervisor(launcher, needs.say)
     desk = PaperDesk(
         Registry(data),
@@ -187,8 +203,8 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds, backup: Callable[[], B
         folders,
         cloner,
         catalogue,
-        needs.claimed,
-        needs.other,
+        claimed,
+        other,
         settings,
         lambda: Moment(needs.now()),
     )
@@ -210,7 +226,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds, backup: Callable[[], B
             catalogue,
             agents,
             settings,
-            backup,
+            lambda: BackupStanding(None, None, False),
             lambda host: known_address(options, host),
         )
     )

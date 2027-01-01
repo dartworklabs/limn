@@ -36,6 +36,12 @@ def _text(value: object) -> str | None:
     return value if is_text(value) and value else None
 
 
+def _moment(value: object) -> str | None:
+    """A moment as every stored one is written: this server's time, without its zone."""
+    text = _text(value)
+    return None if text is None else text[:19].replace("T", " ")
+
+
 def _failure(last: object) -> str:
     """Why the last build made no PDF: the first of its errors."""
     if not is_object(last) or last.get("state") != "fail":
@@ -62,7 +68,7 @@ def summary_in(answer: object) -> Summary | None:
         pins=_count(answer.get("pins")),
         open=_count(answer.get("open")),
         review={login: _count(n) for login, n in review.items()} if is_object(review) else {},
-        updated=_text(answer.get("updated")),
+        updated=_moment(answer.get("updated")),
         by=_text(answer.get("by")),
         cover=_text(answer.get("cover")),
         building=answer.get("building") is True,
