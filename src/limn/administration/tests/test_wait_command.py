@@ -298,17 +298,38 @@ def test_an_address_token_stays_off_plain_http_and_off_foreign_local_ports():
 
     def asked(address: str, value: str | None, own_listener: Callable[[int], bool]) -> TokenChoice:
         """What `limn wait --url <address>` would send there."""
-        return url_target(address, value, own_listener).token(address)
+        return url_target(address, value, own_listener, lambda _url: None).token(address)
 
     assert asked("https://host.example.com", TOKEN, lambda _port: False) == Token(TOKEN)
     assert asked("http://localhost:8000", TOKEN, lambda port: port == 8000) == Token(TOKEN)
     assert asked("http://host.example.com", None, lambda _port: False) == NoToken()
     with pytest.raises(ValueError, match="plain http") as refused:
-        url_target("http://host.example.com", TOKEN, lambda _port: True)
+        url_target("http://host.example.com", TOKEN, lambda _port: True, lambda _url: None)
     assert TOKEN not in str(refused.value)
     with socket.create_server(("127.0.0.1", 0)) as foreign:
         address = "http://127.0.0.1:%d" % foreign.getsockname()[1]
         assert isinstance(asked(address, TOKEN, lambda _port: False), TokenUnusable)
+
+
+def test_a_paper_of_a_connected_home_is_asked_with_the_token_kept_for_the_home(tmp_path):
+    """LIMN_TOKEN still comes first, and the file is read each time under the rules of every token file."""
+    kept = tmp_path / "home.token"
+    address = "https://limn.example.ts.net/p/heat-pump/"
+
+    def target(value: str | None, url: str = address):
+        """What the command asks for `url`."""
+        return url_target(url, value, lambda _port: False, lambda asked: kept if asked.startswith(address) else None)
+
+    other = "limn_" + "b" * 43
+    asked = target(None)
+    assert asked.name == address.rstrip("/")
+    assert asked.token(asked.name) == NoToken()
+    kept.write_text(TOKEN + "\n")
+    assert isinstance(asked.token(asked.name), TokenUnusable)
+    kept.chmod(0o600)
+    assert asked.token(asked.name) == Token(TOKEN)
+    assert target(other).token(address) == Token(other)
+    assert target(None, "https://limn.example.ts.net/").token(address) == NoToken()
 
 
 def test_a_token_file_is_used_only_when_it_is_private_and_regular(tmp_path):

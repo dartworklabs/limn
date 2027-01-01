@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from .doctor_application import cmd_doctor as cmd_doctor
     from .document_claims_service import startup_claims as startup_claims
     from .earlier_state_service import earlier_lines as earlier_lines
-    from .instance_config_store import CliError as CliError
+    from .instance_config_store import CliError as CliError, config_dir as config_dir
     from .members import cmd_member as cmd_member
     from .migrate import main as migrate_main
     from .serve_documents import (
@@ -22,10 +22,12 @@ if TYPE_CHECKING:
         run_pairs as run_pairs,
         served_files as served_files,
     )
+    from .skill_agents_service import install_agent_skills as install_agent_skills
     from .skill_refresh_service import refresh_installed_skills as refresh_installed_skills
     from .skill_service import cmd_skill as cmd_skill
     from .state_folder_application import state_troubles as state_troubles
     from .state_folder_service import trouble_lines as trouble_lines
+    from .token_files import repository_refusal as repository_refusal
     from .tokens import cmd_token as cmd_token, temporary_token as temporary_token
     from .update_http import viewer_update_routes as viewer_update_routes
     from .update_journal_store import manual_update_lock as manual_update_lock
@@ -44,11 +46,14 @@ __all__ = [
     "cmd_skill",
     "cmd_token",
     "cmd_wait",
+    "config_dir",
     "docs_of",
     "earlier_lines",
+    "install_agent_skills",
     "migrate_main",
     "pick_documents",
     "refresh_installed_skills",
+    "repository_refusal",
     "run_demo",
     "run_doc_builds",
     "run_pairs",
@@ -69,6 +74,9 @@ _EXPORTS = {
     "doc_awaiting_map_line": ("serve_documents", "doc_awaiting_map_line"),
     "doc_start_line": ("serve_documents", "doc_start_line"),
     "CliError": ("instance_config_store", "CliError"),
+    "config_dir": ("instance_config_store", "config_dir"),
+    "install_agent_skills": ("skill_agents_service", "install_agent_skills"),
+    "repository_refusal": ("token_files", "repository_refusal"),
     "cmd_member": ("members", "cmd_member"),
     "cmd_token": ("tokens", "cmd_token"),
     "temporary_token": ("tokens", "temporary_token"),
