@@ -236,8 +236,12 @@ server of one manuscript:
   edit can connect any repository that the GitHub tokens of the home can read.
 - **Whose word counts.** In `tailscale` mode identity headers are believed only on a connection that **root** opened, as the
   kernel's table of connections says (`/proc/net/tcp`): `tailscaled` runs as root, and another account of the machine
-  cannot make such a connection. Without that table (macOS) the mode does not start. In `local` mode only the home's own
-  account and root count. In `trusted-proxy` mode the address of the proxy is all that is checked, and its default is
+  cannot make such a connection. Without that table (macOS) the mode does not start. Nor is a request believed that
+  comes from one of the machine's own addresses, as `X-Forwarded-For` tells: for those `tailscaled` names the machine's
+  owner, whichever account asked. So a browser or an agent **on the server itself needs a token** or another computer.
+  Do not hand the home's port on in any other way that root does, such as `tailscale serve --tcp` or a port forwarded
+  over Tailscale SSH: what comes through those could name anyone. In `local` mode only the home's own account counts,
+  and no request that a proxy handed on. In `trusted-proxy` mode the address of the proxy is all that is checked, and its default is
   loopback: **any account of the same machine could then name anyone.** On a machine that others log in to, put the
   proxy on another one and give its address alone with `--trusted-proxies`. There is no headerless agent.
 - **Between the home and its papers.** Each paper's server listens on a unix socket in a `0700` folder. The home makes a
@@ -249,7 +253,11 @@ server of one manuscript:
 - **GitHub tokens** are read-only and fine-grained, in `github.json` (`0600`). They are in no argument, setting of Git, log,
   answer or backup. Git gets one from a helper that answers for `https://github.com` alone.
 - **Agents** get a token for a code that holds ten minutes and works once. `POST /api/agents/redeem` is the one path that
-  needs no identity; wrong codes are limited by address. A token ends with the access of whoever made it.
+  needs no identity; wrong codes are limited by address, and its body is small. A token ends for good when whoever made
+  it leaves the list or may only look: it does not work again when they come back.
+- **Who is nobody waits outside.** Connections that may not state an identity have 32 places for each account or address,
+  and hear no before their body is read, so none of them can hold the home's connections. A source that is read for its
+  title is read in bounded time, whatever is in it, and Git LFS filters never run.
 - **Backups** hold the pins, the list of people and the hashes of tokens, in a `0600` file. Putting pins back never puts
   people or tokens back, which would let in who was sent away.
 

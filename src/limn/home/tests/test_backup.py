@@ -242,6 +242,8 @@ def test_a_paper_that_was_taken_off_or_lost_comes_back_with_its_pins(home: Bench
     assert {one["id"] for one in answer["papers"]} == {paper, lost}
     assert [one["id"] for one in home.get("/api/papers").json["papers"]] == [lost]
     until(lambda: home.line(lost)["answering"])
+    told = {one["id"]: one["added"] for one in answer["papers"]}
+    assert told == {paper: None, lost: {"place": str(home.papers / "lost"), "serve_args": []}}
     ask_home(home.data, {"do": "restore", "archive": str(path), "paper": paper})
     until(lambda: home.line(paper)["answering"])
     assert (state_of(home, lost) / "pins.seq").read_text() == "4"

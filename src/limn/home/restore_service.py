@@ -29,11 +29,13 @@ from limn.home.values import (
 
 @dataclass(frozen=True)
 class PutBack:
-    """A paper whose pins came back: how many, and where those it had are kept now."""
+    """A paper whose pins came back: how many, where those it had are kept now, and the paper as the backup names it when
+    it was not on the list: its folder is opened to everyone from then on, so whoever restores is told."""
 
     paper: PaperId
     pins: int
     kept: Path | None
+    added: Paper | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,8 @@ class Restorer:
         with self.apart(wanted):
             kept = put_state(self.folders, wanted, state, stamp)
 
+        added: list[Paper] = []
+
         def listed(papers: Papers) -> Papers:
             """The list with the paper on it."""
             held = papers.named(wanted)
@@ -81,11 +85,12 @@ class Restorer:
             if paper is None:
                 return papers
             standing = paper.standing if held is None and listed_no_more(paper) and not asked_for else _again(paper)
-            return papers.with_paper(replace(paper, standing=standing, former=None))
+            added.append(replace(paper, standing=standing, former=None))
+            return papers.with_paper(added[-1])
 
         self.registry.change(listed)
         self.begin(wanted)
-        return PutBack(wanted, pins, kept)
+        return PutBack(wanted, pins, kept, added[-1] if added else None)
 
 
 def _again(paper: Paper) -> Standing:

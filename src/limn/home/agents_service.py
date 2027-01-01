@@ -9,6 +9,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 
 from limn.home.contracts import CannotDo
@@ -21,6 +22,8 @@ GOOD_FOR = 600
 AT_ONCE = 5  # codes one person may have waiting
 WRONG_MOST = 10  # tries an address has in a minute
 WITHIN = 60.0
+LOOK_EVERY = 3.0  # seconds until the list of people is looked at again
+HOME = Login("limn-home")  # who ends the agents of those who left, in the record of changes
 
 TOO_MANY = CannotDo(
     ReasonCode("too_many_codes"), Words("아직 쓰지 않은 코드가 %d개 있습니다. 잠시 뒤 다시 만드세요." % AT_ONCE)
@@ -98,13 +101,14 @@ class NewAgent:
 @dataclass(frozen=True)
 class Agents:
     """The home's agents. rows are the tokens accepted now; create and revoke write them; may_have says whether a person
-    may still have agents: the one who asked for a code may have been taken off the list since."""
+    may still have agents: the one who asked for a code may have been taken off the list since. None while the list cannot
+    be read."""
 
     codes: Codes
     rows: Callable[[], Sequence[TokenRow]]
     create: Callable[[Login, str], tuple[TokenRow, str]]
     revoke: Callable[[str, Login], TokenRow | None]
-    may_have: Callable[[Login], bool]
+    may_have: Callable[[Login], bool | None]
 
     def redeem(self, code: str, device: str, caller: str) -> NewAgent | CannotDo:
         """Change a code for a token of the agent on device."""
@@ -127,3 +131,17 @@ class Agents:
         if all(row["id"] != wanted for row in self.seen_by(login, owns)):
             return NO_AGENT
         return NO_AGENT if self.revoke(wanted, login) is None else None
+
+    def end_those_of_who_left(self) -> None:
+        """Take the tokens of people who may no longer have agents for good. They are refused already, but would be good
+        again for whoever holds one on the day the person comes back."""
+        for row in self.rows():
+            owner = row.get("owner")
+            if owner is not None and self.may_have(Login(owner)) is False:
+                self.revoke(row["id"], HOME)
+
+    def watch(self, ending: threading.Event) -> None:
+        """Do so every few seconds: the list is changed by the papers' servers, by commands and by hand."""
+        while not ending.wait(LOOK_EVERY):
+            with suppress(OSError, ValueError):
+                self.end_those_of_who_left()

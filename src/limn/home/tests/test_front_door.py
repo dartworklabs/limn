@@ -1,18 +1,22 @@
 """The home's doors: who comes in, what of a request reaches a paper's server, and what a person sees when it cannot."""
 
 import http.client
+import json
+import os
 import re
 import socket
 import tempfile
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from limn.home import routes
-from limn.home.front_http import anyone, editors, people
+from limn.home.access_application import SEATS
+from limn.home.front_http import CODE_MOST, anyone, editors, people
 
-from helpers_papers_home import ALICE, BOB, CAROL, DAVE, Bench, bench, headers_of, until
+from helpers_papers_home import ALICE, BOB, CAROL, DAVE, ELSEWHERE, Bench, bench, headers_of, until
 
 
 @pytest.fixture
@@ -62,6 +66,76 @@ def test_a_token_is_good_however_the_connection_was_opened(home: Bench) -> None:
     asked = home.get("/api/home", None, headers={"Authorization": "Bearer " + made["token"]})
     assert asked.status == 200
     assert asked.json["can"] == {"add": False, "access": False, "connect": False}
+
+
+@pytest.mark.parametrize("forwarded", ["127.0.0.1", "::1", "", "nonsense", ELSEWHERE + ", 127.0.0.1"])
+def test_the_server_computer_s_own_address_is_nobody(home: Bench, forwarded: str) -> None:
+    """tailscaled names the machine's owner for whatever any account of the machine asks through it, so such a request
+    needs a token like every other agent's."""
+    asked = home.get("/api/home", ALICE, headers={"X-Forwarded-For": forwarded})
+    assert (asked.status, asked.json["reason"]) == (401, "unauthenticated")
+    code = home.post("/api/agents/code", login=BOB).json["code"]
+    token = home.post("/api/agents/redeem", {"code": code, "device": "here"}, login=None).json["token"]
+    bearer = {"Authorization": "Bearer " + token, "X-Forwarded-For": forwarded}
+    assert home.get("/api/home", None, headers=bearer).status == 200
+
+
+def test_a_home_of_one_person_believes_their_account_alone(tmp_path: Path, run: Path) -> None:
+    """Root may be a proxy somebody put before it, and what a proxy hands on is not that person's own browser."""
+    with bench(tmp_path, run, auth="local", local_user=ALICE) as mine:
+        mine.root, mine.account = False, os.getuid()
+        here = {"Host": "127.0.0.1:%d" % mine.port}
+        assert mine.get("/api/home", None, headers=here).json["me"]["login"] == ALICE
+        for header in ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "Tailscale-User-Login"):
+            assert mine.get("/api/home", None, headers={**here, header: ELSEWHERE}).status == 401, header
+        mine.root = True
+        assert mine.get("/api/home", None, headers=here).status == 401
+
+
+def test_who_has_no_identity_cannot_hold_every_connection(home: Bench) -> None:
+    """Other accounts of this machine reach the port too. Each has a few connections; people go on meanwhile."""
+    home.root = False
+    held = [socket.create_connection(("127.0.0.1", home.port), timeout=10) for _ in range(SEATS + 8)]
+    try:
+        for one in held[SEATS:]:
+            assert one.recv(1) == b""
+        home.root = True
+        assert home.get("/api/home").status == 200
+    finally:
+        for one in held:
+            one.close()
+    home.root = False
+    until(lambda: home.get("/api/home", None).status == 401)
+
+
+def said_to(home: Bench, head: str) -> tuple[int, str]:
+    """The answer to a request whose body never comes, with what the server still sends until it hangs up."""
+    with socket.create_connection(("127.0.0.1", home.port), timeout=10) as raw:
+        raw.sendall(head.replace("\n", "\r\n").encode())
+        answer = http.client.HTTPResponse(raw)
+        answer.begin()
+        return answer.status, answer.read().decode()
+
+
+def test_who_may_not_come_in_hears_so_before_their_body(home: Bench) -> None:
+    """A body that comes slowly would hold the connection."""
+    head = (
+        "POST /api/papers/add HTTP/1.1\nHost: limn.example.ts.net\nX-Forwarded-For: %s\n%s"
+        "Content-Type: application/json\nContent-Length: 50000\n\n"
+    )
+    for identity, status in (("", 401), ("Tailscale-User-Login: %s\n" % DAVE, 403)):
+        began = time.monotonic()
+        assert said_to(home, head % (ELSEWHERE, identity))[0] == status
+        assert time.monotonic() - began < 5
+
+
+def test_a_request_with_a_code_is_small(home: Bench) -> None:
+    """Nobody is asked who they are there, so nobody gets to send much."""
+    head = "POST /api/agents/redeem HTTP/1.1\nHost: limn.example.ts.net\nContent-Type: application/json\nContent-Length: %d\n\n"
+    for size in (CODE_MOST + 1, 10**6, 10**12):
+        status, said = said_to(home, head % size)
+        assert (status, "body_too_large" in said) == (413, True), size
+    assert home.post("/api/agents/redeem", {"code": "x", "device": "d" * 3000}, login=None).status in (400, 403)
 
 
 def test_an_access_file_that_cannot_be_read_lets_nobody_in(home: Bench) -> None:
@@ -120,8 +194,9 @@ def test_two_identity_headers_are_no_identity(home: Bench) -> None:
     with socket.create_connection(("127.0.0.1", home.port), timeout=10) as raw:
         raw.sendall(
             (
-                "GET /p/%s/api/meta HTTP/1.1\r\nHost: limn.example.ts.net\r\nTailscale-User-Login: %s\r\n"
-                "Tailscale-User-Login: %s\r\nConnection: close\r\n\r\n" % (paper, ALICE, BOB)
+                "GET /p/%s/api/meta HTTP/1.1\r\nHost: limn.example.ts.net\r\nX-Forwarded-For: %s\r\n"
+                "Tailscale-User-Login: %s\r\nTailscale-User-Login: %s\r\nConnection: close\r\n\r\n"
+                % (paper, ELSEWHERE, ALICE, BOB)
             ).encode()
         )
         answer = http.client.HTTPResponse(raw)
@@ -152,11 +227,14 @@ def test_what_only_the_home_asks_is_no_address(home: Bench) -> None:
         "/p/%s//evil.example.com/",
         "/p/%s%%2f",
         "/p/%s/../other/",
+        "/p/%s/pages/%%2e%%2e/x",
+        "/p/%s/pages/a%%5cb",
+        "/p/%s/pages/a%%00b",
+        "/p/%s/pages//x",
         "/P/%s/",
         "http://limn.example.ts.net/p/%s/",
     ):
-        got = home.get(path % paper)
-        assert got.status == 404 or got.json["path"].startswith("/../"), path
+        assert home.get(path % paper).status == 404, path
         assert "_home" not in "".join(home.asked(paper))
 
 
@@ -166,8 +244,9 @@ def test_a_body_that_stops_short_reaches_nobody(home: Bench) -> None:
     with socket.create_connection(("127.0.0.1", home.port), timeout=10) as raw:
         raw.sendall(
             (
-                "POST /p/%s/api/pin HTTP/1.1\r\nHost: limn.example.ts.net\r\nTailscale-User-Login: %s\r\n"
-                'Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{"a": 1}' % (paper, ALICE)
+                "POST /p/%s/api/pin HTTP/1.1\r\nHost: limn.example.ts.net\r\nX-Forwarded-For: %s\r\n"
+                "Tailscale-User-Login: %s\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"
+                '{"a": 1}' % (paper, ELSEWHERE, ALICE)
             ).encode()
         )
         raw.shutdown(socket.SHUT_WR)
@@ -216,6 +295,38 @@ def test_one_paper_that_is_down_leaves_the_others_alone(home: Bench) -> None:
     home.home.summaries.forget(down)
     assert home.get("/p/%s/x" % up).status == 200
     assert (home.line(down)["answering"], home.line(up)["answering"]) == (False, True)
+
+
+def test_why_a_server_stopped_is_an_owner_s_to_read(home: Bench) -> None:
+    """Its last words name folders of this machine."""
+    paper = home.add("heat")
+    (home.papers / "heat" / "main.tex").unlink()
+    (home.papers / "heat").rmdir()
+    home.home.supervisor.restart(home.home.desk.paper(paper))
+    until(lambda: home.line(paper)["stopped"])
+    path = "/p/%s/api/pins" % paper
+    assert str(home.papers) in home.line(paper)["error"]
+    assert str(home.papers) in home.get(path).json["error"]
+    for login in (BOB, CAROL):
+        assert str(home.papers) not in json.dumps(home.line(paper, login)["error"]), login
+        assert str(home.papers) not in home.get(path, login).body.decode(), login
+
+
+def test_a_paper_that_hangs_does_not_hide_the_others(home: Bench) -> None:
+    """It is waited for once, and asked one thing at a time however many people look."""
+    hung, well = home.add("hung"), home.add("well")
+    home.summary(hung, hang=4)
+    home.home.summaries.forget(well)
+    began = time.monotonic()
+    assert home.line(well)["answering"]
+    first = time.monotonic() - began
+    for _ in range(5):
+        home.home.summaries.forget(well)
+        assert home.line(well)["answering"]
+    assert time.monotonic() - began - first < 1
+    log = (home.data / "papers" / hung / "state" / "asked").read_text()
+    assert log.count("/_home/summary\n") <= 3
+    until(lambda: home.line(hung)["answering"])
 
 
 # ---------------------------------------------------------------- what each role may do

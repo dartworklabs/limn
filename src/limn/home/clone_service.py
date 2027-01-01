@@ -19,6 +19,10 @@ SILENCE = 60.0
 ROOM = 5 << 30  # bytes left on the disk, at least
 ROOM_TIMES = 3  # the repository's size as GitHub gives it, its files written out beside its history
 
+# Files of Git LFS stay the pointers they are in the history: its filter would fetch them from whatever address the
+# repository names, as large as they come.
+NO_LFS = (("filter.lfs.smudge", ""), ("filter.lfs.process", ""), ("filter.lfs.required", "false"))
+
 TIMED_OUT = CannotDo(
     ReasonCode("clone_timeout"), Words("1분 동안 아무것도 받지 못해 그만두었습니다. 다시 시도해 보세요.")
 )
@@ -62,7 +66,8 @@ class Cloner:
 
     def _credentials(self) -> list[str]:
         """The settings of one git command."""
-        given = ("credential.helper=", "credential.helper=" + self.helper(), "credential.useHttpPath=true")
+        filters = ("%s=%s" % setting for setting in NO_LFS)
+        given = ("credential.helper=", "credential.helper=" + self.helper(), "credential.useHttpPath=true", *filters)
         return [part for setting in given for part in ("-c", setting)]
 
     def settle(self, source: GithubSource, checkout: Path) -> bool:
@@ -72,6 +77,7 @@ class Cloner:
             ("remote.origin.url", self.url(source)),
             ("credential.helper", ""),
             ("credential.useHttpPath", "true"),
+            *NO_LFS,
         )
         done = [git(["config", "--local", "--replace-all", name, value], checkout)[0] == 0 for name, value in here]
         added = git(["config", "--local", "--add", "credential.helper", self.helper()], checkout)[0] == 0

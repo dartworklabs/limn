@@ -13,6 +13,7 @@ from limn.platform.files import BoundedBytes, read_file_bounded
 
 READ_MOST = 512 * 1024  # of one source
 SOURCES_MOST = 400  # a manuscript's own sources followed for what they read
+TEXT_MOST = 8 << 20  # characters of them
 DEEPEST = 4  # folders below an allowed one
 LISTED_MOST = 300
 
@@ -49,13 +50,14 @@ def _sources(folder: Path, main: MainFile) -> Iterator[tuple[str, str]]:
     """Every path the manuscript's sources read, with the folder it is counted from. LaTeX counts from the main file's
     folder wherever the \\input stands, Typst from the file's own."""
     home = posixpath.dirname(main)
-    waiting, seen = [str(main)], {str(main)}
-    while waiting and len(seen) < SOURCES_MOST:
+    waiting, seen, left = [str(main)], {str(main)}, TEXT_MOST
+    while waiting and left > 0 and len(seen) < SOURCES_MOST:
         name = waiting.pop()
         path = _inside(folder, name)
         text = None if path is None else _text(path)
         if text is None:
             continue
+        left -= len(text)
         here = posixpath.dirname(name) if is_typst(name) else home
         for read in reads(name, text):
             yield here, read

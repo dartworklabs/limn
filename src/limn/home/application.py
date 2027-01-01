@@ -3,10 +3,10 @@
 import json
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from limn.home.access_application import Callers, HomeAccess, HomeRun, OpenedBy, home_run, may_have_agents
+from limn.home.access_application import Callers, HomeAccess, HomeRun, OpenedBy, Seats, home_run, may_have_agents
 from limn.home.adding_service import PaperDesk
 from limn.home.agents_service import Agents, Codes
 from limn.home.backup_service import Backups
@@ -123,22 +123,26 @@ class Home:
     catalogue: Catalogue
     backups: Backups
     control: ControlDoor
+    agents: Agents
+    ending: threading.Event = field(default_factory=threading.Event)
 
     def handler(self) -> type[HomeHandler]:
         """The handler of the home's own port."""
         return type("HomeRunHandler", (HomeHandler,), {"web": self.web})
 
     def start(self) -> None:
-        """Start the papers' servers, open their old addresses, listen to this machine's commands and watch the clock
-        for the next backup."""
+        """Start the papers' servers, open their old addresses, listen to this machine's commands, watch the clock for the
+        next backup and the list for people who left."""
         self.desk.start()
         self.doors.settle()
         threading.Thread(target=self.doors.watch, name="limn-old-doors", daemon=True).start()
         self.control.open()
         threading.Thread(target=self.backups.watch, name="limn-backups", daemon=True).start()
+        threading.Thread(target=self.agents.watch, args=(self.ending,), name="limn-agents", daemon=True).start()
 
     def close(self) -> None:
         """End everything that was started, the papers' servers last."""
+        self.ending.set()
         self.control.close()
         self.backups.end()
         self.desk.end()
@@ -256,7 +260,10 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
     callers = Callers(run.access, can_tell(), options.opened_by)
     web = HomeWeb(
         door,
+        callers.opener,
         callers.peer,
+        callers.stranger,
+        Seats().taken,
         callers.caller,
         access.home_headers,
         facts.provider,
@@ -279,7 +286,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
 
     mover = Mover(desk, folders, asked_now, lambda: needs.now().translate(str.maketrans({" ": "-", "-": "", ":": ""})))
     control = ControlDoor(folders, Control(folders, desk, backups, restorer, mover, catalogue), needs.say)
-    return Home(options, web, desk, supervisor, summaries, doors, catalogue, backups, control)
+    return Home(options, web, desk, supervisor, summaries, doors, catalogue, backups, control, agents)
 
 
 def kept_papers(folders: Folders, papers: Papers) -> tuple[PaperId, ...]:

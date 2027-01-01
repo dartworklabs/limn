@@ -24,12 +24,16 @@ STATUS: Mapping[str, int] = {
     "crashed": 503,
 }
 
+NOBODY = (
+    "신원을 확인할 수 없는 요청입니다",
+    "로그인한 장치에서 이 서버의 주소로 여세요. 서버 컴퓨터에서는 열리지 않을 수 있습니다.",
+)
 # A reason's heading and what to do about it. {login} is filled from the refusal.
 PAGES: Mapping[str, tuple[str, str]] = {
     "not_member": ("이 서버의 명단에 없습니다: {login}", "이 서버의 소유자에게 추가해 달라고 하세요."),
-    "unauthenticated": ("신원을 확인할 수 없는 요청입니다", "로그인한 장치에서 이 서버의 주소로 여세요."),
-    "headerless": ("신원을 확인할 수 없는 요청입니다", "로그인한 장치에서 이 서버의 주소로 여세요."),
-    "loopback_agent_off": ("신원을 확인할 수 없는 요청입니다", "로그인한 장치에서 이 서버의 주소로 여세요."),
+    "unauthenticated": NOBODY,
+    "headerless": NOBODY,
+    "loopback_agent_off": NOBODY,
     "access_unreadable": (
         "들어올 수 있는 사람을 확인하지 못했습니다",
         "이 서버의 관리자에게 알리세요. 그동안 아무도 들어올 수 없습니다.",

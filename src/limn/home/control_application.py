@@ -33,7 +33,7 @@ from limn.home.moving_service import Mover
 from limn.home.papers_parse import paper_fields
 from limn.home.restore_service import PutBack, Restorer
 from limn.home.state_service import last_number
-from limn.home.values import Paper
+from limn.home.values import FolderSource, GithubSource, Paper
 from limn.platform.files import atomic_write
 from limn.platform.json_parse import is_object
 
@@ -132,7 +132,22 @@ class Control:
 
 def put_back_fields(one: PutBack) -> Json:
     """A paper that came back."""
-    return {"id": one.paper, "pins": one.pins, "kept": None if one.kept is None else str(one.kept)}
+    added = None if one.added is None else {"place": _place(one.added), "serve_args": list(one.added.serve_args)}
+    return {
+        "id": one.paper,
+        "pins": one.pins,
+        "kept": None if one.kept is None else str(one.kept),
+        "added": added,
+    }
+
+
+def _place(paper: Paper) -> str:
+    """The repository or the folder of a paper."""
+    match paper.source:
+        case GithubSource(name=name):
+            return name
+        case FolderSource(folder=folder):
+            return str(folder)
 
 
 def _refused(why: CannotDo) -> Json:
@@ -179,7 +194,7 @@ class ControlDoor:
         path.unlink(missing_ok=True)
         self._server = _Listener(str(path), Connection)
         path.chmod(0o600)
-        threading.Thread(target=self._server.serve_forever, name="limn-control", daemon=True).start()
+        threading.Thread(target=self._server.serve_forever, args=(0.1,), name="limn-control", daemon=True).start()
         atomic_write(self.folders.data / WHERE, str(path) + "\n", 0o600, settled=False)
 
     def close(self) -> None:

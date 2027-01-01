@@ -82,10 +82,11 @@ class Forwarded:
 
 @contextlib.contextmanager
 def forward(
-    socket: Path, method: str, target: str, headers: Headers, body: bytes
+    socket: Path, method: str, target: str, headers: Headers, body: bytes, patience: float = ANSWER_WAIT
 ) -> Generator[Forwarded | NotAnswering, None, None]:
     """Ask the server at socket, once and never again: a request that may have been done is not repeated here. headers are
-    the request's own (TO_PAPER) and what the home adds. AnswerLost when no answer comes back."""
+    the request's own (TO_PAPER) and what the home adds. AnswerLost when no answer comes back, or none for patience
+    seconds."""
     connection = UnixConnection(str(socket), CONNECT_WAIT)
     try:
         try:
@@ -93,7 +94,7 @@ def forward(
         except OSError:
             yield NotAnswering()
             return
-        connection.sock.settimeout(ANSWER_WAIT)
+        connection.sock.settimeout(patience)
         try:
             connection.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
             for name, value in headers:

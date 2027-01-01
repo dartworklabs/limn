@@ -24,6 +24,7 @@ from limn.web.connections import BoundedServer
 
 ALICE, BOB, CAROL = "alice@example.com", "bob@example.com", "carol@example.com"  # owner, editor, viewer
 DAVE = "dave@example.com"  # on no list
+ELSEWHERE = "100.100.1.2"  # the tailnet address of their computer, which tailscaled adds to what it hands on
 
 CHILD = textwrap.dedent(
     """
@@ -43,6 +44,7 @@ CHILD = textwrap.dedent(
             if self.path == "/_home/summary":
                 said = (state / "summary.json")
                 out = said.read_text() if said.exists() else "{}"
+                time.sleep(json.loads(out).get("hang", 0))
             elif self.path == "/_home/snapshot":
                 from limn.runtime.state_copy import copy_state
                 copy_state(state, pathlib.Path(json.loads(body)["to"]))
@@ -108,7 +110,8 @@ class Answer:
 
 
 class Bench:
-    """One home, listening on a loopback port. `root` is whether its connections count as opened by tailscaled."""
+    """One home, listening on a loopback port. `root` is whether its connections count as opened by tailscaled, `account`
+    whose they are when not."""
 
     def __init__(
         self, folder: Path, run: Path, auth: str = "tailscale", command: object = None, **more: object
@@ -121,7 +124,7 @@ class Bench:
         (self.data / "settings.json").write_text(json.dumps({"version": 1, "roots": [str(self.papers)]}))
         child = folder / "child.py"
         child.write_text(CHILD)
-        self.root = True
+        self.root, self.account = True, 12345
         self.claims: dict[str, str] = {}
         self.others: dict[str, str] = {}
         self.said: list[str] = []
@@ -143,13 +146,13 @@ class Bench:
                 name="limn",
                 version="9.9.9",
                 command=command or (lambda *args: (sys.executable, str(child), *args)),
-                opened_by=lambda _client, _ours: 0 if self.root else 12345,
+                opened_by=lambda _client, _ours: 0 if self.root else self.account,
                 **{**given, **more},
             ),
             self.needs(),
         )
         self.handler = self.home.handler()
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
         self.home.start()
 
     def needs(self) -> HomeNeeds:
@@ -193,6 +196,7 @@ class Bench:
         """One request, as tailscale serve would hand it on for login."""
         sent: dict[str, str] = {"Host": "limn.example.ts.net"}
         if login is not None:
+            sent["X-Forwarded-For"] = ELSEWHERE
             sent["Tailscale-User-Login"] = login
             sent["Tailscale-User-Name"] = login.split("@")[0].title()
         raw: bytes | None = None

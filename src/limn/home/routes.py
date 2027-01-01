@@ -24,6 +24,7 @@ from limn.home.request_parse import (
 )
 from limn.home.rules import listed_no_more, paper_of
 from limn.home.settings_parse import HomeSettings
+from limn.home.summary_parse import Summary
 from limn.home.summary_service import Summaries
 from limn.home.values import (
     Branch,
@@ -46,6 +47,7 @@ from limn.web.reply import Reply, json_reply
 
 DONE: Json = {"ok": True}
 CRASHED = Words("")
+NO_BACKUP = "핀을 백업하지 못했습니다. 이 서버의 소유자에게 알리세요."
 
 
 @dataclass(frozen=True)
@@ -118,7 +120,7 @@ class HomeAnswers:
                 "agents": len(parts.agents.seen_by(login, False)),
                 "backup": {
                     "at": backup.at,
-                    "error": None if trouble is None else trouble.words,
+                    "error": None if trouble is None else trouble.words if owns else NO_BACKUP,
                     "reason": None if trouble is None else trouble.reason,
                     "same_disk": owns and backup.same_disk,
                 },
@@ -127,15 +129,14 @@ class HomeAnswers:
 
     # ------------------------------------------------------------ papers
 
-    def _seen(self, paper: Paper, good: bool = True) -> Seen:
-        """One paper as it is now; good asks its server for a summary when the last one is too old."""
+    def _seen(self, paper: Paper, summary: Summary | None) -> Seen:
+        """One paper as it is now, with what its server last said."""
         parts = self.parts
         match parts.desk.reach(paper.id):
             case NoPaper():
                 condition = Stopped(CRASHED)
             case Starting() | Listening() | Stopped() as condition:
                 pass
-        summary = parts.summaries.of((paper.id,)).get(paper.id) if good else None
         if summary is not None:
             parts.desk.answered(paper.id)
         return Seen(paper, condition, summary, parts.desk.note(paper.id), parts.desk.is_new(paper.id))
@@ -143,8 +144,10 @@ class HomeAnswers:
     def papers(self, asked: HomeRequest) -> Reply:
         """GET /api/papers."""
         listed = self.parts.desk.listed()
-        self.parts.summaries.of([paper.id for paper in listed])  # all at once; each line below finds its own kept
-        return json_reply(papers_answer([self._seen(paper) for paper in listed], _reader(asked.principal)))
+        said = self.parts.summaries.of([paper.id for paper in listed])
+        return json_reply(
+            papers_answer([self._seen(one, said.get(one.id)) for one in listed], _reader(asked.principal))
+        )
 
     def add(self, asked: HomeRequest) -> Reply | CannotDo:
         """POST /api/papers/add."""
@@ -158,7 +161,7 @@ class HomeAnswers:
             case CannotDo():
                 return added
             case Added(paper=paper, restored=restored):
-                line = paper_answer(self._seen(paper, good=False), _reader(asked.principal))
+                line = paper_answer(self._seen(paper, None), _reader(asked.principal))
                 return json_reply({"ok": True, "paper": line, "restored": restored}, 202)
 
     def retry(self, asked: HomeRequest) -> Reply | CannotDo:
@@ -185,7 +188,8 @@ class HomeAnswers:
 
         def allow(paper: Paper) -> bool:
             """Whether this person may take it off."""
-            return reader.owns or may_remove(paper, reader, known_pins(self._seen(paper)))
+            said = self.parts.summaries.of((wanted,)).get(wanted)
+            return reader.owns or may_remove(paper, reader, known_pins(self._seen(paper, said)))
 
         return _done(self.parts.desk.remove(wanted, allow))
 

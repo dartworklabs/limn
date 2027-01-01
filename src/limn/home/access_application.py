@@ -2,13 +2,16 @@
 (docs/handbook/home.md, §들어오는 문; docs/adr/0167)."""
 
 import os
-from collections.abc import Callable
+import threading
+from collections import Counter
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from email.message import Message
 from ipaddress import ip_address
 from pathlib import Path
 
-from limn.home.peer_service import opened_by
+from limn.home.peer_service import of_this_machine, opened_by
 from limn.home.values import Login, PaperId
 from limn.runtime.config import AccessOptions, UiLang
 from limn.runtime.paths import ACCESS_FILE, PEOPLE_FILE
@@ -20,6 +23,9 @@ from limn.security.token_parse import TokenRow
 
 LOOPBACK = "127.0.0.1"
 ANOTHER = "another-account"  # the peer of a connection that no identity may be believed from
+SEATS = 32  # connections at once of one account, or address, that may not state identities
+# What a proxy adds: a home for one person is not to be put behind one.
+FORWARDED = ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "Tailscale-User-Login")
 OpenedBy = Callable[[tuple[str, int], tuple[str, int]], "int | None"]
 
 
@@ -113,35 +119,54 @@ class HomeAccess:
 
 @dataclass(frozen=True)
 class Callers:
-    """Judges who opened a connection. can_tell says whether the kernel names a connection's account, which opened_by
-    reads."""
+    """Judges who opened a connection and whose word its headers are. can_tell says whether the kernel names a
+    connection's account, which opened_by reads."""
 
     options: AccessOptions
     can_tell: bool
     opened_by: OpenedBy = opened_by
 
-    def peer(self, client: tuple[str, int], port: int) -> str:
-        """The address the identity check may judge: this machine's own for a connection whose headers may be believed.
+    def opener(self, client: tuple[str, int], port: int, stands: Callable[[], bool]) -> str:
+        """Who opened a connection: this machine's own address when its headers may be believed.
 
         tailscale: one that root opened, as tailscaled does. local: one of this very account. trusted-proxy: the
-        address itself, which the list of proxies decides about."""
+        address itself, which the list of proxies decides about. stands says whether the connection is still open."""
         match self.options.auth:
             case "tailscale":
-                wanted = (0,)
+                wanted = 0
             case "local":
-                wanted = (0, os.getuid())
+                wanted = os.getuid()
             case "trusted-proxy" | "home":
                 return client[0]
         if not self.can_tell:
             return client[0] if self.options.auth == "local" else ANOTHER
-        return LOOPBACK if self.opened_by(client, (LOOPBACK, port)) in wanted else ANOTHER
+        account = self.opened_by(client, (LOOPBACK, port))
+        return LOOPBACK if account == wanted and stands() else "%s:%s" % (ANOTHER, account)
 
-    def caller(self, peer: str, headers: Message) -> str:
+    def peer(self, opener: str, headers: Message) -> str:
+        """The address the identity check may judge for one request of a connection.
+
+        tailscaled states the machine's owner for whatever the machine itself asks by its tailnet address, so a request
+        from one of its own addresses, or from nowhere, is nobody's. Nor does a request some proxy handed on belong to
+        the one person of a local home."""
+        if opener != LOOPBACK:
+            return opener
+        match self.options.auth:
+            case "tailscale":
+                believed = not of_this_machine(_forwarded_for(headers))
+            case "local":
+                believed = all(headers.get(name) is None for name in FORWARDED)
+            case "trusted-proxy" | "home":
+                believed = True
+        return LOOPBACK if believed else ANOTHER
+
+    def stranger(self, opener: str) -> str | None:
+        """Whom the connections of one that may not state identities are counted for; None for one that may."""
+        return None if opener == LOOPBACK or self._proxy(opener) else opener
+
+    def caller(self, opener: str, headers: Message) -> str:
         """Who asks, for counting tries: the last address a proxy added, when the connection comes from one."""
-        if peer == LOOPBACK or self._proxy(peer):
-            said = (headers.get("X-Forwarded-For") or "").rpartition(",")[2].strip()
-            return said[:64] or peer
-        return peer
+        return opener if self.stranger(opener) is not None else _forwarded_for(headers)[:64] or opener
 
     def _proxy(self, peer: str) -> bool:
         """Whether this is one of the proxies."""
@@ -151,6 +176,40 @@ class Callers:
             return False
 
 
-def may_have_agents(roles: access.PeopleRoles, login: Login) -> bool:
-    """Whether a person may connect an agent: one on the list who may do more than look."""
+def _forwarded_for(headers: Message) -> str:
+    """The address the nearest proxy says the request came from, "" when it says none."""
+    return (headers.get("X-Forwarded-For") or "").rpartition(",")[2].strip()
+
+
+@dataclass
+class Seats:
+    """How many connections each stranger holds, so that nobody without an identity can hold all of them."""
+
+    most: int = SEATS
+    _guard: threading.Lock = field(default_factory=threading.Lock)
+    _held: Counter[str] = field(default_factory=Counter)
+
+    @contextmanager
+    def taken(self, who: str) -> Generator[bool]:
+        """A seat of who for the block; False when they hold as many as they may."""
+        with self._guard:
+            free = self._held[who] < self.most
+            self._held[who] += free
+        try:
+            yield free
+        finally:
+            with self._guard:
+                self._held[who] -= free
+                if not self._held[who]:
+                    del self._held[who]
+
+
+def may_have_agents(roles: access.PeopleRoles, login: Login) -> bool | None:
+    """Whether a person may connect an agent: one on the list who may do more than look. None while the list cannot be
+    used."""
+    match roles:
+        case people_store.PeopleUnreadable():
+            return None
+        case Mapping():
+            pass
     return access.is_member(roles, login) and access.person_role(roles, login) != "viewer"

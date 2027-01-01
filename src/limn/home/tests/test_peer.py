@@ -3,11 +3,12 @@
 import os
 import socket
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
-from limn.home.peer_service import opened_by
+from limn.home.peer_service import of_this_machine, opened_by, still_stands
 
 ROW = "   1: 0100007F:%04X 0100007F:%04X %s 00000000:00000000 00:00000000 00000000 %5d        0 %s 1 0 20 4 30 10 -1\n"
 needs_table = pytest.mark.skipif(not Path("/proc/net/tcp").exists(), reason="this kernel lists no connections")
@@ -30,6 +31,37 @@ def test_a_connection_of_this_account_is_its_own() -> None:
             assert opened_by(peer, ours.getsockname()) == os.getuid()
             client.close()
             assert opened_by(peer, ours.getsockname()) is None
+
+
+@needs_table
+def test_a_connection_whose_client_left_no_longer_stands() -> None:
+    """Its port may be another account's by now, and the table would then name that one."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        client = socket.create_connection(server.getsockname())
+        ours, _peer = server.accept()
+        with ours:
+            assert still_stands(ours)
+            client.sendall(b"GET / HTTP/1.1\r\n")
+            client.close()
+            deadline = time.monotonic() + 5
+            while still_stands(ours):
+                assert time.monotonic() < deadline
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "127.9.9.9", "::1", "", "nonsense", "1.2.3.4.5", "::1%lo"])
+def test_what_comes_from_this_machine_or_nowhere_is_its_own(address: str) -> None:
+    """What is no address is believed no more than the machine's own."""
+    assert of_this_machine(address)
+
+
+def test_an_address_elsewhere_is_not_this_machine_s() -> None:
+    """One kept for documentation, which no machine has."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as asking:
+        try:
+            asking.connect(("192.0.2.7", 9))
+        except OSError:
+            pytest.skip("this machine has no way out, so nobody is believed")
+    assert not of_this_machine("192.0.2.7")
 
 
 @pytest.mark.skipif(sys.byteorder != "little", reason="the rows are written for a little-endian machine")

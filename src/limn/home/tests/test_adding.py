@@ -217,6 +217,28 @@ def test_a_fetch_that_fails_leaves_the_paper_open_and_says_so(home: Bench, githu
     assert home.get("/p/%s/x" % paper).status == 200
 
 
+def test_no_filter_runs_over_what_was_fetched(
+    home: Bench, github: FakeGithub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git LFS would fetch files of any size from any address the repository names; its pointers stay as they are."""
+    ran = tmp_path / "ran"
+    settings = tmp_path / "gitconfig"
+    settings.write_text('[filter "lfs"]\n\tsmudge = touch %s && cat\n\tclean = cat\n\trequired = true\n' % ran)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(settings))
+    github.make(
+        13, "example/big", {"main.tex": TEX % "Big", ".gitattributes": "*.bin filter=lfs\n", "a.bin": "pointer"}
+    )
+    listed(home)
+    added = home.post("/api/papers/add", {"source": "github", "repository": 13, "main": "main.tex"}).json
+    paper = added["paper"]["id"]
+    assert settled(home, paper)["answering"]
+    checkout = home.data / "papers" / paper / "checkout"
+    assert (checkout / "a.bin").read_text() == "pointer"
+    (checkout / "a.bin").unlink()
+    subprocess.run(["git", "checkout", "-q", "."], cwd=checkout, check=True, timeout=30)
+    assert not ran.exists()
+
+
 def test_a_manuscript_another_server_has_is_not_added(home: Bench) -> None:
     """Two servers of one manuscript split its pins: the repository's own word, and this account's other instances."""
     listed(home)
@@ -389,6 +411,16 @@ def test_a_paper_whose_server_keeps_dying_is_started_by_a_person(home: Bench) ->
     line = home.line(paper)
     assert (line["stopped"], line["reason"], line["can"]["restart"]) == (True, "crashed", True)
     assert home.post("/api/papers/%s/restart" % paper, login=BOB).status == 200
+    until(lambda: home.line(paper)["answering"])
+
+
+def test_a_paper_is_started_again_once_however_often_it_is_asked_for(home: Bench) -> None:
+    """Every press would end the server that the one before it is waiting for."""
+    paper = home.add("heat")
+    with home.home.desk.apart(paper):
+        answers = [home.post("/api/papers/%s/restart" % paper, login=BOB) for _ in range(3)]
+        home.home.desk.begin(paper)
+    assert [(one.status, one.json.get("reason")) for one in answers] == [(200, None), (409, "busy"), (409, "busy")]
     until(lambda: home.line(paper)["answering"])
 
 

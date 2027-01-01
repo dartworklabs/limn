@@ -10,7 +10,7 @@ import pytest
 from limn.home.agents_service import AT_ONCE, GOOD_FOR, NOT_GOOD, TOO_FAST, TOO_MANY, WRONG_MOST, Codes
 from limn.home.values import Login
 
-from helpers_papers_home import ALICE, BOB, CAROL, Bench, bench
+from helpers_papers_home import ALICE, BOB, CAROL, Bench, bench, until
 
 WHO = Login(BOB)
 
@@ -152,6 +152,29 @@ def test_who_leaves_takes_their_agents_and_codes_along(home: Bench) -> None:
     people(home, alice="owner")
     assert home.get("/api/home", None, headers=bearer).status == 401
     assert home.post("/api/agents/redeem", {"code": other, "device": "x"}, login=None).status == 403
+
+
+def test_who_comes_back_starts_without_their_old_agents(home: Bench) -> None:
+    """A token that was lost with its owner's leave is not good again on the day they return. Those without an owner, and
+    everyone's while the list cannot be read, stay."""
+    left, stays = connect(home, BOB), connect(home, ALICE)
+    path = home.data / "access" / "people.json"
+    good = path.read_text()
+
+    def held() -> set[str]:
+        """The tokens there are."""
+        return {row["id"] for row in json.loads((home.data / "access" / "tokens.json").read_text())["tokens"]}
+
+    path.write_text("{")
+    home.home.agents.end_those_of_who_left()
+    assert held() == {left["id"], stays["id"]}
+    people(home, alice="owner")
+    until(lambda: held() == {stays["id"]})
+    path.write_text(good)
+    bearer = {"Authorization": "Bearer " + left["token"]}
+    assert home.get("/api/home", None, headers=bearer).status == 401
+    audit = home.data / "access" / "audit.jsonl"
+    until(lambda: '"login": "limn-home"' in audit.read_text())
 
 
 def test_a_request_for_a_token_says_little_when_it_fails(home: Bench) -> None:

@@ -1,5 +1,9 @@
 """What a manuscript's text says of itself: whether it is a main file, its title, and the files it reads beside its own
-folder. Plain reading of the source, without running TeX: what it cannot tell, a person is asked."""
+folder. Plain reading of the source, without running TeX: what it cannot tell, a person is asked.
+
+Whoever pushes to a repository writes these texts, and Python holds every thread while a pattern runs. So no pattern
+here looks at one stretch again and again: blanks are taken by one \\s* between two other characters, and what stands in
+brackets has a length."""
 
 import posixpath
 import re
@@ -11,7 +15,7 @@ from limn.home.values import BuildRoot, MainFile, Title
 MAIN_NAMES = ("main", "paper", "manuscript", "ms")
 COMMENT = re.compile(r"(\\\\|\\%)|%[^\n]*")
 TITLE_MAX = 300
-TITLE = re.compile(r"\\(?:title|Title)\b\s*(?:\[[^\]]*\])?\s*\{")
+TITLE = re.compile(r"\\(?:title|Title)\b\s*(?:\[[^\]]{0,400}\]\s*)?\{")
 # Commands that are no part of the title's words, with what they hold.
 ASIDE = re.compile(
     r"\\(?:thanks|footnote|tnoteref|tnotetext|label|vspace|hspace|fontsize|thanksref)\*?\s*(?:\[[^\]]*\])?\{[^{}]*\}"
@@ -23,9 +27,11 @@ TYPST_TITLE = re.compile(r'\btitle\s*:\s*(?:"((?:[^"\\]|\\.)*)"|\[([^\[\]]*)\])'
 READS = re.compile(
     r"\\(?:input|include|subfile|includegraphics|includepdf|bibliography|addbibresource|lstinputlisting|graphicspath"
     r"|InputIfFileExists|import|subimport|bibliographystyle|usepackage|documentclass|verbatiminput)\*?\s*"
-    r"(?:\[[^\]]*\]\s*)?\{(\{?[^{}]*(?:\}\s*\{[^{}]*)*)\}?\}"
+    r"(?:\[[^\]]{0,400}\]\s*)?\{(\{?[^{}]*(?:\}\s*\{[^{}]*)*)\}?\}"
 )
-TYPST_READS = re.compile(r'(?:#?(?:include|import|image|read|bibliography|csv|json|yaml|toml)\s*\(?\s*)"([^"\n]+)"')
+TYPST_READS = re.compile(
+    r'(?:#?(?:include|import|image|read|bibliography|csv|json|yaml|toml)\s*(?:\(\s*)?)"([^"\n]{1,1000})"'
+)
 
 
 def is_typst(name: str) -> bool:

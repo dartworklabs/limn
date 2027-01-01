@@ -98,6 +98,8 @@ class PaperDesk:
     _guard: threading.Lock = field(default_factory=threading.Lock)
     _locks: dict[PaperId, threading.Lock] = field(default_factory=dict)
     _fetching: set[PaperId] = field(default_factory=set)
+    _restarting: set[PaperId] = field(default_factory=set)
+    _beginning: set[PaperId] = field(default_factory=set)
     _notes: dict[PaperId, CannotDo] = field(default_factory=dict)
     _new: set[PaperId] = field(default_factory=set)
 
@@ -123,7 +125,7 @@ class PaperDesk:
             case Failed(words=words):
                 return Stopped(words)
             case Ready() | Removed():
-                return self.supervisor.condition(wanted)
+                return Starting() if wanted in self._beginning else self.supervisor.condition(wanted)
 
     def note(self, wanted: PaperId) -> CannotDo | None:
         """Why the last fetching of a paper again came to nothing."""
@@ -147,9 +149,19 @@ class PaperDesk:
                 case Connecting():
                     self._later(self._connect, paper.id)
                 case Ready():
-                    self.supervisor.start(self._titled(paper))
+                    self._beginning.add(paper.id)
+                    self._later(self._begin, paper.id)
                 case Failed() | Removed():
                     pass
+
+    def _begin(self, wanted: PaperId) -> None:
+        """Start a paper's server. The home answers meanwhile: what a repository holds is read for the title first."""
+        try:
+            paper = self.paper(wanted)
+            if paper is not None and not self._ending.is_set():
+                self.supervisor.start(self._titled(paper))
+        finally:
+            self._beginning.discard(wanted)
 
     def end(self) -> None:
         """Stop fetching. What was half done begins anew at the next start."""
@@ -412,9 +424,8 @@ class PaperDesk:
             return GONE
         if fetch:
             self._later(self._connect, wanted, build_root is None)
-        else:
-            self._later(self._restart, wanted)
-        return None
+            return None
+        return self._restart_once(wanted)
 
     def restart(self, wanted: PaperId) -> CannotDo | None:
         """Start a paper's server anew."""
@@ -423,13 +434,25 @@ class PaperDesk:
             return GONE
         if type(paper.standing) is not Ready:
             return BUSY
+        return self._restart_once(wanted)
+
+    def _restart_once(self, wanted: PaperId) -> CannotDo | None:
+        """Start the server anew when its turn comes, unless that is going to happen already."""
+        with self._guard:
+            if wanted in self._restarting:
+                return BUSY
+            self._restarting.add(wanted)
         self._later(self._restart, wanted)
         return None
 
     def _restart(self, wanted: PaperId) -> None:
         """End the server and start it."""
-        if (paper := self.paper(wanted)) is not None:
-            self.supervisor.restart(self._titled(paper))
+        try:
+            if (paper := self.paper(wanted)) is not None:
+                self.supervisor.restart(self._titled(paper))
+        finally:
+            with self._guard:
+                self._restarting.discard(wanted)
 
     def refetch(self, wanted: PaperId) -> CannotDo | None:
         """Fetch a repository anew, whose history no longer follows the one here. The paper stays open meanwhile."""

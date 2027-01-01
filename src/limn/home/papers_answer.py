@@ -19,6 +19,7 @@ NOT_FOLLOWED: Mapping[str, tuple[str, str]] = {
     "no_upstream": ("repository_not_found", "연결된 브랜치를 저장소에서 찾을 수 없습니다."),
 }
 HELD_UP = ("sync_blocked", "새 내용을 가져오지 못하고 있습니다.")
+STOPPED = "이 논문의 서버가 멈췄습니다. 자세한 이유는 소유자에게 보입니다."
 NO_PDF = "PDF를 만들지 못했습니다: %s"
 
 
@@ -57,8 +58,9 @@ def _trouble(reason: str | None, words: str | None) -> Json:
     return {"reason": reason, "error": words}
 
 
-def _standing(seen: Seen) -> Json:
-    """state, step, answering, stopped and why. A paper that never had a PDF and whose build failed is one that could not
+def _standing(seen: Seen, owns: bool) -> Json:
+    """state, step, answering, stopped and why. Why a server stopped is in its own words, which name files of this
+    machine, so an owner alone reads them. A paper that never had a PDF and whose build failed is one that could not
     be connected: the person who added it has to do something."""
     fixed: Json = {"step": None, "answering": False, "starting": False, "stopped": False, **_trouble(None, None)}
     match seen.paper.standing:
@@ -70,7 +72,7 @@ def _standing(seen: Seen) -> Json:
             pass
     match seen.condition:
         case Stopped(words=words):
-            return {**fixed, "state": "ready", "stopped": True, **_trouble("crashed", words or "꺼져 있습니다.")}
+            return {**fixed, "state": "ready", "stopped": True, **_trouble("crashed", (owns and words) or STOPPED)}
         case Starting():
             starting = True
         case Listening():
@@ -113,7 +115,7 @@ def known_pins(seen: Seen) -> int | None:
 def paper_answer(seen: Seen, reader: Reader) -> Json:
     """One line of the list."""
     paper, summary = seen.paper, seen.summary
-    standing = _standing(seen)
+    standing = _standing(seen, reader.owns)
     url = "/p/%s/" % paper.id
     fetched = type(paper.source) is GithubSource and type(paper.standing) is Ready
     return {

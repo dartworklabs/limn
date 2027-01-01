@@ -2,14 +2,17 @@
 home's own routes answers, or the paper's server does."""
 
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 from email.message import Message
 from typing import ClassVar, TypeAlias
 from urllib.parse import urlparse
 
+from limn.home.agents_service import TOO_FAST
 from limn.home.contracts import CannotDo, Listening, NoPaper, Reach, Starting, Stopped
 from limn.home.forward_service import TO_PAPER, AnswerLost, Forwarded, NotAnswering, forward
+from limn.home.papers_answer import STOPPED
+from limn.home.peer_service import part_with, still_stands
 from limn.home.refusal_answer import AGAIN, refusal_of, refusal_page
 from limn.home.target_parse import HomePath, Nowhere, PaperPath, PaperWithoutSlash, target_of
 from limn.home.values import PaperId, ReasonCode, Words
@@ -27,6 +30,8 @@ from limn.web.reply import Reply, json_reply
 
 KNOWN_PEER = "127.0.0.1"  # how the identity check names a connection whose headers it may believe
 NO_PATH = "없는 경로입니다: %s"
+LEAVE = 2.0  # seconds a client who was turned away has to take its answer
+CODE_MOST = 4096  # bytes of a request that brings a code
 
 
 @dataclass(frozen=True)
@@ -86,13 +91,18 @@ def editors(principal: Principal) -> None:
 
 @dataclass(frozen=True)
 class HomeWeb:
-    """What answers at a home's doors. door gives the checks for one paper's requests, or for the home's own; peer judges
-    who opened the connection to a port; caller names who asks without an identity; home_headers states a person to a paper's
+    """What answers at a home's doors. door gives the checks for one paper's requests, or for the home's own; opener judges
+    who opened the connection to a port, given whether it still stands, and peer whose word one request of it is; stranger
+    names whom a connection without that trust counts for, and seat holds one of the few each of them has; caller names who
+    asks without an identity; home_headers states a person to a paper's
     server; files answers the page's own files; address_of gives a paper's address, None while the home's is not
     known."""
 
     door: Callable[[PaperId | None], Front]
-    peer: Callable[[tuple[str, int], int], str]
+    opener: Callable[[tuple[str, int], int, Callable[[], bool]], str]
+    peer: Callable[[str, Message], str]
+    stranger: Callable[[str], str | None]
+    seat: Callable[[str], AbstractContextManager[bool]]
     caller: Callable[[str, Message], str]
     home_headers: Callable[[Actor], dict[str, str]]
     provider: AuthProvider
@@ -116,7 +126,9 @@ class HomeHandler(GuardedHandler):
     only: ClassVar[PaperId | None] = None
     close_connection: bool
     _answered: bool
+    _unread: bool
     _believed: bool = False  # whether this connection was opened by who may state identities
+    _turned_away: bool = False  # whether its last request was refused before its body was read
     _retry: bool = False  # whether the answer being sent asks to come back (reset once sent)
 
     def _front(self) -> Front:
@@ -127,17 +139,56 @@ class HomeHandler(GuardedHandler):
             case HomePath() | Nowhere():
                 return self.web.door(self.only)
 
-    def _peer(self) -> str:
-        """Who opened the connection, asked of the kernel once it has been answered well."""
+    def handle(self) -> None:
+        """Serve the connection. One that may not state identities needs a seat, of which each account or address has a
+        few: whoever is nobody here could otherwise hold every connection of the home."""
+        stranger = self.web.stranger(self._opener())
+        if stranger is None:
+            super().handle()
+            return
+        with self.web.seat(stranger) as seated:
+            if seated:
+                super().handle()
+
+    def _opener(self) -> str:
+        """Who opened the connection, asked of the kernel until it has been answered well."""
         if self._believed:
             return KNOWN_PEER
         match self.server:
             case Server(server_port=port):
-                peer = self.web.peer((self.client_address[0], self.client_address[1]), port)
+                client = (self.client_address[0], self.client_address[1])
+                opener = self.web.opener(client, port, lambda: still_stands(self.connection))
             case object():
-                peer = self.client_address[0]
-        self._believed = peer == KNOWN_PEER
-        return peer
+                opener = self.client_address[0]
+        self._believed = opener == KNOWN_PEER
+        return opener
+
+    def _peer(self) -> str:
+        """Whose word this request is."""
+        return self.web.peer(self._opener(), self.headers)
+
+    def _guard(self) -> Principal | None:
+        """Admit who asks. Who may not come in is told so before the body is read, and the connection ends: a body that
+        comes slowly would hold it."""
+        if self.headers.get("Content-Length") is not None:
+            self._unread = self._turned_away = True
+            try:
+                self._check_origin()
+                guards = self._front().guards
+                principal = guards.identify(self.headers, self._peer())
+                guards.admit(principal, self.headers.get("Host"), self.headers)
+            except HTTPError:
+                self.close_connection = True
+                raise
+            self._turned_away = False
+        return super()._guard()
+
+    def _discard_body(self) -> None:
+        """Take what a client still sends of a refused body; from one that was turned away, for a moment only."""
+        if not self._turned_away:
+            super()._discard_body()
+            return
+        part_with(self.connection, LEAVE)
 
     def _wants_page(self) -> bool:
         """Whether a browser opens the list or a paper, and so reads a page better than JSON."""
@@ -226,10 +277,16 @@ class HomeHandler(GuardedHandler):
 
     def _redeem(self, work: ExitStack) -> None:
         """Change a code for a token. The code is all that is asked: who holds it has no identity here yet."""
-        self._read_raw()
+        self._unread = self._turned_away = self.close_connection = True
         self._check_origin()
+        size = self.headers.get("Content-Length") or ""
+        if len(size) > 4 or (size.isdigit() and int(size) > CODE_MOST):
+            raise HTTPError(413, "요청 본문이 너무 큽니다.", reason="body_too_large")
+        caller = self.web.caller(self._opener(), self.headers)
+        if not work.enter_context(self.web.seat("code:" + caller)):
+            raise refusal_of(TOO_FAST)
+        self._read_raw()
         work.enter_context(self.web.activity.request(renew=False))
-        caller = self.web.caller(self._peer(), self.headers)
         self._reply(self.web.redeem(self._body(), caller, self.headers.get("Host") or ""))
 
     def _reply(self, answer: Reply | CannotDo) -> None:
@@ -287,7 +344,8 @@ class HomeHandler(GuardedHandler):
             case Starting():
                 raise self._not_now()
             case Stopped(words=words):
-                raise refusal_of(CannotDo(ReasonCode("crashed"), Words(words or "이 논문의 서버가 꺼져 있습니다.")))
+                said = words if principal.role == "owner" else Words("")
+                raise refusal_of(CannotDo(ReasonCode("crashed"), Words(said or STOPPED)))
             case Listening(socket=socket):
                 pass
         self._count(work, principal, asked)

@@ -11,6 +11,9 @@ from limn.home.values import PaperId
 
 PAPER_PATH = re.compile(r"/p/([a-z0-9-]{1,40})(/.*)?", re.DOTALL)
 INSIDE = "/_home/"  # what only the home itself asks of a paper's server (limn.web.home_handler)
+DOUBTFUL = re.compile(
+    r"(?:^|/)(?:\.|%2e){1,2}(?:/|$)|//|%2f|%5c|%00|\\", re.IGNORECASE
+)  # two programs may read it in two ways
 PLAIN = "".join(chr(code) for code in range(0x21, 0x7F))
 
 
@@ -69,7 +72,7 @@ def target_of(sent: str, only: PaperId | None = None) -> Target:
 
 
 def _below(paper: PaperId, path: str, query: str) -> PaperPath | Nowhere:
-    """A path of the paper, unless it is one only the home asks for, or reads as another server's address."""
-    if path.startswith(("//", INSIDE)) or path == INSIDE.rstrip("/"):
+    """A path of the paper, unless it is one only the home asks for, or one that two programs may read differently."""
+    if path.startswith(INSIDE) or path == INSIDE.rstrip("/") or DOUBTFUL.search(path) is not None:
         return Nowhere()
     return PaperPath(paper, path, query)

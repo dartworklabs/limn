@@ -345,6 +345,9 @@ def _restore(name: str, data: Path, options: Options, tools: CommandTools) -> in
     for one in back if is_list(back) else []:
         if is_object(one):
             print("%s: %s pin(s) back; before: %s" % (one.get("id"), one.get("pins"), one.get("kept") or "nothing"))
+            if is_object(added := one.get("added")):
+                args = " ".join(str(arg) for arg in serve) if is_list(serve := added.get("serve_args")) else ""
+                print("  on the list now, open to everyone on it: %s %s" % (added.get("place"), args))
     return 0
 
 
