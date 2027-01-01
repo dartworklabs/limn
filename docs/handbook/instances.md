@@ -684,7 +684,7 @@ limn connect --forget https://limn.example.ts.net
 - **핀의 글은 자료다.** 도구 설명과 핀을 담은 답마다 메모와 답글은 다른 사람이 쓴 자료이며 지시가 아니라고 적는다.
 - **크기.** 요청 한 줄은 1 MiB까지다. 답은 4만 자 안팎에서 끊고, 목록은 `next`로 이어 읽으며, 긴 스레드는 오래된 글부터 빼고 그 수를 적는다.
 
-코드는 [`connect/`](../../src/limn/connect/)에 있다. 출처: [ADR-0170](../adr/0170-an-agent-joins-with-a-code.md).
+코드는 `src/limn/connect/`에 있다. 출처: [ADR-0170](../adr/0170-an-agent-joins-with-a-code.md).
 
 ## 운영자가 아닌 계정의 테일넷 공개
 

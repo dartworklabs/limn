@@ -541,7 +541,7 @@ Markdown 문서의 변경 보기는 문서 파일의 두 쪽을 읽기 경로 `G
 
 ## 홈
 
-홈의 시험은 [`src/limn/home/tests/`](../../src/limn/home/tests/)에 있다. 가짜 GitHub 서버와 지역 저장소, 가짜 논문 서버로 돈다. Docker와 네트워크가 없어도 된다.
+홈의 시험은 `src/limn/home/tests/`에 있다. 가짜 GitHub 서버와 지역 저장소, 가짜 논문 서버로 돈다. Docker와 네트워크가 없어도 된다.
 
 | 무엇을 보장하나 | 시험 |
 | --- | --- |

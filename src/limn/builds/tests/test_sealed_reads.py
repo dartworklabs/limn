@@ -22,7 +22,7 @@ from limn.runtime.documents import Doc
 
 from helpers import MINI_PDF, Base, blank_png, figure_map, map_bytes, ps, req, split_resp
 
-SECRET = "a sentence of another paper"
+OTHERS_WORDS = "a sentence of another paper"
 
 
 class LinkedOut(Base):
@@ -33,7 +33,7 @@ class LinkedOut(Base):
         super().setUp()
         self.other = self.src.parent / "other"
         (self.other / "out").mkdir(parents=True)
-        (self.other / "data.txt").write_text(SECRET, encoding="utf-8")
+        (self.other / "data.txt").write_text(OTHERS_WORDS, encoding="utf-8")
         (self.other / "plot.png").write_bytes(blank_png(3, 2))
         (self.other / "out" / "all.pdf").write_bytes(MINI_PDF)
         (self.other / "out" / "all.json").write_bytes(map_bytes(figure_map(MINI_PDF) | {"pdf": "all.pdf"}))
@@ -91,12 +91,12 @@ class LinkedOut(Base):
         self.links("data.txt")
         seen = self.snapshot("typst", "paper.typ")
         self.assertEqual(seen["own.txt"], b"own")
-        self.assertNotIn(SECRET.encode(), b"".join(seen.values()))
+        self.assertNotIn(OTHERS_WORDS.encode(), b"".join(seen.values()))
 
     def test_a_word_document_or_a_font_of_another_paper_is_not_drawn(self):
         """The fonts beside a document are read for it; the folder or one of them may be a link."""
         (self.src / "a.docx").write_bytes(b"own")
-        (self.other / "x.ttf").write_text(SECRET, encoding="utf-8")
+        (self.other / "x.ttf").write_text(OTHERS_WORDS, encoding="utf-8")
         (self.src / "fonts").mkdir()
         (self.src / "fonts" / "x.ttf").symlink_to(self.other / "x.ttf")
         self.assertEqual(self.snapshot("word", "a.docx"), {"a.docx": b"own"})
