@@ -1,0 +1,93 @@
+<!doctype html><html lang="ko" data-theme="light"><head><meta charset="utf-8">
+<script>
+// Before the first paint: the theme and the language this browser chose in a paper's viewer (pinPrefs, limnLang).
+(function(){var root=document.documentElement,prefs=null,theme,lang=null;
+ try{prefs=JSON.parse(localStorage.getItem('pinPrefs')||'null');}catch(e){}
+ theme=prefs&&typeof prefs==='object'&&prefs.theme||'light';
+ if(theme==='system'){theme=window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';}
+ root.setAttribute('data-theme',theme==='light'?'light':'dark');
+ try{lang=new URLSearchParams(location.search).get('lang');}catch(e){}
+ if(lang==='ko'||lang==='en'){try{localStorage.setItem('limnLang',lang);}catch(e){}}
+ else{try{lang=localStorage.getItem('limnLang');}catch(e){lang=null;}}
+ if(lang!=='ko'&&lang!=='en'){lang='__UI_LANG__';}
+ if(lang!=='ko'&&lang!=='en'){lang=String(navigator.language||'').toLowerCase().indexOf('ko')===0?'ko':'en';}
+ root.setAttribute('lang',lang);
+ if(lang==='en'){root.setAttribute('data-words','wait');}})();
+</script>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Limn</title>
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/vendor/pretendard/pretendard.css?v=__PRETENDARD_VERSION__">
+<link rel="stylesheet" href="/home.css?v=__HOME_CSS_KEY__">
+</head><body>
+<svg class="sprite" aria-hidden="true">
+<symbol id="i-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+<symbol id="i-circle-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+<symbol id="i-ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+<symbol id="i-git-branch" viewBox="0 0 24 24"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol>
+<symbol id="i-triangle-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+</svg>
+<header class="bar"><svg class="wordmark" role="img" aria-label="Limn" viewBox="70 -740 1820 740"><g fill="currentColor"><g transform="translate(0 0)"><path d="M70 0H190V-679Q190 -705 173.5 -722.5Q157 -740 131 -740Q105 -740 87.5 -722.5Q70 -705 70 -679Z"/></g><g transform="translate(259 0)"><path d="M70 0H190V-474Q190 -500 173 -517.5Q156 -535 130 -535Q104 -535 87 -517.5Q70 -500 70 -474Z"/></g><g transform="translate(513 0)"><path d="M65 0H185V-315Q185 -376 209.3 -405.5Q232.1 -433.2 277 -434.9Q321.2 -433.2 344 -405.5Q368.3 -376 368.3 -315V0H488.3V-315Q488.3 -376 512.6 -405.5Q535.4 -433.2 580.3 -434.9Q624.5 -433.2 647.3 -405.5Q671.6 -376 671.6 -315V0H791.6V-315Q791.6 -421 738.9 -483Q686.3 -545 586.4 -545Q585.9 -545 585.4 -545Q584.9 -545 584.4 -545Q583.9 -545 583.4 -545Q582.9 -545 582.4 -545Q581.9 -545 581.4 -545Q580.9 -545 580.4 -545Q579.9 -545 579.4 -545Q578.9 -545 578.4 -545Q577.9 -545 577.4 -545Q576.9 -545 576.4 -545Q575.9 -545 575.4 -545Q574.9 -545 574.4 -545Q481 -545 428.6 -490.9Q376.5 -545 283.1 -545Q282.6 -545 282.1 -545Q281.6 -545 281.1 -545Q280.6 -545 280.1 -545Q279.6 -545 279.1 -545Q278.6 -545 278.1 -545Q277.6 -545 277.1 -545Q276.6 -545 276.1 -545Q275.6 -545 275.1 -545Q274.6 -545 274.1 -545Q273.6 -545 273.1 -545Q272.6 -545 272.1 -545Q271.6 -545 271.1 -545Q171.2 -545 118.1 -483Q65 -421 65 -315Z"/></g><g transform="translate(1359 0)"><path d="M65 0H185V-315Q185 -376 212 -405.5Q238.8 -434.7 293 -435Q293.2 -435 293.5 -435V-435Q293.7 -435 294 -435V-435Q294.2 -435 294.5 -435V-435Q294.7 -435 295 -435V-435Q295.2 -435 295.5 -435V-435Q295.7 -435 296 -435V-435Q296.2 -435 296.5 -435V-435Q296.7 -435 297 -435V-435Q297.2 -435 297.5 -435V-435Q297.7 -435 298 -435V-435Q298.2 -435 298.5 -435V-435Q298.7 -435 299 -435V-435Q299.2 -435 299.5 -435V-435Q299.7 -435 300 -435V-435Q300.2 -435 300.5 -435V-435Q300.7 -435 301 -435V-435Q301.2 -435 301.5 -435V-435Q301.7 -435 302 -435V-435Q302.2 -435 302.5 -435Q302.8 -435 303 -435Q357 -435 384 -405.5Q411 -376 411 -315V0H531V-315Q531 -421 472.5 -483Q414 -545 303 -545H294L293.5 -545L293 -545Q182.7 -544.7 124 -483Q65 -421 65 -315Z"/></g></g><circle cx="389" cy="-661.5" r="78.5" class="pin-dot"/></svg><span class="gap"></span>
+<button id="connect-open" aria-haspopup="dialog" aria-label="에이전트 연결" hidden><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg><span class="wide">에이전트 연결</span></button>
+<div class="drop"><button id="account-open" class="round" aria-label="내 계정" aria-expanded="false" aria-controls="account" hidden></button>
+<div id="account" class="panel" role="group" aria-label="내 계정" hidden>
+<p class="who"><strong id="account-name" translate="no"></strong><span id="account-login" translate="no"></span><span id="account-role"></span></p>
+<div class="line"><span id="lang-name">언어</span><div class="seg" id="lang" role="group" aria-labelledby="lang-name" translate="no"><button data-lang="ko" lang="ko">한국어</button><button data-lang="en" lang="en">English</button></div></div>
+<a id="access" hidden>접근 관리</a><p id="access-none" class="hint" hidden>접근 관리는 논문을 하나 연결한 뒤에 열 수 있습니다.</p>
+</div></div>
+</header>
+<p id="link-state" class="link-state" role="status"></p>
+<main id="home">
+<div class="head"><h1 id="home-title" tabindex="-1">논문</h1><button id="add-open" class="primary" aria-haspopup="dialog" hidden><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>논문 추가</span></button></div>
+<div id="tools" class="tools" hidden><div class="seg" id="filter" role="group" aria-label="논문 거르기"><button data-filter="all" aria-pressed="true">전체</button><button data-filter="review" aria-pressed="false"><span>내가 확인할 것</span><span id="review-count" class="num"></span></button></div>
+<label class="find"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input id="find" type="search" placeholder="제목이나 저장소" aria-label="논문 찾기" autocomplete="off" spellcheck="false"></label></div>
+<ul id="list" class="list" aria-label="논문"></ul>
+<div id="blank" class="blank" hidden></div>
+<footer id="backup" class="backup" hidden></footer>
+<p id="list-state" class="unseen" role="status"></p>
+</main>
+<main id="refused" class="refused" hidden><h1 id="refused-title" tabindex="-1"></h1><p id="refused-text"></p><button id="refused-again">다시 시도</button></main>
+
+<dialog id="add" class="full" aria-labelledby="add-title">
+<div class="bar"><button id="add-back"><svg class="ic" aria-hidden="true"><use href="#i-chevron-left"/></svg><span>논문</span></button></div>
+<div class="add" id="add-form"><h1 id="add-title" tabindex="-1">논문 추가</h1><div id="add-none"></div>
+<div id="add-choices"><div class="seg even" id="add-source" role="group" aria-label="원고가 있는 곳"><button data-source="github">GitHub 저장소</button><button data-source="folder">이 서버의 폴더</button></div>
+<label class="find"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input id="add-find" type="search" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<div id="add-problems" class="notes"></div>
+<div id="add-places" class="box" role="radiogroup"></div>
+<div id="add-main" hidden><h2 id="add-main-title">원고 파일</h2><div id="add-mains"></div>
+<div id="add-path" hidden><label for="add-typed">원고 파일의 경로</label><input id="add-typed" type="text" placeholder="paper/main.tex" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="add-path-hint"><p id="add-path-hint" class="hint">저장소 맨 위에서부터 적습니다. .tex나 .typ 파일이어야 합니다.</p></div>
+<div id="add-says"></div></div>
+<p id="add-trouble" class="trouble" role="alert"></p>
+<div class="act"><button id="add-cancel">취소</button><button id="add-go" class="primary" disabled>추가</button></div></div></div>
+<div class="progress" id="add-progress" hidden></div>
+<p class="unseen" id="add-state" role="status"></p><p class="toast" role="status"></p>
+</dialog>
+
+<dialog id="connect" class="card" aria-labelledby="connect-title">
+<div class="card-head"><h2 id="connect-title" tabindex="-1">에이전트 연결</h2><button id="connect-close" class="square" aria-label="닫기"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+<p>에이전트를 쓰는 컴퓨터에서 한 번만 실행하세요. 그다음부터는 어느 폴더에서든 핀을 읽고 답할 수 있습니다.</p>
+<div class="seg" id="connect-how" role="group" aria-label="연결 방법"><button data-how="skill" aria-pressed="true">스킬</button><button data-how="mcp" aria-pressed="false">MCP</button></div>
+<div class="code"><code id="connect-command" translate="no" tabindex="0" aria-label="연결 명령"></code><button id="connect-copy" disabled><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span>복사</span></button></div>
+<div class="line"><span id="connect-left" class="hint num"></span><button id="connect-new">새 코드</button></div>
+<p id="connect-trouble" class="trouble" role="alert"></p>
+<div id="connect-agents"></div>
+<p class="unseen" id="connect-state" role="status"></p><p class="toast" role="status"></p>
+</dialog>
+
+<dialog id="ask" class="card small" role="alertdialog" aria-labelledby="ask-title" aria-describedby="ask-text">
+<h2 id="ask-title"></h2><p id="ask-text"></p><div class="act"><button id="ask-no">취소</button><button id="ask-yes" class="danger"></button></div>
+</dialog>
+<p id="toast" class="toast" role="status"></p>
+<script>
+import('/home.js?v=__HOME_JS_KEY__').catch(function(){document.documentElement.removeAttribute('data-words');});
+</script>
+</body></html>

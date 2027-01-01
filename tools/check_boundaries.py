@@ -17,6 +17,7 @@ CAPABILITIES = {
     "builds",
     "collaboration",
     "documents",
+    "home",
     "paragraph_edit",
     "pins",
     "revisions",
