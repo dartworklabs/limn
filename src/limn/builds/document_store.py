@@ -57,6 +57,10 @@ class BuildDoc(BuildStateHolder, Protocol):
         """The manuscript root as startup resolved it, the folder registered_main is below."""
         ...
 
+    def strays(self) -> bool:
+        """Whether its folders lead out of the manuscript now (limn.runtime.documents.Doc.strays)."""
+        ...
+
     @property
     def paths(self) -> RunPaths:
         """The instance's run paths, its state folder among them."""
@@ -202,12 +206,14 @@ class BuildConfig:
     """The instance settings a LaTeX build reads. The composition root (server.py) makes one from its run arguments.
 
     state is the instance state folder: a state folder placed inside the manuscript is skipped when the build
-    copies or scans the manuscript. dpi is the page-image resolution, timeout the latexmk limit in seconds."""
+    copies or scans the manuscript. dpi is the page-image resolution, timeout the latexmk limit in seconds. sealed is a
+    run whose manuscript must reach nothing but its own build copy (docs/handbook/build-sync.md §봉인한 빌드)."""
 
     state: Path
     dpi: int
     timeout: int
     remember_geometry: Callable[[Path, bytes], None] | None = None
+    sealed: bool = False
 
 
 def cur_pages(D: BuildDoc) -> Path:

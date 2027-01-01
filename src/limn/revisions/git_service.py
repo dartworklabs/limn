@@ -10,6 +10,7 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from limn.platform.files import led_elsewhere
 from limn.platform.git import git, git_command, git_env
 from limn.revisions.history_parse import REVISION_ID_RE
 from limn.revisions.refusal_values import StepFailed
@@ -99,5 +100,7 @@ def revision_exec(
 
 def git_exec(args: Sequence[str], cwd: Path, timeout: float, limit: int) -> tuple[int, bytes, bytes] | StepFailed:
     """`git <args>` through revision_exec's bounded pipes, in limn.platform.git's environment (GIT_TERMINAL_PROMPT=0, the
-    server's GIT_* variables dropped): (returncode, stdout, stderr) or the step failure."""
-    return revision_exec(git_command(args), cwd, timeout, limit, env=git_env())
+    server's GIT_* variables dropped): (returncode, stdout, stderr) or the step failure; a failure too when a link took
+    cwd's place in a manuscript that is to stay where it is (led_elsewhere)."""
+    ran = revision_exec(git_command(args), cwd, timeout, limit, env=git_env())
+    return StepFailed("tool_start") if led_elsewhere(cwd) else ran

@@ -13,7 +13,8 @@ from limn.security.people_parse import PersonRow
 
 @dataclass(frozen=True)
 class PeopleDirectory:
-    """The run's people file, write memo, candidate sources and role lookup."""
+    """The run's people file, write memo, candidate sources and role lookup. sees is whether a person may see the paper
+    this run shows: who may not is nobody to mention or to hand a pin to."""
 
     state: Callable[[], Path]
     people_file: Callable[[], Path]
@@ -23,6 +24,7 @@ class PeopleDirectory:
     participants: Callable[[bool], Sequence[Mapping[str, object]]]
     roles: Callable[[], access.PeopleRoles]
     row_admits: Callable[[str], bool]
+    sees: Callable[[str], bool]
     clock: Callable[[], float]
 
     def book(self) -> people.PeopleBook:
@@ -54,7 +56,13 @@ class PeopleDirectory:
         on = records if records is not None else self.participants(False)
         return people.known_people(rows, on, is_agent_actor)
 
+    def reachable(self, records: Sequence[Mapping[str, object]] | None = None) -> dict[str, people.Candidate]:
+        """The known people who may see the paper: whom a pin can be handed to, or a note can mention."""
+        return {login: one for login, one in self.known(records).items() if self.sees(login)}
+
     def candidates(self) -> list[people.Candidate]:
         """Read roles first, then resynchronize pins and order the candidates."""
         roles = self.roles()
-        return people.candidates(self.known(self.participants(True)), lambda login: access.person_role(roles, login))
+        return people.candidates(
+            self.reachable(self.participants(True)), lambda login: access.person_role(roles, login)
+        )

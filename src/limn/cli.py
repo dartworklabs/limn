@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 from limn import __version__
@@ -26,10 +27,17 @@ limn {version} — pin a spot in a manuscript PDF and get back the source lines
   limn demo [--ui-lang ko|en] [--keep <dir>]      open a sample document with pins; Ctrl+C deletes it
   limn wait <instance> [--quiet MIN] [--timeout MIN] [--json]
                                                   wait until pins are ready for an agent; also --url <address>
+  limn connect <address> --code <code> [--skill all|here|none] [--device NAME] [--mcp] | --list | --forget <address>
+                                                  connect the agents of this computer to a home of many papers
+  limn mcp                                        give an agent the pins of connected papers as MCP tools
+  limn home init <name> | import <instance> | add <folder> | papers | github | roots | backup | restore ...
+                                                  run one address for many papers, with one list of people
+                                                  (limn home --help)
   limn para show|set|insert|delete <document> ... | setup
                                                   show or change one paragraph of a HWP or Word document
   limn skill [references/<name>.md] | --install <dir> [--force]
-                                                  print the agent skill of this version, or write it into <dir>
+                                                  print the agent skill, as the newest connected home knows
+                                                  it, or write this version's into <dir>
   limn version                                    print the installed version
   limn auto-update allow-viewer INSTANCE PROVIDER LOGIN [LOGIN ...] | deny-viewer
   limn auto-update enable|disable|check|status     manage hourly updates for this Linux account
@@ -119,12 +127,103 @@ def state_check(state: Path) -> list[str]:
     return trouble_lines(state_troubles(state, pin_folder_troubles))
 
 
+def serve_an_agent(cmd: str, args: Sequence[str]) -> int:
+    """`limn wait`, `limn connect` or `limn mcp` -> exit status: what an agent's own computer runs to reach a server. An
+    error is one `limn: ...` line and status 1, Ctrl+C status 130."""
+    from limn.administration import (
+        CliError,
+        cmd_wait,
+        config_dir,
+        has_agent_skill,
+        has_limns_skill,
+        install_agent_skills,
+        repository_refusal,
+    )
+    from limn.connect import ConnectTools, cmd_connect, cmd_mcp, connected_token
+
+    config = config_dir()
+    try:
+        if cmd == "wait":
+            return cmd_wait(args, own_listener_for_token, partial(connected_token, config))
+        if cmd == "mcp":
+            return cmd_mcp(args, config, __version__, own_listener)
+        refusal, listener = repository_refusal, own_listener_for_token
+        tools = ConnectTools(
+            config, __version__, listener, refusal, has_agent_skill, has_limns_skill, install_agent_skills
+        )
+        return cmd_connect(args, tools)
+    except (CliError, ValueError, OSError) as e:
+        print(f"limn: {one_reason(e)}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+def instances_said(args: Sequence[str]) -> str:
+    """What the instance manager prints for these words. CliError with its own words when it fails."""
+    from limn.administration import CliError
+
+    command = [shutil.which("bash") or "bash", str(HERE / "administration" / "instances.sh"), *args]
+    env = {**instances_env(), **({"LIMN_PRINT_ARGV": "1"} if args[0] == "run" else {})}
+    asked = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    if asked.returncode != 0:
+        raise CliError((asked.stderr.strip() or "limn %s failed" % " ".join(args)).removeprefix("limn: "))
+    return asked.stdout
+
+
+def manage_instances(args: Sequence[str]) -> int:
+    """Have the instance manager do something and come back -> its exit status."""
+    command = [shutil.which("bash") or "bash", str(HERE / "administration" / "instances.sh"), *args]
+    sys.stdout.flush()
+    return subprocess.run(command, env=instances_env(), check=False).returncode
+
+
+def instance_runs(name: str) -> bool:
+    """Whether the instance's unit is on."""
+    if shutil.which("systemctl") is None:
+        return False
+    asked = ["systemctl", "--user", "--quiet", "is-active", "limn@%s" % name]
+    return subprocess.run(asked, check=False, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def run_home_command(args: Sequence[str]) -> int:
+    """`limn home ...` -> exit status. An error is one `limn: ...` line and status 1, Ctrl+C status 130."""
+    from limn.administration import (
+        CliError,
+        HomeTools,
+        chosen_home,
+        cmd_home_import,
+        cmd_home_init,
+        confirmed,
+        instance_at,
+    )
+    from limn.home import CommandTools, asked, cmd_home
+    from limn.pins import folder_tally
+
+    verb = args[0]
+    try:
+        if verb == "init":
+            return cmd_home_init(args[1:], manage_instances)
+        if verb == "import":
+            tools = HomeTools(manage_instances, instances_said, asked, folder_tally, instance_runs)
+            return cmd_home_import(args[1:], tools)
+        return cmd_home(
+            args, CommandTools(chosen_home, lambda name: run_instances(["run", name]), confirmed, instance_at)
+        )
+    except (CliError, ValueError, OSError, subprocess.SubprocessError) as e:
+        print(f"limn: {one_reason(e)}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """The `limn` entry point -> exit status. serve, demo, doctor, version, migrate, auto-update, wait, para, skill, token
-    and member run here in Python; every other command execs instances.sh (so this returns only for those). -h or --help
-    anywhere after a command prints that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
-    of `token` / `member` is one `limn: ...` line on stderr and status 1, or 2 when the command line is wrong. Ctrl+C
-    ends serve and wait with status 130. The command line of this process (argv None) is read in UTF-8 mode."""
+    """The `limn` entry point -> exit status. serve, demo, doctor, version, migrate, auto-update, wait, connect, mcp,
+    home, para, skill, token and member run here in Python; every other command execs instances.sh (so this returns only for
+    those). -h or --help anywhere after a command prints that command's usage and runs nothing. A CliError, bad value, OS
+    or subprocess error of `token` / `member` is one `limn: ...` line on stderr and status 1, or 2 when the command line
+    is wrong. Ctrl+C ends serve and wait with status 130. The command line of this process (argv None) is read in UTF-8
+    mode."""
     if argv is None:
         enter_utf8_mode()
         # Closed by the caller, print() would write what belongs there to stdout, beside the answer.
@@ -132,7 +231,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr = open(os.devnull, "w")  # noqa: SIM115 - it stays open as long as the program runs
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
-    if (usage := command_help(args)) is not None:
+    if (usage := command_help(args if args != ["home"] else ["home", "--help"])) is not None:
         sys.stdout.write(usage)
         return 0
     if cmd in ("version", "--version", "-V"):
@@ -192,26 +291,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
             print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1
-    if cmd == "wait":
-        from limn.administration import CliError, cmd_wait
-
-        try:
-            return cmd_wait(args[1:], own_listener_for_token)
-        except (CliError, ValueError, OSError) as e:
-            print(f"limn: {one_reason(e)}", file=sys.stderr)
-            return 1
-        except KeyboardInterrupt:
-            return 130
+    if cmd in ("wait", "connect", "mcp"):
+        return serve_an_agent(cmd, args[1:])
+    if cmd == "home":
+        return run_home_command(args[1:])
     if cmd == "para":
         from limn.builds import set_up_office
         from limn.paragraph_edit import cmd_para
 
         return cmd_para(args[1:], set_up_office)
     if cmd == "skill":
-        from limn.administration import CliError, cmd_skill
+        from limn.administration import CliError, cmd_skill, config_dir
+        from limn.connect import newer_skill
 
         try:
-            return cmd_skill(args[1:])
+            return cmd_skill(args[1:], partial(newer_skill, config_dir(), __version__, own_listener_for_token))
         except (CliError, OSError) as e:
             print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1

@@ -6,6 +6,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from datetime import datetime
 from pathlib import Path
 
@@ -34,15 +35,18 @@ from limn.builds.office_build_service import draw_office
 from limn.builds.office_container_service import tools_signature
 from limn.builds.source_scan_queries import ScannedSource
 from limn.builds.values import (
+    STRAYS,
     BuildAborted,
     BuildBusy,
     BuildOk,
     BuildSkipped,
     BuildStarted,
+    CopyFailed,
     Describe,
     FinishedBuild,
     ViewOnlyNoRebuild,
 )
+from limn.platform.build_turns import no_turns
 from limn.platform.diagnostics import BoundedDiagnostics, diagnostics
 from limn.platform.effects import changed
 from limn.runtime.config import RunConfig
@@ -79,12 +83,16 @@ class BuildRequests:
         figure_shown: Callable[[], None] = lambda: None,
         remember_geometry: Callable[[Path, bytes], None] | None = None,
         rebuild_asked: Callable[[], None] = lambda: None,
+        turn: Callable[[], AbstractContextManager[None]] = no_turns,
+        sealed: bool = False,
     ) -> None:
         """Bind run facts as call-time lookups so a new setting or runtime is seen on the next build, and start this
         run's memo of figure maps. figure_shown is the composition root's hook, called once each time an import puts a
         new build of a figure document on screen (see announce_figure_shown); by default it does nothing. rebuild_asked is
         told of every rebuild somebody asks for, before it starts: its pull must then be one that begins from now on,
-        not one an earlier build made (limn.sync.run.PullShare.ask); by default it does nothing."""
+        not one an earlier build made (limn.sync.run.PullShare.ask); by default it does nothing. turn is what each build
+        holds while it runs (tracked), on a server whose papers share their builds. sealed is BuildConfig's, and such a
+        run has no build command either, since that is a program of the repository that runs on this machine."""
         self.watched_attempts: dict[str, bytes] = {}
         self.watched_folders: source_list_queries.KeptFolders = source_list_queries.KeptFolders()
         self.settings: Callable[[], RunConfig] = settings
@@ -98,6 +106,8 @@ class BuildRequests:
         self.figure_shown: Callable[[], None] = figure_shown
         self.rebuild_asked: Callable[[], None] = rebuild_asked
         self.remember_geometry: Callable[[Path, bytes], None] | None = remember_geometry
+        self.turn: Callable[[], AbstractContextManager[None]] = turn
+        self.sealed: bool = sealed
         # this run's memo of each figure document's map parse
         self.figure_looks: figure.MapLooks = figure.MapLooks()
         self.diagnostics: BoundedDiagnostics = (
@@ -112,7 +122,7 @@ class BuildRequests:
     def config(self) -> BuildConfig:
         """Current state folder, dpi and timeout for one build."""
         c = self.settings()
-        return BuildConfig(state=c.state, dpi=c.dpi, timeout=c.timeout, remember_geometry=self.remember_geometry)
+        return BuildConfig(c.state, c.dpi, c.timeout, self.remember_geometry, self.sealed)
 
     def _taken(self, doc: Doc) -> bytes:
         """The signature of what a build of doc, a document built from source, would take now."""
@@ -161,7 +171,8 @@ class BuildRequests:
 
                     def draw(out: Path, root: Path, _scan: dict[str, ScannedSource]) -> CompilerRun:
                         """Draw the snapshot with the tools for its kind."""
-                        return draw_office(kind, doc.main_rel.as_posix(), doc.dir, out, root, config.timeout)
+                        name = doc.main_rel.as_posix()
+                        return draw_office(kind, name, doc.dir, out, root, config.timeout, sealed=config.sealed)
 
                     return mapped_build.compile_mapped(doc, config, pull, attempted, kind, draw)
                 case "tex" | "typst" | "pdf" | "figure" | "markdown" | "text":
@@ -171,23 +182,30 @@ class BuildRequests:
     def tracked(self, doc: Doc, ready: figure.FigureImport | None = None, force: bool = False) -> FinishedBuild:
         """Run one build of doc (build_step) and commit its status and page history (run.run_tracked). ready is a
         figure document's verified pair (figure.pending_import); without it such a document reads and checks its files
-        itself. force is a LaTeX document's forced cold build."""
-        return run.run_tracked(
-            doc, self.settings().state, lambda: self.build_step(doc, ready, force), self.now(), self.describe
-        )
+        itself. force is a LaTeX document's forced cold build. The build waits for its turn first and holds it for
+        build_step alone; the document says that it is building meanwhile, and only its own build lock is held."""
+
+        def step() -> FinishedBuild:
+            """The build, once it has its turn."""
+            with self.turn():
+                if self.sealed and doc.strays():  # a pull of the build itself is looked at again before the copy
+                    return CopyFailed(STRAYS, 0.0, None, 0.0)
+                return self.build_step(doc, ready, force)
+
+        return run.run_tracked(doc, self.settings().state, step, self.now(), self.describe)
 
     def build_step(self, doc: Doc, ready: figure.FigureImport | None = None, force: bool = False) -> FinishedBuild:
         """One untracked build of doc, chosen by capability: latexmk for a document built from source (force: cold, no
         skip); for a document with an element map, its build command and then the import of what it left when the
         instance owner gave it one and no verified pair was handed in (figure.command_build; force: import even an
         unchanged pair), else the import of its map and PDF (figure.import_now, with ready when given); otherwise the
-        render of its view-only PDF. force also has every page drawn again."""
+        render of its view-only PDF. force also has every page drawn again. A sealed run only ever imports."""
         if force:
             doc.drawn.forget()
         if doc.builds_from_source:
             return self.compile(doc, force)
         if doc.has_element_map:
-            command = doc.build_command if ready is None else None
+            command = doc.build_command if ready is None and not self.sealed else None
             imported = (
                 figure.import_now(doc, self.config(), ready)
                 if command is None
@@ -249,9 +267,9 @@ class BuildRequests:
         """Whether doc is a figure document whose build command is due (figure.command_due against the commit checked
         out now, page_publication_service.checked_out_head, and the command configured now): what synchronization asks
         wherever it may see a new HEAD, and startup (docs/adr/0059-figure-document-builds.md D4). False for every other
-        document."""
+        document, and in a sealed run."""
         command = doc.build_command
-        if not doc.runs_build_command or command is None:
+        if self.sealed or not doc.runs_build_command or command is None:
             return False
         return figure.command_due(doc, page_publication_service.checked_out_head(doc), command)
 

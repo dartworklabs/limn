@@ -160,12 +160,14 @@ class Docker:
 @dataclass
 class TexContainers:
     """The containers of one run and the PATH entry that leads to them; close() ends both. A container that ends before
-    that, as all do when Docker restarts, is started again (_keep)."""
+    that, as all do when Docker restarts, is started again (_keep). Of a sealed run the commands stay first on PATH for
+    good: a build that outlives close() fails then, and does not go on with the tools of this machine."""
 
     docker: Docker
     commands: Path
     running: dict[str, subprocess.Popen[bytes]] = field(default_factory=dict)
     sessions: Sessions | None = None
+    sealed: bool = False
     _runs: dict[str, tuple[str, ...]] = field(default_factory=dict)  # the docker command of each container
     _closing: threading.Event = field(default_factory=threading.Event)
     _starting: threading.Lock = field(default_factory=threading.Lock)  # held to start a process, and to set _closing
@@ -268,15 +270,15 @@ class TexContainers:
         os.environ["PATH"] = os.pathsep.join(filter(None, (str(self.commands), os.environ.get("PATH", ""))))
 
     def close(self) -> None:
-        """Take the commands off PATH and the route away, and end the containers. No container is started once this
-        began. Closing again does nothing."""
+        """Take the commands off PATH, unless the run is sealed, and the route away, and end the containers. No
+        container is started once this began. Closing again does nothing."""
         with self._starting:
             self._closing.set()
         if self.sessions is not None:
             drop_route(self.sessions.run)
             self.sessions.close()
         entries = os.environ.get("PATH", "").split(os.pathsep)
-        if str(self.commands) in entries:
+        if str(self.commands) in entries and not self.sealed:
             entries.remove(str(self.commands))
             os.environ["PATH"] = os.pathsep.join(entries)
         with self._turn:
@@ -368,9 +370,13 @@ def container_name(state: Path, role: str) -> str:
     return "limn-tex-%s-%s" % (run_name(state), role)
 
 
-def start_containers(docker: Docker, image: str, image_id: str, state: Path, builds: Sequence[Path]) -> TexContainers:
-    """Start both containers and lead this process's tools to them. Raises OSError with a reason when that fails, leaving nothing."""
-    host_poppler = [tool for tool in POPPLER if shutil.which(tool)]
+def start_containers(
+    docker: Docker, image: str, image_id: str, state: Path, builds: Sequence[Path], *, sealed: bool = False
+) -> TexContainers:
+    """Start both containers and lead this process's tools to them: of Poppler the commands this machine lacks, or all
+    of them when sealed, since a PDF that a manuscript's code wrote is as little to be trusted as the code. Raises
+    OSError with a reason when that fails, leaving nothing."""
+    host_poppler = [] if sealed else [tool for tool in POPPLER if shutil.which(tool)]
     commands = command_folder(state)
     tex = TexContainers(docker, commands)
     runner = Mount(IMAGE_DIR / "run.pl", RUNNER)
@@ -390,6 +396,7 @@ def start_containers(docker: Docker, image: str, image_id: str, state: Path, bui
                 write_command(commands, tool, docker.path, name, image_id, in_folder=role == "build")
         drop_other_commands(commands, ("latexmk", *short))
         tex.lead(short, container_name(state, "read"))
+        tex.sealed = sealed
     except BaseException:
         tex.close()
         raise
@@ -441,18 +448,26 @@ def container_tex() -> ImageHere:
     return image_here(lambda _: image_name())
 
 
+SEALED = "every paper on this server is built in Docker alone"  # begins a refusal of a sealed run
+
+
 def start_tex(
-    mode: TexMode, image: str | None, state: Path, builds: Sequence[Path]
+    mode: TexMode, image: str | None, state: Path, builds: Sequence[Path], *, sealed: bool = False
 ) -> TexContainers | None | StartupRefused:
     """Give this run its LaTeX tools before its first build. builds are the build copies of its LaTeX documents and
     state its state folder, which the caller holds; image is --tex-image, or None for Limn's own.
 
     None: the tools on PATH are used, or there are none and a line on stdout says what to do. A refusal: --tex docker
     could not be met. Under auto the same failure is a warning, since the server is still of use without a build.
-    Making the image the first time takes minutes and about 1.4 GB of disk; its progress goes to the terminal."""
+    Making the image the first time takes minutes and about 1.4 GB of disk; its progress goes to the terminal.
+
+    sealed: LaTeX and Poppler run in containers alone, whatever the mode says and this machine has. What keeps them from
+    that is a refusal; None then says that the run has no LaTeX document."""
+    must = sealed or mode == "docker"
+    asked = SEALED if sealed else "--tex docker"
     docker = find_docker()
     # Docker is asked nothing on the ordinary machine: LaTeX installed, or no LaTeX document.
-    asks = mode == "docker" or (mode == "auto" and shutil.which("latexmk") is None)
+    asks = must or (mode == "auto" and shutil.which("latexmk") is None)
     if not builds or not asks:
         docker = None
     answers = docker is not None and docker.answers()
@@ -465,7 +480,7 @@ def start_tex(
         image_present=image_id is not None,
         managed=bool(os.environ.get("NOTIFY_SOCKET")),
     )
-    match choose_tools(mode, machine):
+    match choose_tools("docker" if sealed else mode, machine):
         case HostTools():
             if builds and shutil.which("synctex") is None:  # a package of its own on Fedora
                 print("warning     synctex not found, so nothing is marked on the pages: install it with TeX")
@@ -480,9 +495,10 @@ def start_tex(
             print("warning     latexmk not found and the TeX image is not made yet: run `limn serve --tex docker` once")
             return None
         case DockerNeeded() if docker_refuses():
-            return StartupRefused("--tex docker: %s" % access_advice("start Limn again"))
+            return StartupRefused("%s: %s" % (asked, access_advice("start Limn again")))
         case DockerNeeded():
-            return StartupRefused("--tex docker: no Docker answers; install or start Docker, or use --tex host")
+            instead = "" if sealed else ", or use --tex host"
+            return StartupRefused("%s: no Docker answers; install or start Docker%s" % (asked, instead))
         case ContainerTools():
             assert docker is not None, "a container is chosen only when Docker answered"
             try:
@@ -493,10 +509,10 @@ def start_tex(
                         raise OSError(IMAGE_FAILED % name)
                     if image is None:
                         say_older(docker, name)
-                tex = start_containers(docker, name, image_id, state, builds)
+                tex = start_containers(docker, name, image_id, state, builds, sealed=sealed)
             except OSError as error:
-                if mode == "docker":
-                    return StartupRefused("--tex docker: %s" % error)
+                if must:
+                    return StartupRefused("%s: %s" % (asked, error))
                 print("warning     TeX in a container is not available: %s" % error)
                 return None
             print("tex         Docker image %s" % name)

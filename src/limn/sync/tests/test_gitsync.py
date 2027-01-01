@@ -48,12 +48,15 @@ class ModuleBoundary(unittest.TestCase):
     """gitsync.py sits below the server: settings, documents, runner and clock come in as arguments."""
 
     def test_imports_no_server_or_http_layer(self):
-        """Of limn only limn.sync.rules (the rules) and common build state;
+        """Of limn only the rules, where a commit's links lead and the undoing of a merge;
         no HTTP import. It runs git only through the runner it is given."""
         tree = ast.parse(GITSYNC_PY.read_text(encoding="utf-8"))
         modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         modules |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        self.assertEqual({m for m in modules if m.startswith("limn")}, {"limn.sync.rules", "limn.sync.undo_service"})
+        self.assertEqual(
+            {m for m in modules if m.startswith("limn")},
+            {"limn.sync.link_service", "limn.sync.rules", "limn.sync.undo_service"},
+        )
         self.assertFalse({"http", "http.server", "urllib", "subprocess"} & modules)
 
     def test_reads_no_server_global(self):
@@ -1787,7 +1790,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
         pulls: list = []
         racer: list[threading.Thread] = []
 
-        def copy_while_another_pulls(src, dest, state, keep=()):
+        def copy_while_another_pulls(src, dest, state, keep=(), *, sealed=False):
             """A holds the shared lock as it copies. With upstream already moved, start B's pull and wait until B asks
             for that lock; B is still waiting for it a second later and HEAD has not moved. Then make A's copy."""
             share = ps.APP.RT.pull_share
@@ -1801,7 +1804,7 @@ class PullDuringAnotherBuild(UpstreamCheckout):
             racer[0].join(1.0)
             self.assertTrue(racer[0].is_alive(), "B's pull did not wait for A's copy")
             self.assertEqual(self._git(self.src, "rev-parse", "--short", "HEAD"), before)
-            original(src, dest, state, keep)
+            original(src, dest, state, keep, sealed=sealed)
 
         lock = ps.APP.RT.pull_share.lock
         try:

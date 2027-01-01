@@ -1,4 +1,5 @@
 // ------------------------------------------- Preferences (merged save): per-device pinPrefs, list-section state, theme
+import { BASE, own } from './base.ts';
 import { translateTemplate, translate } from './i18n.ts';
 import { LIST_ORDER, isRecord } from './tables.ts';
 import { $, findAll } from './dom.ts';
@@ -6,8 +7,15 @@ import { roveSegment } from './segments.ts';
 const LIGHT_SCHEME_QUERY = matchMedia('(prefers-color-scheme: light)');
 
 // This device's preferences (localStorage pinPrefs) by key, each as stored: every reader checks its own key's type and
-// takes its default for any other value. Not an object (nothing stored, or unreadable): none.
+// takes its default for any other value. Not an object (nothing stored, or unreadable): none. They are the reader's
+// taste, so every paper of one origin shares them - but for the keys that name a document (PAPER_PREFERENCES), which
+// one of several papers keeps in a record of its own (ownPrefs).
 function prefs(): Record<string, unknown> {
+  return BASE ? { ...sharedPrefs(), ...ownPrefs() } : sharedPrefs();
+}
+// The preference keys whose value is a document of this paper: the one on screen last, and the side pane's.
+const PAPER_PREFERENCES = ['lastDoc', 'splitDoc'];
+function sharedPrefs(): Record<string, unknown> {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem('pinPrefs') || '{}');
     return isRecord(stored) ? stored : {};
@@ -15,16 +23,33 @@ function prefs(): Record<string, unknown> {
     return {};
   }
 }
-function savePrefs(patch: Record<string, unknown>) {
+// This paper's own record, of one among several: each of PAPER_PREFERENCES, undefined where nothing is stored, so what
+// the shared record may hold under that key is never read as this paper's.
+function ownPrefs(): Record<string, unknown> {
+  let stored: unknown = null;
   try {
-    localStorage.setItem('pinPrefs', JSON.stringify(Object.assign(prefs(), patch)));
+    stored = JSON.parse(localStorage.getItem(own('pinPrefs')) || '{}');
+  } catch (error) {}
+  const record = isRecord(stored) ? stored : {};
+  return Object.fromEntries(PAPER_PREFERENCES.map((key) => [key, record[key]]));
+}
+function savePrefs(patch: Record<string, unknown>) {
+  const isOwn = ([key]: [string, unknown]) => !!BASE && PAPER_PREFERENCES.includes(key),
+    entries = Object.entries(patch),
+    mine = entries.filter(isOwn),
+    shared = entries.filter((entry) => !isOwn(entry));
+  try {
+    if (mine.length)
+      localStorage.setItem(own('pinPrefs'), JSON.stringify({ ...ownPrefs(), ...Object.fromEntries(mine) }));
+    if (shared.length || !mine.length)
+      localStorage.setItem('pinPrefs', JSON.stringify(Object.assign(sharedPrefs(), Object.fromEntries(shared))));
   } catch (error) {}
 }
 // Applies the saved panel width, and drops the keys of the [줄바꿈] toggles (wrap, diffWrap) a stored pinPrefs may
 // still carry: the source and the diff always wrap. The saved page scale is read per document when its pages are built
 // (savedScale).
 (function () {
-  const stored = prefs();
+  const stored = sharedPrefs();
   if (stored.side) $('#right').style.width = String(stored.side) + 'px';
   if ('wrap' in stored || 'diffWrap' in stored) {
     delete stored.wrap;

@@ -44,9 +44,11 @@ from limn.administration.doctor_values import (
     NameRefused,
     OneDocument,
     OnlyHere,
+    OpenAtHome,
     OpenElsewhere,
     OpenIt,
     OwnPin,
+    PaperOfHome,
     PinsInDoubt,
     PinsOfDocument,
     PinsOfOthers,
@@ -353,6 +355,7 @@ RUNNING = RunningInstance(InstanceName("paper"), Address("http://127.0.0.1:18310
 STOPPED = StoppedInstance(InstanceName("old"))
 BY_HAND = RunningByHand(Address("http://127.0.0.1:18300/"), OnlyHere(), None)
 CLAIM = ClaimedElsewhere(Address("https://lab.example.ts.net:18210"))
+AT_HOME = PaperOfHome(InstanceName("lab"), Address("https://lab.example.ts.net:18000/p/paper/"))
 BROKEN = ClaimsUnreadable(REPO / ".limn" / "claims.json", Reason("it is not JSON"))
 HERE = MainFile(REPO / "main.tex")
 READY = ToolsReady(TEX)
@@ -368,6 +371,7 @@ READY = ToolsReady(TEX)
         ((), DockerRefuses(TEX, TEX[:1]), HERE, AskForDocker(TEX[:1])),
         ((), ToolsMissing(TEX), ReadsTooFarUp(REPO, HOME), MoveFirst(ReadsTooFarUp(REPO, HOME))),
         ((), READY, MainInHome(HOME / "main.tex"), MoveFirst(MainInHome(HOME / "main.tex"))),
+        ((AT_HOME,), ToolsMissing(TEX), HERE, OpenAtHome(AT_HOME)),  # the home has what it needs, or says so itself
         ((CLAIM,), READY, HERE, OpenElsewhere(CLAIM)),
         ((CLAIM, STOPPED), READY, HERE, OpenElsewhere(CLAIM)),  # `limn start` refuses a claimed document
         ((STOPPED,), ToolsMissing(TEX), HERE, TurnOn(STOPPED)),

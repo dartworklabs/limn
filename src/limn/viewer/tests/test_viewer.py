@@ -957,8 +957,8 @@ class FrontendVector(unittest.TestCase):
     def test_loads_vendored_pdfjs_same_origin_with_version(self):
         self.assertNotIn("__PDFJS_VERSION__", HTML)
         self.assertIn(sq("const PDFJS_VERSION='%s'" % viewer_assemble.PDFJS_VERSION), SCRIPT_SQ)
-        self.assertIn(sq("import('/vendor/pdfjs/pdf.min.mjs?v='+PDFJS_VERSION)"), SCRIPT_SQ)
-        self.assertIn(sq("workerSrc='/vendor/pdfjs/pdf.worker.min.mjs?v='+PDFJS_VERSION"), SCRIPT_SQ)
+        self.assertIn(sq("import(at('/vendor/pdfjs/pdf.min.mjs?v='+PDFJS_VERSION))"), SCRIPT_SQ)
+        self.assertIn(sq("workerSrc=at('/vendor/pdfjs/pdf.worker.min.mjs?v='+PDFJS_VERSION)"), SCRIPT_SQ)
         for cdn in ("cdn.jsdelivr", "unpkg.com", "cdnjs", "mozilla.github.io/pdf.js/build"):
             self.assertNotIn(cdn, HTML)  # runs only inside the tailnet — no external CDN
         self.assertIn(sq("isEvalSupported:false"), SCRIPT_SQ)
@@ -2518,7 +2518,8 @@ class FrontendHoverForMouse(unittest.TestCase):
         )
         rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         self.assertIn(".ref-head:active{cursor:grabbing}", rules)
-        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 6)
+        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 7)
+        self.assertIn("#crumb-papers:active{", rules)  # a link, which the wash of the buttons leaves out
         self.assertIn("box-shadow:none;--face-fill:var(--accent)", rules)
         self.assertIn('#bar1 #btn-rebuild.btn-default:active:not(:disabled,[aria-disabled="true"])', rules)
         self.assertIn('button:active:not(:disabled,[aria-disabled="true"])', rules)
@@ -6034,7 +6035,7 @@ class FrontendNotify(unittest.TestCase):
         self.assertIn(sq("tag:'pin-'+event.pin"), sq(extract_js_fn("notifyShow")))
         self.assertIn(sq("document.visibilityState==='visible'&&document.hasFocus()"), sq(extract_js_fn("notifyShow")))
         self.assertIn("pinNotifications().query()", JS_UPDATE_STUBS + extract_js_fn("pollLightOnce"))
-        self.assertIn("navigator.serviceWorker.register('/sw.js'", extract_js_fn("notifyRegister"))
+        self.assertIn("navigator.serviceWorker.register(at('/sw.js')", extract_js_fn("notifyRegister"))
 
 
 class FrontendBadgeWording(unittest.TestCase):

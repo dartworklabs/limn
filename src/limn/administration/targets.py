@@ -41,14 +41,15 @@ class TargetOptions(argparse.Namespace):
 
 def instance_state_dir(name: str) -> Path:
     """STATE_DIR of instance <name>: $LIMN_CONFIG_DIR/<name>.env (default $XDG_CONFIG_HOME/limn; then the
-    $LIMN_SOURCE_DIR copy), key STATE_DIR, default $LIMN_DATA_ROOT/<name> (default $XDG_DATA_HOME/limn)."""
+    $LIMN_SOURCE_DIR copy), key STATE_DIR, default $LIMN_DATA_ROOT/<name> (default $XDG_DATA_HOME/limn). Of a home of
+    many papers (KIND=home) it is the folder in there that holds its people and tokens."""
     try:
         f = config_file(name)
     except NoConfig as missing:
         raise CliError("%s (or use --state-dir <dir>)" % missing) from missing
     state = env_get(f, "STATE_DIR")
     if state:
-        return Path(state)
+        return Path(state) / "access" if env_get(f, "KIND") == "home" else Path(state)
     data_root = Path(os.environ.get("LIMN_DATA_ROOT") or xdg("XDG_DATA_HOME", ".local/share") / "limn")
     return data_root / name
 

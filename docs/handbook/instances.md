@@ -1,6 +1,6 @@
 # 인스턴스 — 원고마다 Limn 하나
 
-[`limn serve`](operations.md#실행-인자)는 서버 하나를 포그라운드에서 띄운다. 몇 주씩 다루는 원고는 **인스턴스**로 띄운다. 인스턴스는 systemd 사용자 유닛 `limn@<이름>` 하나다. 저장소가 다른 논문을 동시에 작업할 수 있도록 원고마다 포트·상태 폴더·journal을 따로 둔다. 설치된 `limn` 패키지는 모든 인스턴스가 함께 쓴다.
+[`limn serve`](operations.md#실행-인자)는 서버 하나를 포그라운드에서 띄운다. 몇 주씩 다루는 원고는 **인스턴스**로 띄운다. 원고가 여럿이고 주소 하나로 모으려면 [홈](home.md)을 쓴다. 인스턴스는 systemd 사용자 유닛 `limn@<이름>` 하나다. 저장소가 다른 논문을 동시에 작업할 수 있도록 원고마다 포트·상태 폴더·journal을 따로 둔다. 설치된 `limn` 패키지는 모든 인스턴스가 함께 쓴다.
 
 > **한눈에**
 >
@@ -11,7 +11,7 @@
 
 명령, 설정, 문서 탭, 포트, 접근 토큰과 유닛 동작을 바꿀 때 이 문서를 읽는다.
 
-서버 프로세스 하나의 계약(실행 인자, `--doc` 규칙, Host·Origin 검사, 상태 파일 배치)은 [operations.md](operations.md)가 맡는다. 인스턴스 관리자의 공통 셸 환경·도구·명령 선택은 [`src/limn/administration/instances.sh`](../../src/limn/administration/instances.sh), 설치·되돌리기와 재시작은 [`instance_update.sh`](../../src/limn/administration/instance_update.sh), `doc` 명령과 `add`가 공유하는 문서 검사·자동 탐지는 [`instance_documents.sh`](../../src/limn/administration/instance_documents.sh), 추가·실행·시작·중지·제거는 [`instance_lifecycle.sh`](../../src/limn/administration/instance_lifecycle.sh), 목록·상태·주소·안내 조각은 [`instance_inspection.sh`](../../src/limn/administration/instance_inspection.sh)가 구현한다. `limn` 명령이 셸로 넘기는 부분은 [`src/limn/cli.py`](../../src/limn/cli.py)다. 토큰·멤버 명령과 토큰 파일 보호는 [`administration/`](../../src/limn/administration/tokens.py)이 맡는다.
+서버 프로세스 하나의 계약(실행 인자, `--doc` 규칙, Host·Origin 검사, 상태 파일 배치)은 [operations.md](operations.md)가 맡는다. 인스턴스 관리자의 공통 셸 환경·도구·명령 선택은 [`src/limn/administration/instances.sh`](../../src/limn/administration/instances.sh), 설치·되돌리기와 재시작은 [`instance_update.sh`](../../src/limn/administration/instance_update.sh), `doc` 명령과 `add`가 공유하는 문서 검사·자동 탐지는 [`instance_documents.sh`](../../src/limn/administration/instance_documents.sh), 추가·실행·시작·중지·제거는 [`instance_lifecycle.sh`](../../src/limn/administration/instance_lifecycle.sh), 목록·상태·주소·안내 조각은 [`instance_inspection.sh`](../../src/limn/administration/instance_inspection.sh), 설정이 `KIND=home`인 것은 [`instance_home.sh`](../../src/limn/administration/instance_home.sh)가 구현한다. `limn` 명령이 셸로 넘기는 부분은 [`src/limn/cli.py`](../../src/limn/cli.py)다. 토큰·멤버 명령과 토큰 파일 보호는 [`administration/`](../../src/limn/administration/tokens.py)이 맡는다.
 
 | 무엇 | 어디 |
 | --- | --- |
@@ -22,11 +22,12 @@
 | 상태(인스턴스별) | 설정의 `STATE_DIR`, 기본 `~/.local/share/limn/<이름>`. 핀, `build/`, `build.log`, `pins.md`가 여기 있다 |
 | 테일넷 이름 기록(기기별) | `~/.config/limn/tailnet-host` — 설정 폴더. tailscale이 마지막으로 답한 이 기기의 테일넷 이름과 기기 이름(`uname -n`). 인스턴스 관리자가 tailscale에 물을 때마다 고쳐 쓰고, `limn run`이 tailscale이 답하지 않을 때 쓴다(아래 '문서 담당 선언' 절). `LIMN_SOURCE_DIR`에는 쓰지 않는다 |
 | 에이전트 토큰 파일(인스턴스별) | `~/.config/limn/<이름>.token` — 설정 폴더, 권한 `0600`. 이 머신의 에이전트가 읽는다. `limn token create <이름> --save`가 쓰고, 저장소에는 두지 않는다(아래 '서버 머신의 에이전트: 토큰 파일' 절) |
+| 연결한 홈의 토큰 파일(홈별) | `~/.config/limn/connections/<방식>_<호스트>_<포트>.token` — 폴더 `0700`, 파일 `0600`. 사용자 컴퓨터의 에이전트가 읽는다. `limn connect`가 쓰고 `limn connect --forget`이 지운다(아래 '홈에 연결하기' 절) |
 | 로그(인스턴스별) | `journalctl --user -u limn@<이름>` · `<STATE_DIR>/build.log` |
 
 ## 명령
 
-`limn`은 `serve`·`demo`·`doctor`·`wait`·`skill`·`para`·`auto-update`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
+`limn`은 `serve`·`demo`·`doctor`·`wait`·`connect`·`mcp`·`skill`·`para`·`auto-update`·`version`·`migrate`와 접근 명령 `token`·`member`를 직접 처리하고, 나머지 명령은 인스턴스 관리자로 넘긴다. 인스턴스 이름은 `[a-z0-9-]+`이고 영문 소문자나 숫자로 시작해야 한다. `serve`는 예약어라 쓸 수 없다. `limn serve`의 상태 폴더 `<데이터 루트>/serve`와 겹치기 때문이다.
 
 읽기만 하는 명령도 받지 않는 인자가 있으면 `unknown argument: <인자>`로 끝난다. `limn status a b`가 `a`만 보여 주고 성공한 것처럼 보이지 않게 하려는 것이다. 없는 명령은 `unknown command: <이름>`과 `limn --help`를 가리키는 한 줄로 2로 끝난다.
 
@@ -59,7 +60,10 @@
 | `limn token create`·`path`·`list`·`revoke <이름> …` | 에이전트 API 토큰을 만들고 보고 폐기한다. `create --save`는 토큰을 이 머신 에이전트의 토큰 파일에 쓴다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn member add`·`list`·`role`·`remove <이름> …` | `people.json`의 멤버와 역할을 고친다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn wait <이름>` · `limn wait --url <주소>` `[--quiet <분>] [--timeout <분>] [--json]` | 에이전트가 맡을 핀이 생기고 사람이 손을 멈출 때까지 기다린다. 아래 '핀 기다리기' 절 |
-| `limn skill [references/<이름>.md]` | 설치한 판의 에이전트 스킬을 네트워크 없이 출력한다. 인자가 없으면 `SKILL.md`, 그 글이 링크한 참조 파일의 경로를 주면 그 파일이다. `--install <폴더> [--force]`를 주면 스킬 전체(`SKILL.md`와 `references/`)를 그 폴더에 쓴다. 쓰기 전에 모든 파일을 먼저 본다. Limn이 펴낸 적 있는 글이면 이전 판의 파일로 보고 바꾼다. 누가 고친 파일이 하나라도 있으면 `--force` 없이는 아무것도 쓰지 않고, 폴더·`references`·파일 가운데 하나라도 심볼릭 링크면 `--force`로도 쓰지 않고 알린다. 스킬에 없는 파일은 그대로 둔다. 저장소의 `AGENTS.md`나 에이전트 설정은 고치지 않는다. 흔히 쓰는 폴더의 스킬은 서버가 새 판으로 바꾼다(§설치한 스킬은 서버를 따라간다). 0.4.98·0.4.99의 `--lang en\|ko`는 받되 무시한다 |
+| `limn home <명령> …` | 여러 논문을 한 주소에서 여는 홈을 만들고 다룬다. 명령은 [home.md](home.md) §관리자 명령 |
+| `limn connect <주소> --code <코드> [--device <이름>] [--mcp] [--skill all\|here\|none]` · `limn connect --list` · `limn connect --forget <주소>` | 이 컴퓨터의 에이전트를 홈에 연결하고, 연결한 홈을 보고, 연결을 지운다. 아래 '홈에 연결하기' 절 |
+| `limn mcp` | 연결한 홈의 핀을 MCP 도구로 내주는 서버. 에이전트 프로그램이 표준 입출력으로 띄운다. 아래 '홈에 연결하기' 절 |
+| `limn skill [references/<이름>.md]` | 에이전트 스킬을 출력한다. 연결한 홈 가운데 이 컴퓨터보다 새 판이 있으면 그 판의 글이고(§에이전트가 읽는 스킬), 아니면 설치한 판의 글이다. 인자가 없으면 `SKILL.md`, 그 글이 링크한 참조 파일의 경로를 주면 그 파일이다. `--install <폴더> [--force]`를 주면 설치한 판의 스킬 전체(`SKILL.md`와 `references/`)를 그 폴더에 쓴다. 쓰기 전에 모든 파일을 먼저 본다. Limn이 펴낸 적 있는 글이면 이전 판의 파일로 보고 바꾼다. 누가 고친 파일이 하나라도 있으면 `--force` 없이는 아무것도 쓰지 않고, 폴더·`references`·파일 가운데 하나라도 심볼릭 링크면 `--force`로도 쓰지 않고 알린다. 스킬에 없는 파일은 그대로 둔다. 저장소의 `AGENTS.md`나 에이전트 설정은 고치지 않는다. 흔히 쓰는 폴더의 스킬은 서버가 새 판으로 바꾼다(§설치한 스킬은 서버를 따라간다). 0.4.98·0.4.99의 `--lang en\|ko`는 받되 무시한다 |
 | `limn para show`·`set`·`insert`·`delete`·`setup …` | HWP·Word 문서의 문단을 읽고 고친다([operations.md](operations.md) §문단 고치기) |
 | `limn serve` · `limn demo` | 원고 하나나 예제를 터미널에서 연다([operations.md](operations.md) §실행 인자) |
 | `limn migrate [--dry-run] [<이름> …]` | 예전 이름으로 설치한 인스턴스의 설정을 옮긴다. 옛 파일은 지우지 않는다 |
@@ -339,11 +343,12 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 
 - **자리.** 원고 저장소 뿌리의 `.limn/claims.json`. 저장소 뿌리는 문서마다, 문서 파일(링크를 푼 것)의 폴더에서 위로 올라가 처음 만나는 `.git`(`HEAD`가 있는 폴더, 또는 `gitdir:`로 시작하는 파일)의 폴더다. 권한이 없어 안을 볼 수 없는 `.git` 폴더와 파일도 저장소로 본다. 그래서 submodule 안의 문서는 원고 폴더가 상위 저장소여도 submodule의 선언을 따르고, 상위 저장소의 선언 파일은 그 문서를 맡지 못한다. git을 부르지 않는다. 다른 계정의 체크아웃에서 git은 소유자 검사로 저장소를 거절하는데, 바로 그 경우를 막으려는 것이기 때문이다. 저장소가 아니거나 파일이 없으면 선언이 없고, 모든 명령이 전과 같다. 선언의 경로와 문서의 이름은 한글·악센트를 합쳐 썼는지 풀어 썼는지를 가리지 않는다([domain.md](domain.md) §파일 이름을 가리는 법).
 - **문서.** 그 문서를 담은 저장소의 뿌리 기준 상대 경로로 가린다. LaTeX는 메인 `.tex`(`root::main`이면 root에 main을 이은 파일), 그림은 `.limnmap.json`, PDF·Markdown·텍스트는 그 파일이다. 빌드 명령이 있어 지도가 아직 없이 뜨는 그림 문서(새 클론)도 그 지도의 경로로 가린다. 링크는 풀고 비교한다.
-- **이 인스턴스.** 주소로 가린다. 인스턴스가 실제로 닿는 주소다. 테일넷에 공개되는 인스턴스(`AUTH`가 비었거나 `tailscale`이어서 `limn`이 `tailscale serve`로 여는 인스턴스)는 `limn url <이름>`의 테일넷 주소이고, 자기 프록시 뒤의 인스턴스(`AUTH=trusted-proxy`)에는 테일넷 주소가 없다. 여기에 설정이 서버에 넘기는 `--public-host`(`PUBLIC_HOSTS` 키와 `EXTRA_ARGS` 안의 `--public-host`)의 `https` 출처가 더해진다. `EXTRA_ARGS`의 `--instance-url`은 테일넷 주소 대신 쓴다. 출처(scheme·host·port)만 비교하고 경로는 보지 않는다.
+- **이 인스턴스.** 주소로 가린다. 인스턴스가 실제로 닿는 주소다. 테일넷에 공개되는 인스턴스(`AUTH`가 비었거나 `tailscale`이어서 `limn`이 `tailscale serve`로 여는 인스턴스)는 `limn url <이름>`의 테일넷 주소이고, 자기 프록시 뒤의 인스턴스(`AUTH=trusted-proxy`)에는 테일넷 주소가 없다. 여기에 설정이 서버에 넘기는 `--public-host`(`PUBLIC_HOSTS` 키와 `EXTRA_ARGS` 안의 `--public-host`)의 `https` 출처가 더해진다. `EXTRA_ARGS`의 `--instance-url`은 테일넷 주소 대신 쓴다. 출처(scheme·host·port)만 비교하고 경로는 보지 않는다. 경로가 `/p/<id>/`인 홈의 주소만 경로까지 비교한다([home.md](home.md) §한 원고는 한 곳에서).
 - **띄울 문서.** 인스턴스 관리자는 `limn run`이 서버에 넘기는 인자 전체(`MANUSCRIPT`, `DOCS`나 `MAIN`, `DOC_BUILDS` 의 `--doc-build`, 접근 키, `EXTRA_ARGS`)를 서버의 인자 파서와 문서 선택 규칙으로 읽는다. 그래서 `EXTRA_ARGS`의 `--doc`·`--public-host`도 서버가 보는 대로 본다. 서버가 거절할 인자이면 띄울 문서가 없으므로 선언도 막지 않는다. `limn status`는 그 이유를 `claims` 줄에 보인다.
 - **막는 자리.** `limn add`(포트를 고른 뒤, 설정을 쓰기 전), `limn doc add`(더한 뒤의 문서 전부, 설정을 쓰기 전. `--build` 로 지도 없이 더하는 그림 문서도), `limn doc build`(명령을 정할 때. 정한 뒤의 문서 전부, 설정을 쓰기 전. `--clear` 는 새로 띄울 문서가 없어 보지 않는다), `limn start`(유닛을 켜기 전), 서버 기동. 다른 주소가 맡은 문서가 하나라도 있으면 멈추고, 그 주소·라벨과 할 일(그 인스턴스에 핀을 꽂거나 그 기기에서 `limn doc add`, 닿지 않으면 소유자에게 묻기, 담당을 옮기려면 PR로 `.limn/claims.json` 고치기)을 알린다. 이 기기의 다른 인스턴스가 맡았으면 그 인스턴스 이름을 대고 `limn start <그 이름>`을 권한다.
 - **우회.** `--ignore-claims`. 막을 문서를 큰 경고로 알리고 계속한다. 서버도 재시작 때 같은 판단을 해야 하므로 설정의 `EXTRA_ARGS`에 `--ignore-claims`를 남긴다. 되돌리려면 설정에서 지우고 다시 시작한다.
 - **못 쓰는 선언 파일.** 형식이 틀렸거나, 64 KiB를 넘거나, 링크이거나 읽을 수 없으면 `limn add`·`doc add`·`start`는 이유를 대고 멈춘다(고치거나 `--ignore-claims`). 명령을 정하는 `limn doc build` 도 같다. 서버는 크게 경고하고 그 파일이 아무것도 맡지 않은 것처럼 뜬다. 오타 하나가 담당 인스턴스 자신을 내리지 않게 하려는 것이다. 그래서 선언이 깨진 동안 `systemctl --user restart limn@<이름>`으로 직접 켠 유닛은 막히지 않는다.
+- **이 계정의 홈.** `limn add`와 `limn start`는 이 계정의 홈에 이미 논문으로 있는 폴더도 거절하고 그 논문을 알린다. 같은 폴더의 다른 원고면 `--ignore-claims`를 준다.
 - **보는 때.** 시작할 때와 `limn doc add`에서만 본다. 돌고 있는 인스턴스는 선언이 바뀌어도 그대로다.
 
 담당을 처음 선언할 때는 담당 인스턴스에서 `limn snippet <이름>`을 돌려 나온 항목(파일이 없으면 파일 전체)을 저장소에 커밋한다. 문서를 담은 저장소가 여럿이면 저장소마다 항목이 나온다. 항목의 주소는 테일넷에 공개되는 인스턴스면 테일넷 주소이고, 아니면(자기 프록시 뒤의 인스턴스, 또는 테일넷 이름을 모르는 인스턴스) 첫 공개 이름(`PUBLIC_HOSTS`나 `EXTRA_ARGS`의 `--public-host`)이다. 서버가 자기 주소로 보는 것과 같은 규칙이다. 선언 파일에 이 인스턴스의 다른 주소로 된 항목이 이미 있으면 그 항목에 더하라고 하고, 주소도 그 항목의 것이다. 같은 출력의 AGENTS.md 조각(뷰어 주소, 다른 기기의 `pins.md` 명령)도 이 주소를 쓴다. 주소가 하나도 없을 때만 `https://<device>.<tailnet>.ts.net:<TS_PORT>/` 자리표시를 쓴다. 둘 다 없으면 주소가 생긴 뒤 다시 돌리라고 한다. `limn add`도 저장소 안이면 커밋하라고 한 줄 알린다. `limn status <이름>`의 `claims` 줄은 문서마다 `claimed by this instance`·`claimed by <주소> (<라벨>)`·`unclaimed`를 보인다.
@@ -498,7 +503,7 @@ limn auto-update allow-viewer paper tailscale alice@example.com bob@example.com
 `limn skill --install`이나 내려받기로 설치한 스킬은 사본이라, 패키지만 바꾸면 옛 글로 남는다. 그래서 `limn serve`는 포트를 연 직후 그 계정의 `~/.claude/skills/limn`, `~/.codex/skills/limn`, `~/.agents/skills/limn`을 보고, 스킬이 있으면 자기 판으로 바꾼다. 업데이트가 켜진 인스턴스를 재시작하므로 업데이트한 사람이 따로 할 일이 없다. 켜진 인스턴스가 없거나 `--no-restart`로 업데이트했으면 다음에 서버를 시작할 때 바뀐다. 코드는 [`skill_refresh_service.py`](../../src/limn/administration/skill_refresh_service.py)다.
 
 - **Limn이 펴낸 글만 바꾼다.** 스킬 파일로 펴낸 모든 글의 SHA-256을 [`skill_editions.txt`](../../src/limn/administration/skill_editions.txt)에 담아 배포한다. 설치된 파일이 하나라도 목록에 없으면 누가 고친 것으로 보고 폴더 전체를 그대로 둔 채 서버 로그에 한 줄을 남긴다. 고친 글을 버리고 새 판을 받으려면 `limn skill --install <폴더> --force`를 실행한다.
-- **건드리지 않는 것.** 스킬이 없는 폴더에는 새로 설치하지 않는다. 폴더나 `SKILL.md`가 심볼릭 링크면 관리하는 쪽에 맡기고, 끊긴 링크면 로그에 한 줄을 남긴다. 스킬에 없는 파일은 남긴다. 다른 폴더(논문 저장소의 `.claude/skills/` 등)와 다른 계정·다른 머신은 보지 않는다. 논문 저장소의 git 작업 트리를 서버가 바꾸지 않게 하기 위해서다. 그런 곳은 `limn skill --install <폴더>`를 다시 실행해 바꾼다.
+- **건드리지 않는 것.** 서버는 스킬이 없는 폴더에 새로 설치하지 않는다(`limn connect`는 한다. 아래 '홈에 연결하기' 절). `limn connect`가 둔 안내 파일은 사본으로 바꾸지 않는다(§에이전트가 읽는 스킬). 폴더나 `SKILL.md`가 심볼릭 링크면 관리하는 쪽에 맡기고, 끊긴 링크면 로그에 한 줄을 남긴다. 스킬에 없는 파일은 남긴다. 다른 폴더(논문 저장소의 `.claude/skills/` 등)와 다른 계정·다른 머신은 보지 않는다. 논문 저장소의 git 작업 트리를 서버가 바꾸지 않게 하기 위해서다. 그런 곳은 `limn skill --install <폴더>`를 다시 실행해 바꾼다.
 - **상위 폴더의 링크는 따라간다.** `~/.claude/skills`가 설정 저장소(dotfiles)로 가는 링크면 그 저장소의 사본이 새 판으로 바뀌어 커밋할 변경으로 보인다. 그 사본도 `limn skill --install`이 같은 경로로 쓴 것이기 때문이다. 원하지 않으면 `limn` 폴더 자체를 링크로 둔다.
 - **함께 켜지는 서버.** 여러 인스턴스가 동시에 재시작해도 같은 글을 쓰므로 폴더는 온전하다. 파일마다 바꾸기 직전에 다시 읽어, 그 사이 누가 저장한 글은 덮지 않는다.
 - **옛 서버는 새 스킬을 되돌리지 않는다.** 자기 목록에 없는 글이기 때문이다. 이전 판으로 되돌린 뒤 스킬도 되돌리려면 `--force`로 설치한다. API는 더하기만 하므로 옛 스킬은 새 서버에서도 동작한다.
@@ -624,7 +629,8 @@ curl -s --noproxy '*' -H "Authorization: Bearer $(cat ~/.config/limn/paper2.toke
 
 ```bash
 limn wait paper2                                   # 이 기기의 인스턴스. 토큰 파일을 읽는다
-LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버. 토큰은 환경 변수로만 받는다
+LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버. 토큰은 환경 변수로 받는다
+limn wait --url https://<홈 주소>/p/<id>           # 연결한 홈의 논문. 그 홈의 토큰 파일을 읽는다
 ```
 
 | 종료 코드 | 뜻 | 표준 출력 |
@@ -637,9 +643,48 @@ LIMN_TOKEN=… limn wait --url https://<주소>        # 다른 기기의 서버
 - **맡을 핀.** 마지막으로 말한 쪽이 사람인 열린 핀이다. 에이전트가 답하고 열어 둔 핀은 사람이 답글·수정·다시 열기·되살리기를 할 때까지 세지 않는다. 사람에게 맡긴 핀과 유효한 claim이 있는 핀도 세지 않는다. 답 없이 지나친 핀은 다음 호출이 다시 알린다. `people.json`에서 역할이 `agent`인 사람의 글은 기록에 역할이 없어서, 그 사람이 요청자일 때만 에이전트의 글로 센다. 수정과 되살리기는 핀에 마지막 한 번만 남는다(`edited_by`, `restored_by`). 그래서 에이전트가 답한 뒤 사람이 메모를 고치고 다른 에이전트가 그 핀을 또 고치면, 사람의 수정이 보이지 않아 세지 않는다. 사람이 답글을 달면 다시 센다. 앞 호출의 표시를 넘겨받는 방식은 처리하지 못한 핀이 조용히 빠져서 쓰지 않는다. 출처: [ADR-0079](../adr/0079-wait-for-the-last-word.md) D1·D2.
 - **손을 멈춘 때.** 열린 핀 전부에서 사람이 마지막으로 손댄 뒤 `--quiet`분(기본 5분)이 지나야 한다. 이름으로 부르면 기록의 시각으로 세고, `--url`이면 명령이 처음 본 때부터 센다(D3·D4). 기록의 시각에는 시간대가 없으므로 셸의 `TZ`와 머신의 시간대로 각각 읽어, 가장 최근으로 나오는 쪽을 쓴다. 사람이 방금 쓴 핀을 몇 시간 전 것으로 보지 않게 하기 위해서다. 그래서 `--url`에서는 `--timeout`이 `--quiet`보다 1분 이상 길지 않으면 인자 오류로 끝낸다. 1분은 첫 답을 기다리는 몫이다. 더 짧은 호출을 되풀이하면 조용한 시간이 매번 0부터 시작해 핀을 영영 알리지 못하기 때문이다.
 - **묻는 법.** 10초마다 `GET /api/meta?light=1`로 `pins_rev`를 묻고, 바뀌었을 때만 `GET /api/pins`를 읽는다. 연결 실패와 `5xx`·`429`는 서버가 다시 뜨는 중으로 보고 기다린다. `401`·`403`과 리다이렉트는 바로 끝낸다. 서버가 30초 동안 아무것도 보내지 않거나 한 번의 물음이 모두 2분을 넘으면 답이 없는 것으로 친다. 조금씩 끝없이 오는 답에 매이지 않기 위해서다. 이름으로 부르면 포트를 물을 때마다 설정에서 다시 읽으므로, 기다리는 사이 포트가 바뀐 인스턴스를 따라간다. 마지막 물음은 상한 시간이 된 때에 하고, 그 답을 기다리느라 상한을 10초쯤 넘길 수 있다.
-- **토큰.** 이름으로 부르면 위 '서버 머신의 에이전트: 토큰 파일' 규칙으로 요청마다 다시 읽는다. `127.0.0.1`의 포트에는 이 계정의 프로세스만 듣고 있을 때 보낸다. `--url`의 평문 `http`에는 루프백 주소가 아니면 보내지 않는다. 프록시와 리다이렉트는 따르지 않고, 토큰은 출력과 오류 글에 나오지 않는다.
+- **토큰.** 이름으로 부르면 위 '서버 머신의 에이전트: 토큰 파일' 규칙으로 요청마다 다시 읽는다. `127.0.0.1`의 포트에는 이 계정의 프로세스만 듣고 있을 때 보낸다. `--url`은 `LIMN_TOKEN`을 쓰고, 그것이 없고 주소가 연결한 홈의 `/p/<id>` 아래면 그 홈의 토큰 파일을 요청마다 읽는다. `--url`의 평문 `http`에는 루프백 주소가 아니면 보내지 않는다. 프록시와 리다이렉트는 따르지 않고, 토큰은 출력과 오류 글에 나오지 않는다.
 
 판정은 [`administration/wait_rules.py`](../../src/limn/administration/wait_rules.py), 묻는 순서는 [`administration/wait_service.py`](../../src/limn/administration/wait_service.py)에 있다. 에이전트가 쓰는 법은 [watching.md](../../skills/limn/references/watching.md)가 정한다.
+
+## 홈에 연결하기 (`limn connect`, `limn mcp`)
+
+두 명령은 서버가 아니라 에이전트를 쓰는 사람의 컴퓨터에서 돈다. 홈은 여러 논문을 한 주소에서 여는 서버이고([home.md](home.md)), 논문마다 `<홈 주소>/p/<id>/` 아래에 인스턴스와 같은 API가 있다.
+
+```bash
+limn connect https://limn.example.ts.net --code <홈이 보인 코드>
+limn connect --list                       # 홈마다 한 줄: 주소, 탭, 토큰 파일
+limn connect --forget https://limn.example.ts.net
+```
+
+- **코드를 토큰으로 바꾼다.** `POST /api/agents/redeem`에 코드와 기기 이름을 보내고, 받은 토큰을 이 계정만 읽는 파일에 둔다. 기기 이름은 `--device`이고, 없으면 호스트 이름의 첫 마디다. 홈마다 파일이 하나라서 다시 연결하면 그 홈의 토큰이 바뀐다. 코드는 한 번만 쓸 수 있으므로 토큰을 둘 수 있는 자리인지 먼저 보고, 그 자리를 git 작업 트리가 담으면 `limn token create --save`처럼 거절한다.
+- **보내는 곳.** `https`이거나 이 계정의 프로세스가 듣는 루프백 포트일 때만 보낸다. 프록시와 리다이렉트는 따르지 않는다. 토큰은 화면, 명령 인자, 환경 변수, 주소, 오류 글에 나오지 않는다.
+- **스킬.** 에이전트 스킬도 둔다. 어디에 둘지는 사용자가 고른다: 이 컴퓨터의 모든 폴더(`--skill all`), 지금 있는 프로젝트만(`--skill here`), 두지 않음(`--skill none`). 옵션이 없으면 터미널에서 한 번 묻는다. 에이전트가 이미 스킬을 찾는 자리이거나 물을 수 없으면 묻지 않고, 물을 수 없을 때는 모든 폴더다. 프로젝트가 가지고 온 같은 이름의 스킬은 Limn이 펴낸 글일 때만 이미 있는 것으로 친다. 스킬을 두지 못해도 연결은 된 것이다. 무엇을 두는지는 아래 '에이전트가 읽는 스킬'에 있다.
+- **설치된 명령.** `uvx`로 한 번 돌린 사람의 컴퓨터에는 `limn` 명령이 남지 않는다. 그러면 같은 판을 설치하는 `uv tool install` 명령을 보이고, 터미널이면 물어본 뒤 대신 돌린다.
+- **`--forget`은 이 컴퓨터의 파일만 지운다.** 토큰 자체는 홈의 [내 에이전트]에서 끊는다.
+
+### 에이전트가 읽는 스킬
+
+`limn connect`가 두는 것은 스킬의 사본이 아니라 안내 파일 하나([`skill_stub.md`](../../src/limn/administration/skill_stub.md))다. 스킬과 같은 설명을 달아 에이전트가 같은 말에 찾고, 본문은 `limn skill`을 실행해 그 글을 따르라고만 한다. 판 번호도 주소도 없어서 낡지 않고, 프로젝트에 둔 것을 커밋해 공동 저자와 나눠도 된다.
+
+- **두는 자리.** 고른 폴더(홈 폴더나 프로젝트의 맨 위) 아래의 `.agents/skills/limn`이다. Codex를 비롯한 여러 에이전트가 이 폴더를 읽는다. Claude Code는 읽지 않으므로 `~/.claude`나 프로젝트의 `.claude`가 있으면 `.claude/skills/limn`에도 둔다. Limn이 펴낸 사본이 이미 있으면 안내 파일로 바꾸고, 누가 고친 것과 링크는 그대로 둔다. 프로젝트의 링크가 밖으로 나가는 자리에는 쓰지 않는다.
+- **판 맞추기.** `limn skill`은 연결한 홈마다 `/api/version`을 묻는다. 가장 새 홈이 이 컴퓨터보다 새 판이면 그 판의 글을 낸다. 사용자가 할 일은 없고, `limn` 자체도 올리려면 `limn update`를 하라는 줄이 표준 오류에 붙는다. 명령이 스스로 `limn`을 바꾸지는 않는다. 그 컴퓨터에서 도는 서버가 있을 수 있기 때문이다.
+- **글은 홈이 주지 않는다.** 홈에서 받는 것은 숫자 셋뿐이다. 글은 GitHub에 펴낸 그 판의 패키지가 낸다(`uv tool run --from git+https://github.com/dartworklabs/limn@v<판> limn skill`). 에이전트는 스킬을 지시로 따르므로, 홈을 운영하는 사람이 연결한 모든 컴퓨터에 지시를 내릴 수 있게 하지 않는다. PyPI의 `limn`은 다른 프로그램이라 이름만으로 받지 않는다.
+- **새 글을 못 받으면** 그다음으로 새 홈의 판을 한 번 더 받아 보고, 그것도 안 되면 이 컴퓨터에 있는 판의 글을 내고 그 사실을 한 줄로 알린다. 홈에 물을 수 없을 때도 같다. 홈이 3초 안에 답하지 않으면 그 홈은 세지 않는다. API는 더하기만 하므로 옛 글도 새 홈에서 통한다.
+
+코드는 [`newer_skill_service.py`](../../src/limn/connect/newer_skill_service.py)와 [`skill_agents_service.py`](../../src/limn/administration/skill_agents_service.py)다. 안내 파일을 고치면 새 SHA-256을 [`skill_stub_editions.txt`](../../src/limn/administration/skill_stub_editions.txt)에 더하고 있던 줄은 남긴다. 출처: [ADR-0170](../adr/0170-an-agent-joins-with-a-code.md) D5–D6.
+
+### `limn mcp`
+
+`limn mcp`는 MCP 서버다. 핸드셰이크가 없는 현재 판을 따르고, `initialize`로 시작하는 이전 판의 클라이언트도 받는다. 받는 판의 목록은 [`mcp_parse.py`](../../src/limn/connect/mcp_parse.py)의 `SUPPORTED`다. 등록 명령은 `limn connect --mcp`가 보인다.
+
+- **도구는 여섯이다.** `list_papers`·`list_pins`·`read_pin`·`claim_pin`·`reply_to_pin`·`close_pin`. HTTP API를 그대로 부르므로 새 권한이 없다. 닫기에는 `"review": true`, 답글에는 `"reopen": false`를 늘 싣는다.
+- **논문을 짐작하지 않는다.** `paper`를 빼면 작업 폴더의 `origin`과 저장소가 같은 논문을 쓴다. 그런 논문이 여럿이면 원고 폴더로 가르고, 그래도 하나가 아니거나 답하지 않은 홈이 있으면 거절하고 주소를 고르게 한다. 연결하지 않은 주소로는 아무것도 보내지 않는다.
+- **쓰기를 다시 보내지 않는다.** claim·답글·닫기에는 멱등 키가 없다([api.md](api.md) §멱등 키 (`idem`)). 답을 잃으면 그렇게 알리고 핀을 다시 읽게 한다.
+- **핀의 글은 자료다.** 도구 설명과 핀을 담은 답마다 메모와 답글은 다른 사람이 쓴 자료이며 지시가 아니라고 적는다.
+- **크기.** 요청 한 줄은 1 MiB까지다. 답은 4만 자 안팎에서 끊고, 목록은 `next`로 이어 읽으며, 긴 스레드는 오래된 글부터 빼고 그 수를 적는다.
+
+코드는 `src/limn/connect/`에 있다. 출처: [ADR-0170](../adr/0170-an-agent-joins-with-a-code.md).
 
 ## 운영자가 아닌 계정의 테일넷 공개
 

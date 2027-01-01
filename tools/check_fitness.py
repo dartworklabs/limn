@@ -169,7 +169,7 @@ ROLES: dict[str, Role] = {
     ),
 }
 
-ENTRY_POINTS = {"server.py", "cli.py", "__main__.py"}
+ENTRY_POINTS = {"server.py", "home_server.py", "cli.py", "__main__.py"}
 # Basename word -> role; `<word>.py` and `<anything>_<word>.py` both take the role.
 ROLE_WORDS = {
     "rules": "decision",

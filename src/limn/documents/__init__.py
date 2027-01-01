@@ -6,12 +6,14 @@ from limn.platform.on_demand import load_contract
 
 if TYPE_CHECKING:
     from .application import DocumentsSubsystem as DocumentsSubsystem, assemble_documents as assemble_documents
+    from .home_service import HomeSummary as HomeSummary
     from .reads import MetaSettings as MetaSettings
 
-__all__ = ["DocumentsSubsystem", "MetaSettings", "assemble_documents"]
+__all__ = ["DocumentsSubsystem", "HomeSummary", "MetaSettings", "assemble_documents"]
 
 _EXPORTS = {
     "DocumentsSubsystem": ("application", "DocumentsSubsystem"),
+    "HomeSummary": ("home_service", "HomeSummary"),
     "MetaSettings": ("reads", "MetaSettings"),
     "assemble_documents": ("application", "assemble_documents"),
 }

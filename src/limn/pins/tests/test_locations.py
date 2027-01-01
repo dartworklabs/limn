@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from hypothesis import given, settings, strategies as st
 
@@ -328,6 +329,27 @@ class WhatIsRememberedIsNotPermission(unittest.TestCase):
         self.assertIsNotNone(Locations(self.root, self.state).file(str(self.main), None, None))
         self.swap_for_a_link_out()
         self.assertIsNone(Locations(self.root, self.state).file(str(self.main), None, None))
+
+    def test_a_root_whose_place_is_settled_holds_no_file_once_it_leads_elsewhere(self):
+        """A home's manuscript whose folder became a link: what it leads to is another paper's. Every reading asks for
+        the tree's bounds."""
+        main = str(self.main)
+        aside = self.root.with_name("aside")
+        self.root.rename(aside)
+        self.root.symlink_to(aside)
+        self.assertIsNotNone(Locations(self.root, self.state).file(main, None, None))
+        self.root.unlink()
+        aside.rename(self.root)
+        with mock.patch.object(files, "_held_roots", set[Path]()):
+            files.hold_root(self.root)
+            self.assertIsNotNone(Locations(self.root, self.state).file(main, None, None))
+            self.root.rename(aside)
+            self.root.symlink_to(aside)
+            self.assertIsNone(Locations(self.root, self.state).file(main, None, None))
+            self.assertNotIsInstance(files.file_in_tree(main, self.root, self.state), files.ManuscriptFile)
+            self.root.unlink()
+            aside.rename(self.root)
+            self.assertIsNotNone(Locations(self.root, self.state).file(main, None, None))
 
     def test_a_remembered_location_reads_nothing_through_a_link_put_in_its_place(self):
         """Within one computation the place is remembered, but the read is checked at the read: after the file is

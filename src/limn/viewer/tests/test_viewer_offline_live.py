@@ -15,6 +15,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_offline_live.py
 import json
 import re
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from limn.builds import document_store, page_folder_store
@@ -397,6 +398,25 @@ class Refused(LiveBase):
     def test_the_copy_goes_and_unsent_writing_stays_when_the_page_answers_401(self):
         """An identity the server no longer knows."""
         self.refused_page(401)
+
+    def test_the_copy_goes_when_the_paper_is_not_there_for_the_person_and_not_when_a_file_is_gone(self):
+        """A paper somebody may see no longer is answered as one that is not there (404 no_such_paper). Any other 404 is
+        of one file, and takes nothing."""
+        for reason, goes in (("not_found", False), ("no_such_paper", True)):
+            with self.subTest(reason=reason):
+                tab = self.opened()
+                tab.stop_polling()
+                self.answer_with(404, reason=reason)
+                image = next(url for url in tab.cache_urls() if url.startswith("/pages/"))
+                asked = "async url => (await fetch(url, {cache: 'no-store'})).status"
+                self.assertEqual(tab.page.evaluate(asked, image), 404)
+                if goes:
+                    tab.until(partial(self.gone, tab), what="the copy gone")
+                else:
+                    tab.page.wait_for_timeout(300)
+                    self.assertFalse(self.gone(tab))
+                self.answer_as_before()
+                tab.page.close()
 
     def test_the_copy_goes_when_a_file_it_holds_is_refused(self):
         """The refusal comes on a page image, the page itself not asked again."""

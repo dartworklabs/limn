@@ -47,6 +47,7 @@ const SYNC_REASON: Record<string, string> = {
   not_main: '현재 체크아웃이 main이 아닙니다',
   dirty: '로컬에 커밋되지 않은 수정이 있습니다',
   diverged: '로컬 main과 원격 main이 갈라졌습니다',
+  leads_outside: '새 커밋의 링크가 원고 폴더를 다른 곳으로 돌려놓습니다',
   fetch_failed: '원격을 확인하지 못했습니다',
   fetch_timeout: '원격 확인 시간이 초과됐습니다',
   status_failed: '로컬 수정 상태를 읽지 못했습니다',
@@ -115,7 +116,8 @@ function confirmAccessText() {
 // signed in, the stale and sync badges and the pins.md help text; the rebuild button is hidden unless the document
 // builds from source. Reads META only and sends nothing.
 function drawMeta() {
-  $('#update-check').hidden = !isHuman();
+  const update = $('#update-check'); // not on a server of several papers, which is updated as one
+  if (update) update.hidden = !isHuman();
   const meta = knownMeta();
   document.body.classList.toggle('no-rebuild', !buildsFromSource(meta.kind));
   $('#view-revisions').hidden = !hasChangesView(meta.kind);

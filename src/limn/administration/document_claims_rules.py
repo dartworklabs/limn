@@ -22,17 +22,19 @@ Host = NewType("Host", str)  # a lower-case DNS name or IP address, without a tr
 Port = NewType("Port", int)  # 1-65535; the scheme's default when the URL names none
 DocumentPath = NewType("DocumentPath", str)  # a document's path below the repository root, POSIX separators
 DocumentKey = NewType("DocumentKey", str)  # the document's key in this start (main for a single document)
+HomePaper = NewType("HomePaper", str)  # a paper's id at a home of many papers, "" for a server of its own
 InstanceName = NewType("InstanceName", str)  # an instance's name in this machine's config folder
 
 
 @dataclass(frozen=True)
 class Origin:
-    """Where an instance is reached: scheme, host and port. Two URLs name one instance when their origins are equal;
-    the path and a trailing slash do not count."""
+    """Where an instance is reached: scheme, host and port, and at a home of many papers (docs/handbook/home.md) the
+    paper. Two URLs name one instance when these are equal; any other path and a trailing slash do not count."""
 
     scheme: Scheme
     host: Host
     port: Port
+    paper: HomePaper = HomePaper("")
 
 
 @dataclass(frozen=True)

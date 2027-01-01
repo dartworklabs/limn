@@ -11,7 +11,8 @@ from typing import Literal
 
 from limn.runtime.documents import Doc
 from limn.sync import run
-from limn.sync.rules import Status, deferred
+from limn.sync.link_service import Confined
+from limn.sync.rules import MAIN, Followed, Status, deferred
 
 # The most a close waits for its document's files before it is written (refresh_watched): the pull, a round in flight
 # and the import together. Agents close with a plain curl and no --max-time, and an agent's shell may stop a command
@@ -51,6 +52,8 @@ class SyncContext:
     build_timeout: float = 0.0
     command_due: Callable[[Doc], bool] = lambda doc: False
     worth_building: Callable[[Doc], bool] = lambda doc: True
+    confined: Confined | None = None  # what no pull may lead elsewhere (run.pull)
+    followed: Followed = MAIN  # the branch the watch and a close fast-forward
 
 
 @dataclass
@@ -72,7 +75,9 @@ class SyncService:
         pulled: dict[str, object] | None = None
         try:
             with run.held_checkout(
-                c.share, len(c.docs) > 1, lambda: run.pull(c.manuscript, main_only=False, git=c.git, writing=c.writing)
+                c.share,
+                len(c.docs) > 1,
+                lambda: run.pull(c.manuscript, main_only=False, git=c.git, writing=c.writing, confined=c.confined),
             ) as record:
                 pulled = record
                 yield record
@@ -98,7 +103,9 @@ class SyncService:
         return c.watch.once(
             c.docs,
             c.enabled,
-            lambda: run.pull(c.manuscript, main_only=True, git=c.git, writing=c.writing),
+            lambda: run.pull(
+                c.manuscript, main_only=True, git=c.git, writing=c.writing, followed=c.followed, confined=c.confined
+            ),
             c.share,
             c.start_build,
             c.stamp,
@@ -132,7 +139,14 @@ class SyncService:
             lambda: c.watch.once(
                 c.docs,
                 c.enabled,
-                lambda: run.pull(c.manuscript, main_only=True, git=bounded, writing=c.writing),
+                lambda: run.pull(
+                    c.manuscript,
+                    main_only=True,
+                    git=bounded,
+                    writing=c.writing,
+                    followed=c.followed,
+                    confined=c.confined,
+                ),
                 c.share,
                 c.start_build,
                 c.stamp,
@@ -160,6 +174,12 @@ class SyncService:
         """Keep checking remote main until this run stops, with a long fetch after a round that had no time for its own
         (run.fetch_ahead)."""
         c = self.context()
-        c.watch.watch(
-            stop, run.SYNC_EVERY_S, self.once, c.stamp, lambda: run.fetch_ahead(c.manuscript, c.git_until, stop)
-        )
+
+        def ahead() -> bool:
+            """The long fetch, in the repository that the pulls are for."""
+            if c.confined is None:
+                return run.fetch_ahead(c.manuscript, c.git_until, stop)
+            held = c.confined.repository
+            return (held / ".git").exists() and c.confined.is_at(str(held)) and run.fetch_ahead(held, c.git_until, stop)
+
+        c.watch.watch(stop, run.SYNC_EVERY_S, self.once, c.stamp, ahead)

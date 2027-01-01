@@ -12,10 +12,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
-from limn.administration.api_client_service import Answer, call
 from limn.administration.wait_answer_parse import NotLimn, ServerFacts, open_pins, server_facts
 from limn.administration.wait_rules import decide, last_touched
 from limn.administration.wait_values import Epoch, NothingToDo, OpenPin, Ready, Seconds, Stamp, StillWriting
+from limn.platform.server_call import Answer, call
 
 POLL = 10.0  # seconds between two questions
 PATIENCE = 30.0  # seconds the server may be silent

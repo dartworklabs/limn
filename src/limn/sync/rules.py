@@ -18,8 +18,10 @@ from typing import Literal, NewType, TypeAlias
 Status: TypeAlias = dict[str, str | None]  # a pull's record or the watch's status: words, commits and a time
 GitWords = NewType("GitWords", str)  # what git wrote to stderr, made fit for the server's log (limn.sync.run.git_words)
 NO_WORDS = GitWords("")
+Followed = NewType("Followed", str)  # the branch the watch fast-forwards, as git names it in full
+MAIN = Followed("refs/heads/main")
 
-SkipReason: TypeAlias = Literal["not_git", "no_upstream", "not_main", "dirty", "diverged"]
+SkipReason: TypeAlias = Literal["not_git", "no_upstream", "not_main", "dirty", "diverged", "leads_outside"]
 FailReason: TypeAlias = Literal[
     "fetch_timeout", "fetch_failed", "status_failed", "merge_timeout", "locked", "merge_failed"
 ]
@@ -47,8 +49,9 @@ class UpToDate:
 @dataclass(frozen=True)
 class PullSkipped:
     """The pull stopped before changing anything, for a reason of the checkout: not a repository, no upstream (or one the
-    remote no longer has), not on a main that follows a remote's main (not_main, the watch only), a dirty tree, or a
-    history that cannot fast-forward. head is HEAD as it stays (None for not_git, or when HEAD is unreadable). said is what git said about it (git_words), for the server's log alone."""
+    remote no longer has), not on a main that follows a remote's main (not_main, the watch only), a dirty tree, a
+    history that cannot fast-forward, or a new commit whose link leads the manuscript elsewhere
+    (leads_outside, a home's papers only). head is HEAD as it stays (None for not_git, or when HEAD is unreadable). said is what git said about it (git_words), for the server's log alone."""
 
     reason: SkipReason
     head: str | None
@@ -112,11 +115,12 @@ def fetch_failure(rc: int | None, head: str | None, said: GitWords = NO_WORDS) -
 MAIN_TRACKING = "--format=%(HEAD) %(upstream:remotename) %(upstream:remoteref)"
 
 
-def tracks_main(rc: int | None, out: str) -> bool:
+def tracks_main(rc: int | None, out: str, followed: Followed = MAIN) -> bool:
     """True when the checkout is on branch main and its upstream is some remote's main, from `git for-each-ref
-    MAIN_TRACKING refs/heads/main`; the watch fast-forwards nothing else."""
+    MAIN_TRACKING refs/heads/main`; the watch fast-forwards nothing else. followed is another branch in main's place, for a
+    checkout that a home made of it."""
     fields = out.split()
-    return rc == 0 and fields[:1] == ["*"] and fields[1:2] != ["."] and fields[2:] == ["refs/heads/main"]
+    return rc == 0 and fields[:1] == ["*"] and fields[1:2] != ["."] and fields[2:] == [followed]
 
 
 def is_dirty(porcelain: str) -> bool:

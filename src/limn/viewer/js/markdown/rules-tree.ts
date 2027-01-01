@@ -1,4 +1,5 @@
 /** Resolve manuscript-relative references and classify the actions allowed for images and links. */
+import { at } from '../platform/base.ts';
 import { linkHref } from './rules-links.ts';
 
 // ---------------- Relative references: the manuscript tree (ADR-0030)
@@ -55,7 +56,7 @@ function isImagePath(path: string) {
 // The address an image of the tree loads from: this origin's read-only GET /api/asset, built here from the checked path
 // and never from the document's text. Pure.
 function assetUrl(doc: string | null, path: string) {
-  return '/api/asset?doc=' + encodeURIComponent(String(doc || '')) + '&path=' + encodeURIComponent(path);
+  return at('/api/asset?doc=' + encodeURIComponent(String(doc || '')) + '&path=' + encodeURIComponent(path));
 }
 // What an image's source loads (pure, base as treePath's): {path} for a file of the tree with an image suffix, or {why}
 // - 'remote' (http(s) or '//host': the third party would learn who opened the document, and when, from where), 'data'

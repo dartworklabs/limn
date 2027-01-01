@@ -206,6 +206,7 @@ def assemble_pins(
     docs: list[Doc],
     builds: BuildAnswers,
     known_people: Callable[[Sequence[Json] | None], Mapping[str, Record]],
+    reachable_people: Callable[[Sequence[Json] | None], Mapping[str, Record]],
     notice_sink: Callable[[PinNotice], Json | None],
     emit_events: Callable[[list[Json | None]], None],
     recent_events: Callable[[], Sequence[Json]],
@@ -219,7 +220,9 @@ def assemble_pins(
     document_boxes: DocumentBoxes = lambda doc, by: None,
     mark_rounds: Callable[[], int] = lambda: 0,
 ) -> PinSubsystem:
-    """Assemble pin reads, transactions, routes and startup using explicit deferred collaborators. refresh_watched brings the
+    """Assemble pin reads, transactions, routes and startup using explicit deferred collaborators. known_people names the
+    people on pins; reachable_people are those of them who may see this run's papers, whom a pin can be handed to or a
+    note can mention. refresh_watched brings the
     files of a watched document (by key) up to date - the sync capability's pull and the builds' import, wired by the
     composition root - and reports a figure's local publication before an agent's close of one of its pins is written
     (docs/handbook/api.md §닫을 때 사유 남기기). verdict_keys answers the verdict words a document declares now - the
@@ -239,6 +242,7 @@ def assemble_pins(
         docs,
         builds,
         known_people,
+        reachable_people,
         notice_sink,
         emit_events,
         recent_events,
@@ -306,6 +310,7 @@ def assemble_pins(
         before_lock=before_lock,
         before_lock_files=commands.pairs.watched,
         due=commands.pairs.lag_due,
+        held_back=commands.led_astray,
     )
     startup = PinStartup(commands.init_seq, render, maintenance.run, maintenance.watch, learn_record_folders)
     counts = PinCountQueries(

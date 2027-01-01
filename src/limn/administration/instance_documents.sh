@@ -597,6 +597,7 @@ pairs_without() {
 load_to_change() {
     with_lock
     load "$1" || die "no config found: $1; limn list shows the instances there are"
+    no_home "$1" doc
 }
 
 # write_conf_docs <name> <DOCS string> — leaves the loaded C_* (filled in by load) as-is and rewrites
@@ -659,6 +660,7 @@ cmd_doc_list() {
     need_name "$n"
     (($# == 1)) || misuse "unknown argument: $2"
     load "$n" || die "no config found: $n; limn list shows the instances there are"
+    no_home "$n" doc
     if [[ -z "$C_DOCS" ]]; then
         say "single document (MAIN=${C_MAIN:-auto-detected})"
         return 0

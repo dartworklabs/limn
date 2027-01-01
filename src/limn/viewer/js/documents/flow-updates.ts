@@ -11,6 +11,7 @@
 //   (documents/view-status.ts);
 // - back after a while, what came meanwhile is said as one message (platform/notices.ts digestBegin,
 //   documents/flow-polling.ts).
+import { own } from '../platform/base.ts';
 import {
   DOC,
   DOCS,
@@ -67,7 +68,7 @@ function seenStore(): Record<string, unknown> {
   let raw = SEEN_MEM;
   if (raw === null)
     try {
-      raw = localStorage.getItem('limnSeen');
+      raw = localStorage.getItem(own('limnSeen'));
     } catch (error) {
       raw = SEEN_MEM = '{}';
     }
@@ -86,7 +87,7 @@ function seenSave(all: Record<string, unknown>) {
     return;
   }
   try {
-    localStorage.setItem('limnSeen', raw);
+    localStorage.setItem(own('limnSeen'), raw);
   } catch (error) {
     SEEN_MEM = raw;
   }

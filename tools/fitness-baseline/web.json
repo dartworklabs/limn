@@ -14,9 +14,6 @@
   "web/errors.py": {
     "isinstance": 1
   },
-  "web/handler.py": {
-    "isinstance": 1
-  },
   "web/parse.py": {
     "io": 1
   },

@@ -4,6 +4,7 @@
 // on --allow, a transition view of two columns. Drawn only for an owner (access/flow.ts): a control that a row, or a
 // role, may not use is not drawn at all - it is not hidden, since a hidden button would stay in the document.
 // Everything is drawn from the last GET /api/access answer (access/state.ts ACCESS); nothing here sends a request.
+import { BASE } from '../platform/base.ts';
 import { Html, html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translate, translateTemplate } from '../platform/i18n.ts';
 import { $, findAll, findMaybe } from '../platform/dom.ts';
@@ -45,15 +46,21 @@ function myLogin() {
 
 // ---------------------------------------------------------------- the entry and the dialog's frame
 
-/** The entry in [더보기], shaped like the Trash's: an icon, the label, how many members and a chevron. */
+/** The entry in [더보기], shaped like the Trash's: an icon, the label, how many members and a chevron. Where one server
+ * holds several papers (BASE), who may come in is decided for all of them on the list of papers, and the entry leads
+ * there (access/flow.ts openAccess). */
 function entryButton(view: AccessView) {
   return html`<button
     id="m-access"
     data-act="access-open"
     data-close="1"
-    data-tip="${translate('이 인스턴스에 들어올 수 있는 사람을 봅니다. 소유자만 볼 수 있습니다')}"
+    data-tip="${translate(
+      BASE
+        ? '이 서버에 들어올 수 있는 사람을 논문 목록에서 정합니다. 소유자만 볼 수 있습니다'
+        : '이 인스턴스에 들어올 수 있는 사람을 봅니다. 소유자만 볼 수 있습니다',
+    )}"
   >
-    ${lucideIcon('lock-open')}<span class="lbl">${translate('접근 관리')}</span
+    ${lucideIcon('lock-open')}<span class="lbl">${translate(BASE ? '사람' : '접근 관리')}</span
     ><span class="m-n" id="m-access-n">${view.members.length}</span>
   </button>`;
 }

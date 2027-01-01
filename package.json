@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node tools/build_viewer.mjs && node tools/build_mermaid.mjs",
     "build:check": "node tools/build_viewer.mjs --check && node tools/build_mermaid.mjs --check",
-    "typecheck": "node node_modules/typescript-7/bin/tsc -p .",
+    "typecheck": "node node_modules/typescript-7/bin/tsc -p . && node node_modules/typescript-7/bin/tsc -p tsconfig.home.json",
     "lint": "eslint --max-warnings 0 src/limn/viewer/js",
     "boundaries": "node tools/check_viewer_boundaries.mjs",
     "test": "node --test tools/tests/*.test.mjs",

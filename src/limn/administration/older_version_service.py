@@ -20,6 +20,7 @@ FIRST_SERVED: Mapping[str, Version] = {
     ".typ": (0, 4, 78),
     **dict.fromkeys(PARAGRAPH_KINDS, PARAGRAPHS_SERVED),
 }
+HOMES_SERVED: Version = (0, 9, 0)  # limn home: an older one finds no manuscript in such a config and does not start
 # From this release until paragraphs can be read, an open pin on a HWP or Word file fails every write to any pin.
 WRITES_STOP: Version = (0, 4, 50)
 # The first release that ends a line of the pin files at LF only. An older one reads a pin with a line separator whole as
@@ -82,15 +83,21 @@ def in_the_way(target: Version, name: str, state: Path, documents: Iterable[tupl
 
 
 def main(argv: Sequence[str]) -> int:
-    """`limn update` calls this with <ref> <installed version> and, for each instance, its name, state folder, DOCS and MAIN: 1,
+    """`limn update` calls this with <ref> <installed version> and, for each instance, its name, state folder, DOCS, MAIN and KIND: 1,
     and what is in the way on stderr, when ref is an older release that cannot take what is here; 0 otherwise."""
     ref, installed, *settings = argv
     target, now = release(ref), release(installed)
     if target is None or now is None or target >= now:
         return 0
     lines: list[str] = []
-    for i in range(0, len(settings), 4):
-        name, state, listed, only = settings[i : i + 4]
+    for i in range(0, len(settings), 5):
+        name, state, listed, only, kind = settings[i : i + 5]
+        if kind:
+            if target < HOMES_SERVED:
+                lines.append(
+                    "%s: it does not start a home of many papers (that needs %s)" % (name, dotted(HOMES_SERVED))
+                )
+            continue
         entries = [entry.partition("=") for entry in listed.split(";")] if listed else []
         documents = [(key, rest.partition(":")[2]) for key, _, rest in entries] or [("main", only)]
         lines += in_the_way(target, name, Path(state), documents)

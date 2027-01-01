@@ -8,8 +8,10 @@ a path of the state folder. The writes are limn.security.access_service's; each 
 whether the authority it was handed is the people store's, for this very operation.
 """
 
-from collections.abc import Callable, Iterable, Mapping
+import contextlib
+from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import NamedTuple
 
 from limn.platform.json_parse import is_list, is_object
@@ -156,9 +158,9 @@ def _access_unreadable() -> HTTPError:
     )
 
 
-def _write_failed(wiring: AccessWiring, e: OSError) -> HTTPError:
+def _write_failed(warn: Callable[[str], object], e: OSError) -> HTTPError:
     """500 for a file that could not be written. The system's text names a path, so it stays in the server's log."""
-    wiring.warn("warning: access change not written: %s" % e)
+    warn("warning: access change not written: %s" % e)
     return HTTPError(500, "파일을 쓰지 못했습니다 — 서버 로그를 확인한 뒤 다시 눌러 보세요.", reason="internal")
 
 
@@ -215,7 +217,8 @@ def access_view(wiring: AccessWiring, requester: str, principal: object) -> Json
     """GET /api/access: the flag with its stamp, whether turning it off would admit everyone (neither --allow nor
     --members-only: a set that cannot be listed), the run's arguments, the member rows, the transition screen while the
     instance is not managed, what turning management off would do while it is (`off_preview`, judged for `requester` -
-    the owner reading - through the same rule that would refuse the press), and the tailnet's people who are not
+    the owner reading - through the same rule that would refuse the press; never in a home, where it cannot be turned
+    off), and the tailnet's people who are not
     members. 403 access_unreadable or people_unreadable while either file cannot be used. Reads only."""
     facts, rows, config = wiring.facts(), wiring.rows(), wiring.settings()
     if facts.managed == "unusable":
@@ -232,7 +235,7 @@ def access_view(wiring: AccessWiring, requester: str, principal: object) -> Json
     out["unmanaged_admits_everyone"] = not config.allow and not members_only
     out["args"] = {"allow": sorted(config.allow), "members_only": members_only}
     out["members"] = [_member(x) for x in rows]
-    if managed:
+    if managed and config.home is None:
         out["off_preview"] = _off(
             off_preview(
                 config.allow,
@@ -268,16 +271,6 @@ def _unmanaged(flag: ManagedAccess) -> HTTPError:
     return HTTPError(409, "접근 관리를 먼저 켜세요 — 지금은 멤버 목록이 입장을 정하지 않습니다.", reason="not_managed")
 
 
-def _require_managed(wiring: AccessWiring) -> None:
-    """A member change needs the flag on. This is the early check, for the better message: it reads the flag before
-    the body, so a request on an unmanaged instance is answered without touching the member list. It does not decide
-    - between it and the write the flag can change - which is why the write's own transaction reads the flag again
-    under the people lock (access_service.NotManagedNow) and that read is the one that governs."""
-    flag = wiring.facts().managed
-    if flag != "managed":
-        raise _unmanaged(flag)
-
-
 def _audit_for(wiring: AccessWiring, authority: Mapping[str, object]) -> Callable[[str, Json], object]:
     """The people store's audit sink for the owner this authority names: each line is recorded through "http"."""
     by = dict(authority)
@@ -301,73 +294,100 @@ def _role_of(body: Mapping[str, object], login: str) -> str:
     return role
 
 
+@dataclass(frozen=True)
+class MemberDesk:
+    """The three changes of one member, for whoever has already settled that the owner who asks may make them: the viewer
+    by the authority of the request, a home by the role of the person (limn.home.people_application). folder holds
+    people.json, flag says what access.json does, audit records a change as the owner's (action, details), and warn takes
+    the text of a failure that stays in the server's log."""
+
+    folder: Path
+    flag: Callable[[], ManagedAccess]
+    audit: Callable[[str, Json], object]
+    warn: Callable[[str], object]
+
+    def _require_managed(self) -> None:
+        """A member change needs the flag on. This is the early check, for the better message: it reads the flag before
+        the body, so a request on an unmanaged instance is answered without touching the member list. It does not decide
+        - between it and the write the flag can change - which is why the write's own transaction reads the flag again
+        under the people lock (access_service.NotManagedNow) and that read is the one that governs."""
+        flag = self.flag()
+        if flag != "managed":
+            raise _unmanaged(flag)
+
+    @contextlib.contextmanager
+    def _refusals(self) -> Generator[None, None, None]:
+        """What the member operations raise, as the answers they are given."""
+        try:
+            yield
+        except NotManagedNow as e:
+            raise _unmanaged(e.flag) from None
+        except RoleNotSettable as e:
+            raise _role_not_settable(e.login, e.role) from None
+        except AlreadyMember as e:
+            raise HTTPError(
+                409, "이미 멤버입니다: %s — 역할은 바꾸기로 고치세요." % e.login, reason="already_member"
+            ) from None
+        except LastOwner as e:
+            raise _last_owner(e) from None
+        except PeopleUnusable:
+            raise _people_unreadable() from None
+        except OSError as e:
+            raise _write_failed(self.warn, e) from None
+
+    def add(self, body: Mapping[str, object]) -> Json:
+        """{login, role, name?}: adds a member -> {ok, member}. 409 already_member."""
+        self._require_managed()
+        login = _login_of(body)
+        role = _role_of(body, login)
+        name = body.get("name")
+        if name is not None and type(name) is not str:
+            raise _bad_request("name")
+        with self._refusals():
+            return {"ok": True, "member": _member(add_settable(self.folder, login, role, name, self.audit))}
+
+    def give_role(self, body: Mapping[str, object]) -> Json:
+        """{login, role}: changes a member's role -> {ok, member}. 409 not_a_member for a login that is not a member (the
+        requested state is unreachable), last_owner when it would demote the only owner."""
+        self._require_managed()
+        login = _login_of(body)
+        role = _role_of(body, login)
+        with self._refusals():
+            entry = set_settable_role(self.folder, login, role, self.audit)
+        if entry is None:
+            raise HTTPError(409, "멤버가 아닙니다: %s — 먼저 들이세요." % login, reason="not_a_member")
+        return {"ok": True, "member": _member(entry)}
+
+    def remove(self, body: Mapping[str, object]) -> Json:
+        """{login}: removes a member -> {ok, member}; member is null when the login was not a member (the end state
+        already holds, so it is a 200). 409 last_owner when it would remove the only owner."""
+        self._require_managed()
+        login = _login_of(body)
+        with self._refusals():
+            entry = remove_settable(self.folder, login, self.audit)
+        return {"ok": True, "member": None if entry is None else _member(entry)}
+
+
+def _desk(wiring: AccessWiring, authority: Mapping[str, object], operation: str) -> MemberDesk:
+    """The member changes for the owner this authority names, once it is the people store's for this operation."""
+    _authorize(wiring, authority, operation)
+    audit = _audit_for(wiring, authority)
+    return MemberDesk(wiring.settings().access_dir, lambda: wiring.facts().managed, audit, wiring.warn)
+
+
 def member_add(wiring: AccessWiring, authority: Mapping[str, object], body: Mapping[str, object]) -> Json:
-    """POST /api/members/add {login, role, name?}: adds a member -> {ok, member}. 409 already_member."""
-    _authorize(wiring, authority, "member-add")
-    _require_managed(wiring)
-    login = _login_of(body)
-    role = _role_of(body, login)
-    name = body.get("name")
-    if name is not None and type(name) is not str:
-        raise _bad_request("name")
-    try:
-        entry = add_settable(wiring.settings().state, login, role, name, _audit_for(wiring, authority))
-    except NotManagedNow as e:
-        raise _unmanaged(e.flag) from None
-    except RoleNotSettable as e:
-        raise _role_not_settable(e.login, e.role) from None
-    except AlreadyMember as e:
-        raise HTTPError(
-            409, "이미 멤버입니다: %s — 역할은 바꾸기로 고치세요." % e.login, reason="already_member"
-        ) from None
-    except PeopleUnusable:
-        raise _people_unreadable() from None
-    except OSError as e:
-        raise _write_failed(wiring, e) from None
-    return {"ok": True, "member": _member(entry)}
+    """POST /api/members/add (MemberDesk.add)."""
+    return _desk(wiring, authority, "member-add").add(body)
 
 
 def member_role(wiring: AccessWiring, authority: Mapping[str, object], body: Mapping[str, object]) -> Json:
-    """POST /api/members/role {login, role}: changes a member's role -> {ok, member}. 409 not_a_member for a login
-    that is not a member (the requested state is unreachable), last_owner when it would demote the only owner."""
-    _authorize(wiring, authority, "member-role")
-    _require_managed(wiring)
-    login = _login_of(body)
-    role = _role_of(body, login)
-    try:
-        entry = set_settable_role(wiring.settings().state, login, role, _audit_for(wiring, authority))
-    except NotManagedNow as e:
-        raise _unmanaged(e.flag) from None
-    except RoleNotSettable as e:
-        raise _role_not_settable(e.login, e.role) from None
-    except LastOwner as e:
-        raise _last_owner(e) from None
-    except PeopleUnusable:
-        raise _people_unreadable() from None
-    except OSError as e:
-        raise _write_failed(wiring, e) from None
-    if entry is None:
-        raise HTTPError(409, "멤버가 아닙니다: %s — 먼저 들이세요." % login, reason="not_a_member")
-    return {"ok": True, "member": _member(entry)}
+    """POST /api/members/role (MemberDesk.give_role)."""
+    return _desk(wiring, authority, "member-role").give_role(body)
 
 
 def member_remove(wiring: AccessWiring, authority: Mapping[str, object], body: Mapping[str, object]) -> Json:
-    """POST /api/members/remove {login}: removes a member -> {ok, member}; member is null when the login was
-    not a member (the end state already holds, so it is a 200). 409 last_owner when it would remove the only owner."""
-    _authorize(wiring, authority, "member-remove")
-    _require_managed(wiring)
-    login = _login_of(body)
-    try:
-        entry = remove_settable(wiring.settings().state, login, _audit_for(wiring, authority))
-    except NotManagedNow as e:
-        raise _unmanaged(e.flag) from None
-    except LastOwner as e:
-        raise _last_owner(e) from None
-    except PeopleUnusable:
-        raise _people_unreadable() from None
-    except OSError as e:
-        raise _write_failed(wiring, e) from None
-    return {"ok": True, "member": None if entry is None else _member(entry)}
+    """POST /api/members/remove (MemberDesk.remove)."""
+    return _desk(wiring, authority, "member-remove").remove(body)
 
 
 def _targets(body: Mapping[str, object], managed: bool) -> list[TargetMember] | None:
@@ -409,9 +429,15 @@ def set_managed(wiring: AccessWiring, authority: Mapping[str, object], body: Map
         raise _bad_request("managed")
     targets = _targets(body, managed)
     config = wiring.settings()
+    if config.home is not None and not managed:
+        raise HTTPError(
+            409,
+            "이 서버는 명단에 있는 사람만 들어옵니다 — 접근 관리를 끌 수 없습니다.",
+            reason="always_managed",
+        )
     try:
         result = apply_managed(
-            config.state,
+            config.access_dir,
             targets,
             dict(authority),
             managed,
@@ -438,7 +464,7 @@ def set_managed(wiring: AccessWiring, authority: Mapping[str, object], body: Map
     except FlagNotWritten as e:
         raise _flag_not_written(wiring, e) from None
     except OSError as e:
-        raise _write_failed(wiring, e) from None
+        raise _write_failed(wiring.warn, e) from None
     return {
         "ok": True,
         "managed": result.managed,

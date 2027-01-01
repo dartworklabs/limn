@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.9.0 — 2027-01-02
+
+One server for all the papers of a lab (`limn home`):
+
+- `limn home init <name> --owner <login>` sets up a **home**: one address, one port and one
+  thing to update for every paper. People open the address, add a paper and pick one to
+  review. Each paper keeps its own pins, and its viewer is the one of `limn serve`, at
+  `/p/<paper>/`. The handbook has [all of it](docs/handbook/home.md) (in Korean).
+- A paper comes from a GitHub repository that the home reads with a read-only token, or from
+  a folder of the server, which only an owner may add. The home finds the manuscript in a
+  repository that holds code as well, and takes new commits by itself.
+- Only people on the home's list get in. Owners manage people and groups in the browser, and
+  choose for each paper who may see it. To everyone else that paper does not exist: it is not
+  on the list, and its address answers as an unknown one.
+- A home builds papers only in containers, so it needs Docker. A build gets a copy of its own
+  paper and nothing else, and a link that is pushed into a repository leads it to no other.
+- Pins are backed up every day and kept for 14 days. `limn home restore` puts them back.
+- `limn home import <instance>` brings a running instance in with its pins and compares their
+  number. The instance's own folder is not changed, and its old address keeps working until
+  `limn home settle <paper>`.
+
+Agents:
+
+- **Connect agent** on the page of a home gives one command to run where the agent works. It
+  needs no Limn on that computer. It keeps a token there and puts a small skill file for every
+  folder or for one project, as you choose.
+- `limn skill` prints the text of the newest version among the connected homes, so that file
+  never grows old. Any agent that can run a command can use it.
+- `limn mcp` serves the same work over MCP, for agents that prefer it.
+- An open pin in a home has a button that copies a request for an agent, with the paper's
+  address and the pin's number.
+
+For a server of one manuscript:
+
+- Instances go on as they are: the same addresses, pins and settings. One may run beside a
+  home. A home does not add a manuscript that an instance is serving, so its pins cannot part.
+- A figure is no longer imported through a link that leads out of the manuscript.
+
+The agent contract (`pins.md`, the HTTP API) gains paths and reasons for homes. Nothing in it
+changed or went away.
+
 ## 0.8.6 — 2026-12-27
 
 Japanese and Chinese manuscripts:

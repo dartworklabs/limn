@@ -590,6 +590,54 @@ def test_a_document_that_another_address_serves_is_not_opened_here(account):
     assert "limn start" not in found.section("Next")
 
 
+def home(account: Account, state: str, **more: str) -> None:
+    """Write the config of a home whose one paper is notes.md."""
+    data, rows = account.home / "papers", {"KIND": "home", "PORT": "18108", "TS_PORT": "18008", **more}
+    config = account.home / ".config" / "limn"
+    for folder in (data, config):
+        folder.mkdir(parents=True, exist_ok=True)
+    (config / "lab.env").write_text("".join('%s="%s"\n' % row for row in {**rows, "STATE_DIR": str(data)}.items()))
+    source = {"kind": "folder", "folder": str(account.paper), "pulled": False}
+    paper = {"id": "pump", "state": state, "source": source, "main": "notes.md", "build_root": "."}
+    (data / "papers.json").write_text(json.dumps({"schema": "limn-papers/1", "papers": [paper]}))
+
+
+@pytest.mark.parametrize(
+    ("more", "address"),
+    [
+        ({}, "https://%s:18008/p/pump/" % HOST),
+        ({"AUTH": "local"}, "http://127.0.0.1:18108/p/pump/"),
+        (
+            {"AUTH": "trusted-proxy", "PUBLIC_HOSTS": "limn.example.org,other.example.org"},
+            "https://limn.example.org/p/pump/",
+        ),
+        ({"ADDRESS": "https://papers.example.org"}, "https://papers.example.org/p/pump/"),
+    ],
+)
+def test_a_paper_of_a_home_is_opened_there(account, more, address):
+    """The instance it was before is still set up, and turning it on would split the pins."""
+    account.instance("old", 1)
+    home(account, "ready", **more)
+    found = account.doctor()
+    assert found.status == 0
+    assert "the home `lab`" in found.section("Open now") and "`old`" not in found.text
+    assert "Open " + address in found.section("Next").splitlines()[0]
+
+
+def test_a_paper_that_left_its_home_is_not_sent_back_there(account):
+    """Its instance is what opens it again."""
+    account.instance("old", 1)
+    home(account, "removed")
+    assert "limn start old" in account.doctor().section("Next")
+
+
+def test_another_manuscript_of_a_paper_s_folder_is_not_taken_for_it(account):
+    """The home serves one file of the folder."""
+    home(account, "ready")
+    (account.paper / "other.md").write_text("# Other\n")
+    assert "limn serve" in account.doctor(account.paper / "other.md").section("Next")
+
+
 def test_a_claims_file_that_cannot_be_read_is_to_be_corrected_first(account):
     """`limn add` refuses until then, and a server started anyway may be the second one of this document."""
     claim(account, "https://other.tail0000.ts.net:18211/")

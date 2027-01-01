@@ -22,7 +22,7 @@ import sys
 import threading
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -32,6 +32,7 @@ from limn.platform.files import atomic_write, store_lock, text_if_there
 from limn.platform.text import is_text
 from limn.runtime.paths import PEOPLE_FILE as PEOPLE_FILE
 from limn.security.people_parse import PersonRow, is_shown, people_rows
+from limn.security.readers_store import forget_people
 from limn.security.values import LOGIN_MAX, NAME_MAX, ROLES, is_role, role_value, valid_login
 
 # One person GET /api/people and the @-tags know: {login, name, pic?, last_seen?}, and their role once it is looked up.
@@ -411,11 +412,22 @@ def people_transaction(
             raise LastOwner(owners[0])
         if second is not None:
             _write_both(state / PEOPLE_FILE, before, rows, second, audit, changes)
-            return out
-        atomic_write(state / PEOPLE_FILE, people_text(rows), mode=0o600)
-        for change in changes:
-            audit(change.action, change.details)
+        else:
+            atomic_write(state / PEOPLE_FILE, people_text(rows), mode=0o600)
+            for change in changes:
+                audit(change.action, change.details)
+    _forget_readers(state, changes)
     return out
+
+
+def _forget_readers(state: Path, changes: Sequence[MemberChange]) -> None:
+    """Take who was removed out of what a home's readers.json chose them for. The removal stands whatever comes of it: a
+    running home looks again (limn.home.agents_service)."""
+    gone = [
+        login for change in changes if change.action == "member_removed" and is_text(login := change.details["login"])
+    ]
+    with suppress(OSError):
+        forget_people(state, gone)
 
 
 def known_people(

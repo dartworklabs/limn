@@ -2,7 +2,7 @@
 
 Do this only when the user asks you to keep watching. By default a pass ends with step 8 of Processing pins in SKILL.md.
 
-`limn wait <instance>` (on the server machine) or `limn wait --url <base>` (elsewhere, with `LIMN_TOKEN` set) returns once a pin waits for an agent and nobody has touched a pin for five minutes. It only reads. An installation without the command is older than it; then tell the user you cannot watch.
+`limn wait <instance>` (on the server machine) or `limn wait --url <base>` (elsewhere, with `LIMN_TOKEN` set; for a paper of a connected home, `<address>/p/<id>`, it finds the token by itself) returns once a pin waits for an agent and nobody has touched a pin for five minutes. It only reads. An installation without the command is older than it; then tell the user you cannot watch.
 
 1. Finish the pass first. Reply on every pin you took and leave open, with your question or the blocker: a pin whose last word is a person's is reported again at once. Do not reply on pins assigned to a person or claimed by someone else; `limn wait` skips those. If the user limited your scope and pins outside it wait for an agent, do not watch: they would be reported every time.
 2. Run one `limn wait` per session, in the background, and end your turn. Your harness must start you again when a background command ends (Claude Code does).

@@ -36,35 +36,51 @@ from email.errors import HeaderParseError
 from email.header import decode_header, make_header
 from email.message import Message
 from pathlib import Path
-from typing import Generic, Literal, NamedTuple, TypeAlias, TypeGuard, TypeVar, final, get_args
-from urllib.parse import urlparse
+from typing import Generic, Literal, NamedTuple, TypeAlias, TypeGuard, TypeVar, final
+from urllib.parse import quote, unquote, urlparse
 
 from limn.platform.files import is_away
 from limn.platform.text import is_utf8
 from limn.security.guidance import UNAUTHENTICATED, loopback_refused_text
+from limn.security.hosts_parse import (
+    LOOPBACK as LOOPBACK,
+    parse_networks as parse_networks,
+    parse_public_hosts as parse_public_hosts,
+    public_host as public_host,
+    split_host as split_host,
+)
 from limn.security.people_parse import PersonRow
 from limn.security.people_store import PeopleUnreadable
 from limn.security.token_parse import TokenRow, token_rows
 from limn.security.values import (
     AGENT_LOGIN_PREFIX as AGENT_LOGIN_PREFIX,
+    AUTH_PROVIDERS as AUTH_PROVIDERS,
     CONFIRM_BY_HUMAN,
     DEFAULT_ROLE as DEFAULT_ROLE,
+    HOME_HEADERS as HOME_HEADERS,
+    HOME_LOGIN,
+    HOME_NAME,
+    HOME_PICTURE,
     LOCAL_LOGIN,
     NAME_MAX as NAME_MAX,
     PIN_ACTION_PATH,
     ROLES as ROLES,
+    UNIX_PEER as UNIX_PEER,
     AuthorityScope as AuthorityScope,
+    AuthProvider as AuthProvider,
+    HostEntry as HostEntry,
+    IdentityProvider as IdentityProvider,
     IdentitySource as IdentitySource,
+    IPNetwork as IPNetwork,
     ManagedAccess,
     Role as Role,
+    is_auth_provider as is_auth_provider,
     role_value as role_value,
     valid_login as valid_login,
 )
 from limn.web.errors import HTTPError
 
 Actor: TypeAlias = dict[str, str]  # who a request is, as pins record it: {login, name, pic?}
-IPNetwork: TypeAlias = ipaddress.IPv4Network | ipaddress.IPv6Network
-HostEntry: TypeAlias = tuple[str, int | None]  # one --public-host: (lowercase name, port or None)
 T = TypeVar("T")
 
 LOCAL_ACTOR: Actor = {"login": LOCAL_LOGIN, "name": "로컬/에이전트"}
@@ -73,9 +89,7 @@ LOCAL_ACTOR: Actor = {"login": LOCAL_LOGIN, "name": "로컬/에이전트"}
 # reportUnnecessaryComparison and reportUnnecessaryContains flag a non-overlapping ==, != or in). Text from outside -
 # people.json, the command line - becomes one of them only through is_role / is_auth_provider (role_value,
 # access_options, member_add); the tuples are the runtime side of the same sets.
-AuthProvider: TypeAlias = Literal["tailscale", "local", "trusted-proxy"]  # the identity provider of an instance
 Via: TypeAlias = Literal["header", "token", "loopback-agent", "local-owner"]  # how identify() knew the principal
-AUTH_PROVIDERS: tuple[AuthProvider, ...] = get_args(AuthProvider)
 # people.json as a role lookup reads it: {login: role} of everyone listed, or why the file cannot be used (fail closed)
 PeopleRoles: TypeAlias = Mapping[str, Role] | PeopleUnreadable
 VIEWER_POSTS = ("/api/pick", "/api/revision-build")  # computations a viewer may still run (no state change)
@@ -105,7 +119,6 @@ OWNER_READS = frozenset({"/api/access"})  # reads only the owner may make: the m
 MEMBER_OWNER_ONLY = "멤버와 접근 설정은 소유자(owner)만 바꿉니다 — 소유자에게 부탁하세요."
 ACCESS_READ_OWNER_ONLY = "멤버와 접근 설정은 소유자(owner)만 봅니다 — 소유자에게 부탁하세요."
 OWNER_POST_RE = re.compile(r"/api/pins/\d+/purge")  # permanent delete from the Trash (v0.2.2): only the owner
-LOOPBACK = ("127.0.0.1", "localhost", "::1")
 DEFAULT_PORT = {"http": 80, "https": 443}
 # Headers a reverse proxy adds (tailscale serve sets X-Forwarded-For/-Host/-Proto). A local curl sends none of them.
 FORWARDED_HEADERS = (
@@ -129,7 +142,7 @@ class AccessSettings:
     No field has a default: every caller states every option, so a field added later can never fall back silently to
     a permissive legacy value (such as agent_loopback=True) at a call site that did not think about it."""
 
-    auth: AuthProvider  # identity provider
+    auth: IdentityProvider  # identity provider
     agent_loopback: bool  # a headerless loopback request is the agent (deprecated)
     tailnet_agent: bool  # ...also one that came through tailscale serve (opt-in, deprecated)
     trusted_proxies: tuple[IPNetwork, ...]  # peers whose identity headers --auth trusted-proxy trusts
@@ -140,6 +153,9 @@ class AccessSettings:
     allow: frozenset[str]  # --allow: the logins admitted when set
     local_user: str | None  # the owner's login under --auth local (None = $USER, then "owner")
     agent_token_file: Path | None  # where this machine's agents keep the token (ADR-0007); never read
+    # The one paper these requests are for, under a home. None, as on a server of its own, accepts no token that is
+    # good for one paper only.
+    paper: str | None
 
 
 @dataclass(frozen=True)
@@ -295,24 +311,6 @@ def _identity_login(value: str) -> str:
     return login
 
 
-def split_host(v: str) -> tuple[str, int | None]:
-    """'name:port' / '[::1]:port' -> (lowercase name, port or None). ('', None) if malformed."""
-    v = (v or "").strip().lower()
-    if v.startswith("["):
-        name, _, rest = v[1:].partition("]")
-        port = rest[1:] if rest.startswith(":") else ""
-    else:
-        name, _, port = v.partition(":")
-    if port and not re.fullmatch(r"[0-9]{1,5}", port):
-        return "", None
-    return name.rstrip("."), (int(port) if port else None)
-
-
-def public_host(name: str, public_hosts: Sequence[HostEntry]) -> HostEntry | None:
-    """The (name, port) entry of --public-host matching this Host/Origin name, or None."""
-    return next((h for h in public_hosts if h[0] == name), None) if name else None
-
-
 def host_ok(host: str, public_hosts: Sequence[HostEntry]) -> bool:
     """Is Host a loopback name, *.ts.net or a --public-host? For a loopback name the port is never checked:
     forwarding via SSH -L to a different local port can make Host something like 'localhost:9000', different from
@@ -323,28 +321,6 @@ def host_ok(host: str, public_hosts: Sequence[HostEntry]) -> bool:
     if name in LOOPBACK:
         return True
     return name.endswith(".ts.net") or public_host(name, public_hosts) is not None
-
-
-def parse_public_hosts(values: Sequence[object] | None) -> tuple[HostEntry, ...]:
-    """--public-host values (repeatable, each a comma list of NAME or NAME:PORT) -> ((name, port or None), ...), the
-    first entry of a repeated name kept. Raises ValueError for a value that is not a DNS name with an optional port."""
-    out: list[HostEntry] = []
-    for v in values or []:
-        for item in str(v).split(","):
-            item = item.strip()
-            if not item:
-                continue
-            name, port = split_host(item)
-            if (
-                not name
-                or not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*", name)
-                or name in LOOPBACK
-                or (port is not None and not 1 <= port <= 65535)
-            ):
-                raise ValueError("--public-host takes a DNS name with an optional :port, got %r" % item)
-            if all(h[0] != name for h in out):
-                out.append((name, port))
-    return tuple(out)
 
 
 def origin_ok(origin: str, host: str | None, public_hosts: Sequence[HostEntry]) -> bool:
@@ -456,22 +432,6 @@ def peer_is_trusted_proxy(addr: object, networks: Sequence[IPNetwork]) -> bool:
     return ip is not None and any(ip in n for n in networks)
 
 
-def parse_networks(spec: str) -> tuple[IPNetwork, ...]:
-    """'127.0.0.1,::1,10.0.0.0/8' -> ip_network tuple. Raises ValueError for an entry that is not an address or
-    range, or for an empty list."""
-    out: list[IPNetwork] = []
-    for item in (spec or "").split(","):
-        item = item.strip()
-        if item:
-            try:
-                out.append(ipaddress.ip_network(item, strict=False))
-            except ValueError:
-                raise ValueError("--trusted-proxies takes IP addresses or CIDR ranges, got %r" % item) from None
-    if not out:
-        raise ValueError("--trusted-proxies is empty")
-    return tuple(out)
-
-
 def is_loopback_bind(addr: str) -> bool:
     """Is a --bind address loopback? Raises ValueError for anything but an IP address or 'localhost'."""
     if addr == "localhost":
@@ -503,6 +463,30 @@ def proxy_actor(headers: Message, settings: AccessSettings) -> Actor | None:
     login = _identity_login(email or user)
     name = (hdr_text(headers.get(settings.proxy_name_header)) or hdr_text(user).split("@")[0])[:NAME_MAX]
     return {"login": login, "name": name}
+
+
+def home_headers(actor: Actor) -> dict[str, str]:
+    """The headers a home states actor in to a paper server, readable by home_actor and by nothing that reads raw or
+    RFC 2047 text: a name can hold neither a line break nor a second encoding."""
+    stated = {HOME_LOGIN: actor["login"], HOME_NAME: actor["name"]}
+    if "pic" in actor:
+        stated[HOME_PICTURE] = actor["pic"]
+    return {header: quote(value, safe="@") for header, value in stated.items()}
+
+
+def home_actor(headers: Message) -> Actor | None:
+    """The person a home's headers state (home_headers), or None without a login that could be anyone's. The caller
+    answers for where the headers come from."""
+    try:
+        login, name, picture = (unquote(headers.get(header) or "", errors="strict") for header in HOME_HEADERS)
+    except UnicodeDecodeError:
+        return None
+    if not valid_login(login):
+        return None
+    actor: Actor = {"login": login, "name": (hdr_text(name) or login.split("@")[0])[:NAME_MAX]}
+    if picture.startswith("https://") and len(picture) <= 1000:
+        actor["pic"] = picture
+    return actor
 
 
 def file_present(p: Path | None) -> TypeGuard[Path]:
@@ -544,6 +528,8 @@ class Principal(NamedTuple):
     actor: Actor  # {login, name, pic?} - what pins record
     role: Role
     via: Via
+    maker: str | None = None  # of a token: the login of the person whose agent holds it, None when nobody stands for it
+    only: str | None = None  # of a token: the one paper of a home it is good for
 
     def is_human(self) -> bool:
         """Does a person act, as a reply counts it (a person's reply may reopen a closed pin)? Not for an agent actor
@@ -579,6 +565,15 @@ class Principal(NamedTuple):
         return self.role != "viewer"
 
 
+# What a person's header says they are known by. Under a home that knows its one person by the machine (--auth local), a
+# paper server gets that person in a header too.
+HEADER_SOURCES: Mapping[AuthProvider, IdentitySource] = {
+    "tailscale": "tailnet-header",
+    "trusted-proxy": "proxy-header",
+    "local": "local-owner",
+}
+
+
 def identity_source(p: Principal, auth: AuthProvider) -> IdentitySource:
     """Where principal p's identity came from, as pins.md names it (docs/handbook/api.md §pins.md 요청자 줄). auth is the
     instance's identity provider: identify() reports a Tailscale header and a trusted proxy's user header both as via
@@ -586,7 +581,7 @@ def identity_source(p: Principal, auth: AuthProvider) -> IdentitySource:
     means a write through this principal is recorded as a person."""
     match p.via:
         case "header":
-            return "proxy-header" if auth == "trusted-proxy" else "tailnet-header"
+            return HEADER_SOURCES[auth]
         case "local-owner":
             return "local-owner"
         case "token":
@@ -603,14 +598,21 @@ def identify(headers: Message, peer: str, settings: AccessSettings, lookups: Acc
       without them is the agent (LOCAL_ACTOR) while settings.agent_loopback is on - the v0.1 behaviour, deprecated.
     - local: a loopback request is the owner (a person). Tailscale headers are ignored.
     - trusted-proxy: the configured user header, trusted only from a --trusted-proxies peer.
+    - home: the X-Limn-* headers of the home that started this server, trusted only from its unix socket.
     Anything else is a 401. A refusal raises HTTPError (401 bad_bearer / bad_token / unauthenticated /
     loopback_agent_off, 403 headerless with the no-identity page)."""
     tok = bearer_of(headers)
     if tok is not None:
-        t = token_lookup(tok, lookups.tokens())
-        if t is None:
+        t = token_lookup(tok, [row for row in lookups.tokens() if row.get("paper", settings.paper) == settings.paper])
+        if t is None or not owner_stands(t, lookups.roles):
             raise HTTPError(401, "토큰이 올바르지 않거나 폐기되었습니다.", reason="bad_token")
-        return Principal({"login": AGENT_LOGIN_PREFIX + t["name"], "name": t["name"]}, "agent", "token")
+        agent: Actor = {"login": AGENT_LOGIN_PREFIX + t["name"], "name": agent_name(t)}
+        return Principal(agent, "agent", "token", t.get("owner"), t.get("paper"))
+    if settings.auth == "home":
+        a = home_actor(headers) if peer == UNIX_PEER else None
+        if a is None:
+            raise HTTPError(401, UNAUTHENTICATED, reason="unauthenticated")
+        return Principal(a, person_role(lookups.roles(), a["login"]), "header")
     loop = peer_is_loopback(peer)
     if settings.auth == "local":
         if loop and came_through_proxy(headers):
@@ -1024,6 +1026,22 @@ def token_lookup(token: str, rows: Sequence[TokenRow]) -> TokenRow | None:
     return hit
 
 
+def owner_stands(token: TokenRow, roles: Callable[[], PeopleRoles]) -> bool:
+    """Whether the person who made this token may still have one: listed, and more than a viewer. Without a maker (`limn
+    token create`) it is the server's own. While people.json cannot be used no person's token is accepted."""
+    owner = token.get("owner")
+    if owner is None:
+        return True
+    listed = roles()
+    return is_member(listed, owner) and person_role(listed, owner) != "viewer"
+
+
+def agent_name(token: TokenRow) -> str:
+    """What a pin shows for the agent of this token: whose it is and on which machine, or the token's own name."""
+    owner, device = token.get("owner"), token.get("device")
+    return token["name"] if owner is None else "%s의 에이전트 (%s)" % (owner.split("@")[0], device or token["name"])
+
+
 # The name of an Authorization scheme: the characters of a token in RFC 9110 (5.6.2).
 _SCHEME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 # A Limn token wherever it stands in a header value (limn.administration.token_state issues `limn_` and 43 of these
@@ -1057,11 +1075,6 @@ def bearer_of(headers: Message) -> str | None:
 
 
 # ---------------------------------------------------------------- people.json roles and members
-
-
-def is_auth_provider(v: object) -> TypeGuard[AuthProvider]:
-    """Is v one of the identity provider names (AUTH_PROVIDERS)?"""
-    return v in AUTH_PROVIDERS
 
 
 def roles_of(rows: Sequence[PersonRow]) -> dict[str, Role]:

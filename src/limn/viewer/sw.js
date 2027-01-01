@@ -9,16 +9,28 @@
 // no network is the kept one: the viewer is one HTML page for every
 // document (viewer/assemble.py) - which one is on screen rides in the hash (#doc=), which is never sent - so one entry
 // serves them all, and the script it loads (/viewer.js?v=<key>) is kept under its own address like any other file.
-const CACHE = 'limn-offline-v1';
-const SHELL = '/';
+//
+// Several papers may be served from one origin, each under a path of its own (docs/handbook/viewer.md §바탕 경로). The
+// worker stands at that path and serves only what is below it; at() and own() are the page's (js/platform/base.ts): the
+// address of one of this paper's files, and the name of what this paper stores in the browser.
+const BASE = self.location.pathname.slice(0, -'/sw.js'.length);
+const at = (path) => BASE + path;
+const own = (name) => name + BASE;
+// The path this paper's server is asked for where the browser asks for this URL; '' for one that is not this paper's.
+function serverPath(url) {
+  return url.origin === self.location.origin && url.pathname.startsWith(at('/')) ? url.pathname.slice(BASE.length) : '';
+}
+const CACHE = own('limn-offline-v1');
+const SHELL = at('/');
 // Where a page waits whose own script is not kept yet (keepShell).
-const NEXT_SHELL = '/?next-shell';
+const NEXT_SHELL = at('/?next-shell');
 self.addEventListener('install', () => self.skipWaiting());
+// Older caches go, this paper's own: another paper's name ends with another path.
 self.addEventListener('activate', (e) =>
   e.waitUntil(
     (async () => {
       const names = await caches.keys();
-      await Promise.all(names.filter((n) => n !== CACHE).map((n) => caches.delete(n)));
+      await Promise.all(names.filter((n) => n !== CACHE && n.endsWith(BASE)).map((n) => caches.delete(n)));
       try {
         await inTurn(async () => dropOldScripts(await caches.open(CACHE)));
         await dropOldBuilds(await caches.open(CACHE));
@@ -27,33 +39,33 @@ self.addEventListener('activate', (e) =>
     })(),
   ),
 );
-// Whether a GET of this URL may be kept: this origin, and not an API call or the worker itself. The manuscript's PDF
+// Whether a GET of this URL may be kept: this paper's, and not an API call or the worker itself. The manuscript's PDF
 // and page images are kept on purpose - that is what reading offline needs - and they already sit in the browser's
 // own HTTP cache (immutable, a year) for the same build.
 function cacheable(url) {
-  if (url.origin !== self.location.origin) return false;
-  const p = url.pathname;
-  return p !== '/sw.js' && !p.startsWith('/api/');
+  const p = serverPath(url);
+  return !!p && p !== '/sw.js' && !p.startsWith('/api/');
 }
 // Whether this URL is a document's own file - its PDF or a page image - the only copies a page may ask to drop one by
 // one ('drop'). The page and the static files serve every document and are never dropped that way.
 function docFile(url) {
-  return url.pathname === '/pdf' || url.pathname.startsWith('/pages/');
+  const p = serverPath(url);
+  return p === '/pdf' || p.startsWith('/pages/');
 }
 // The document and the build this file is of, or null for one whose address names no build.
 function buildOf(url) {
-  const build =
-    url.pathname === '/pdf' ? url.searchParams.get('build') : /^\/pages\/([^/]+)\/./.exec(url.pathname)?.[1];
+  const p = serverPath(url),
+    build = p === '/pdf' ? url.searchParams.get('build') : /^\/pages\/([^/]+)\/./.exec(p)?.[1];
   return build ? { doc: url.searchParams.get('doc') || '', build: decodeURIComponent(build) } : null;
 }
 // Whether this URL is the viewer page itself: '/', whatever its query, for the page is the same HTML for every document.
 // A file opened in a tab of its own (a page image, the PDF) is a navigation too, and is that file.
 function isShell(url) {
-  return url.pathname === SHELL;
+  return serverPath(url) === '/';
 }
 // Whether this URL is the viewer's script, of any version.
 function isScript(url) {
-  return url.pathname === '/viewer.js';
+  return serverPath(url) === '/viewer.js';
 }
 // The key a response is kept under: the page is the shell whatever its query, everything else its full URL.
 function cacheKey(url) {
@@ -72,8 +84,8 @@ function inTurn(step) {
 // The kept copy under this path, and the address of the script a page loads (index.html's one /viewer.js?v=<key>).
 const heldAt = (c, path) => c.match(new Request(self.location.origin + path));
 function scriptOf(page) {
-  const m = /<script src="(\/viewer\.js\?v=[^"]+)"/.exec(page);
-  return m ? m[1] : null;
+  const m = /<script src="([^"]*\/viewer\.js\?v=[^"]+)"/.exec(page);
+  return m && m[1].startsWith(at('/viewer.js?')) ? m[1] : null;
 }
 // Keep the page (in turn). A page opens only with the script it names, so one whose script is not here yet waits under
 // NEXT_SHELL and the page kept before it goes on answering, whole; the script's arrival puts the new one in its place
@@ -191,7 +203,7 @@ function pageRecords() {
     let opening,
       absent = false;
     try {
-      opening = indexedDB.open('limnOffline');
+      opening = indexedDB.open(own('limnOffline'));
     } catch (_) {
       resolve(null);
       return;
@@ -223,9 +235,13 @@ function pageRecords() {
 // is another address's, and a server that is broken (5xx) or does not answer says nothing about the person. Neither does
 // one that cannot read its own member files (UNTOLD): it lets nobody in until its owner has mended them.
 const UNTOLD = ['access_unreadable', 'people_unreadable'];
+// Nor does any other 404 than the one of a whole paper: one of several on a server is not there for who may not see it.
+const NO_PAPER = 'no_such_paper';
 function refused(response) {
   return (
-    (response.status === 401 || response.status === 403) &&
+    (response.status === 401 ||
+      response.status === 403 ||
+      (response.status === 404 && response.headers.get('X-Limn-Reason') === NO_PAPER)) &&
     !response.redirected &&
     !UNTOLD.includes(response.headers.get('X-Limn-Reason'))
   );
@@ -252,7 +268,7 @@ function forgetReads() {
   return new Promise((resolve) => {
     let opening;
     try {
-      opening = indexedDB.open('limnOffline');
+      opening = indexedDB.open(own('limnOffline'));
     } catch (_) {
       resolve();
       return;
@@ -606,12 +622,13 @@ self.addEventListener('message', (e) => {
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   const d = e.notification.data || {};
-  const url = new URL(d.url || '/', self.location.origin).href;
+  const url = new URL(d.url || SHELL, self.location.origin).href;
   e.waitUntil(
     (async () => {
       const cs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const c of cs) {
-        if (new URL(c.url).origin !== self.location.origin) continue;
+        const open = new URL(c.url);
+        if (!serverPath(open)) continue; // another paper's tab
         try {
           await c.focus();
         } catch (_) {}

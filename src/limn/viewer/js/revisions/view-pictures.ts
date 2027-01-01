@@ -1,4 +1,5 @@
 /** Bind each rendered reference to the authorized Git side before matching blocks. */
+import { at } from '../platform/base.ts';
 import { findAll } from '../platform/dom.ts';
 import { markHiddenPlain } from '../platform/hidden-chars.ts';
 import { translate } from '../platform/i18n.ts';
@@ -24,7 +25,7 @@ function bindPictures(
     const item = side?.images?.find((ref) => ref.line === line && ref.path === box.dataset.path);
     if (item && known.has(item.path) && item.status !== 'asset_unreadable') box.dataset.blob = item.oid || item.status;
     if (item?.status === 'ok' && item.oid && Number.isSafeInteger(item.ref)) {
-      image.dataset.revisionSrc = '/api/revision-asset' + query + '&side=' + phase + '&ref=' + item.ref;
+      image.dataset.revisionSrc = at('/api/revision-asset' + query + '&side=' + phase + '&ref=' + item.ref);
     } else {
       missing = true;
       box.dataset.reason =

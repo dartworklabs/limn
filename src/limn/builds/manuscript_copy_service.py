@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 from limn.builds.document_store import BuildDoc
+from limn.builds.sealed_copy_service import sealed_copy
 from limn.builds.source_list_queries import BUILD_EXCLUDE_DIRS
 from limn.platform.files import in_folder, state_in_source
 from limn.platform.json_parse import is_list
@@ -30,7 +31,7 @@ class ManuscriptCopyError(Exception):
     """The build copy of the manuscript is incomplete or stale; the message says why (exit code, last error line)."""
 
 
-def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = ()) -> None:
+def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = (), *, sealed: bool = False) -> None:
     """Mirror the manuscript folder into the build folder, skipping BUILD_EXCLUDE_DIRS, *.synctex.gz and the state
     folder `state` when --state-dir puts it inside src (state_in_source).
 
@@ -49,16 +50,21 @@ def copy_manuscript(src: Path, dest: Path, state: Path, keep: tuple[str, ...] = 
     Raises ManuscriptCopyError when the copy cannot be trusted: rsync exits non-zero for another reason
     (a partial transfer exits 23 and skips --delete, leaving removed files behind), times out, the copy hits
     an OS error, or files of the manuscript go on vanishing. The caller must not compile dest after that.
+
+    sealed: the copy of a paper that must reach nothing but its own files. It is made without rsync, and has neither a
+    repository nor a link that leads out of src (limn.builds.sealed_copy_service).
     """
-    gone = _copy_once(src, dest, state, keep)
+    copy_once = _sealed_once if sealed else _copy_once
+    gone = copy_once(src, dest, state, keep)
     for _ in range(COPY_ATTEMPTS - 1):
         if not gone:
             break
-        gone = _copy_once(src, dest, state, keep)
+        gone = copy_once(src, dest, state, keep)
     lost = [name for name in gone if ".git" not in PurePosixPath(name).parts]
     if lost:
         raise ManuscriptCopyError("files kept vanishing while they were copied: %s" % ", ".join(lost[:3]))
-    _own_copy(dest)
+    if not sealed:  # a sealed copy is made with these modes
+        _own_copy(dest)
 
 
 def _own_copy(dest: Path) -> None:
@@ -77,7 +83,8 @@ def _own_copy(dest: Path) -> None:
 
 
 COPY_ATTEMPTS = 3
-COPY_TIMEOUT_S = 300  # seconds one pass of rsync may take
+COPY_TIMEOUT_S = 300  # seconds one pass may take
+TOO_LONG = "%d초 안에 끝나지 않았습니다. 원고가 쓰지 않는 큰 파일(데이터, 모델, 영상)은 원고 폴더 밖으로 옮기세요."
 RSYNC_VANISHED = 24  # rsync's exit status when all that went wrong is that files it had listed were gone
 
 
@@ -98,6 +105,16 @@ def _run_rsync(command: list[str]) -> tuple[int, str]:
     ) as process:
         _, said = process.communicate(timeout=COPY_TIMEOUT_S)
     return process.returncode, said
+
+
+def _sealed_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> list[str]:
+    """One pass of a sealed copy_manuscript; as _copy_once."""
+    try:
+        return sealed_copy(src, dest, state, keep, COPY_TIMEOUT_S)
+    except TimeoutError as e:
+        raise ManuscriptCopyError(TOO_LONG % COPY_TIMEOUT_S) from e
+    except OSError as e:
+        raise ManuscriptCopyError(str(e)) from e
 
 
 def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> list[str]:
@@ -148,10 +165,7 @@ def _copy_once(src: Path, dest: Path, state: Path, keep: tuple[str, ...]) -> lis
                 os.symlink(text, dest / place)
         return []
     except subprocess.TimeoutExpired as e:
-        raise ManuscriptCopyError(
-            "%d초 안에 끝나지 않았습니다. 원고가 쓰지 않는 큰 파일(데이터, 모델, 영상)은 원고 폴더 밖으로 옮기세요."
-            % COPY_TIMEOUT_S
-        ) from e
+        raise ManuscriptCopyError(TOO_LONG % COPY_TIMEOUT_S) from e
     except OSError as e:
         raise ManuscriptCopyError(str(e)) from e
 

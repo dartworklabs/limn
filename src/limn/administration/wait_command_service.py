@@ -7,16 +7,11 @@ import socket
 import sys
 from collections.abc import Callable, Sequence
 from ipaddress import ip_address
+from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
 from limn.administration.answer_output_service import hand_over
-from limn.administration.instance_config_store import CliError, config_dir, config_file, env_get
-from limn.administration.private_token_store import (
-    NoTokenFile,
-    RefusedTokenFile,
-    StoredToken,
-    read_private_token,
-)
+from limn.administration.instance_config_store import CliError, config_dir, config_file, env_get, new_token_command
 from limn.administration.wait_service import (
     Advice,
     Clock,
@@ -33,9 +28,17 @@ from limn.administration.wait_service import (
     wait_for_pins,
 )
 from limn.administration.wait_values import Ready
+from limn.platform.private_token import (
+    NoTokenFile,
+    RefusedTokenFile,
+    StoredToken,
+    read_private_token,
+)
 from limn.platform.text import one_reason
 
 TIMED_OUT = 3
+# The token file of a connected home for an address under one of its papers, None for any other address (limn.connect)
+ConnectedToken = Callable[[str], Path | None]
 # Is every socket listening on this port this account's? (own_listener in instances.sh)
 OwnListener = Callable[[int], bool]
 
@@ -49,7 +52,8 @@ With --url the command cannot tell how old a touch is, so it counts the quiet ti
 a --timeout at least a minute longer than --quiet.
 
 It only reads. It needs an agent token: for an instance name the token file (limn token path), for --url the
-environment variable LIMN_TOKEN."""
+environment variable LIMN_TOKEN, or without it the token that `limn connect` kept when the address is a paper of a
+connected home."""
 
 EXITS = """\
 exit status:
@@ -123,7 +127,10 @@ def guarded(token: Token, port: int, own_listener: OwnListener) -> TokenChoice:
 
 def _instance_address(name: str) -> str:
     """The loopback address the config of the instance gives now. CliError without a config or a port in it."""
-    port = env_get(config_file(name), "PORT")
+    config = config_file(name)
+    if env_get(config, "KIND") == "home":
+        raise CliError("%s is a home of several papers; name one of them: limn wait --url <its address>" % name)
+    port = env_get(config, "PORT")
     if port is None or not port.isascii() or not port.isdigit():
         raise CliError("the config of %s has no usable PORT" % name)
     return f"http://127.0.0.1:{int(port)}"
@@ -150,7 +157,7 @@ def instance_target(name: str, own_listener: OwnListener) -> Target:
 
     def token(address: str) -> TokenChoice:
         """The token in the instance's token file, if it may go to who listens now."""
-        match read_private_token(path):
+        match read_private_token(path, new_token_command(name)):
             case NoTokenFile():
                 return NoToken()
             case RefusedTokenFile(why):
@@ -188,10 +195,11 @@ def _address(url: str) -> SplitResult:
     return parts
 
 
-def url_target(url: str, value: str | None, own_listener: OwnListener) -> Target:
-    """The target `limn wait --url` asks, with the token of LIMN_TOKEN. The token goes over https, or to this
-    account's own listener on the loopback address; ValueError for plain http elsewhere, and for a token that no
-    header can hold, without naming it: http.client would print it whole."""
+def url_target(url: str, value: str | None, own_listener: OwnListener, connected: ConnectedToken) -> Target:
+    """The target `limn wait --url` asks, with the token of LIMN_TOKEN or else the one kept for the connected home the
+    address is under. The token goes over https, or to this account's own listener on the loopback address; ValueError
+    for plain http elsewhere, and for a token that no header can hold, without naming it: http.client would print it
+    whole."""
     parts = _address(url)
     host = parts.hostname or ""
     if value and parts.scheme == "http" and not _is_loopback(host):
@@ -199,6 +207,10 @@ def url_target(url: str, value: str | None, own_listener: OwnListener) -> Target
 
     if value and not (value.isascii() and value.isprintable() and " " not in value):
         raise ValueError("LIMN_TOKEN holds a space, a line end or another character that no token has; set it again")
+
+    kept = None if value else connected(url)
+    if kept is not None:
+        return _home_target(url.rstrip("/"), kept, own_listener)
 
     def token(address: str) -> TokenChoice:
         """The token of the environment, if it may go to who listens now."""
@@ -215,6 +227,29 @@ def url_target(url: str, value: str | None, own_listener: OwnListener) -> Target
     return Target(base, lambda: base, token, same_clock=False, advice=advice)
 
 
+def _home_target(base: str, path: Path, own_listener: OwnListener) -> Target:
+    """The target for a paper of a connected home, whose token the file `path` holds. It is read each time: the user may
+    connect again while the command waits."""
+
+    def token(address: str) -> TokenChoice:
+        """The token in the home's file, if it may go to who listens now."""
+        match read_private_token(path, "connect to the home again with limn connect"):
+            case NoTokenFile():
+                return NoToken()
+            case RefusedTokenFile(why):
+                return TokenUnusable(why)
+            case StoredToken(value):
+                loopback = _is_loopback(urlsplit(address).hostname or "")
+                return guarded(Token(value), _port(address), own_listener) if loopback else Token(value)
+
+    advice = Advice(
+        refused="the home does not accept the token in %s any more; connect again with limn connect" % path,
+        tokenless="connect to the home with limn connect",
+        away="check the address, and whether the home runs",
+    )
+    return Target(base, lambda: base, token, same_clock=False, advice=advice)
+
+
 def _pins_md(now: str | Gone, at_first: str | Gone) -> str:
     """The address of the pin table: where the server is now, or was when an instance has been removed since."""
     match now, at_first:
@@ -224,12 +259,12 @@ def _pins_md(now: str | Gone, at_first: str | Gone) -> str:
             return ""
 
 
-def cmd_wait(argv: Sequence[str], own_listener: OwnListener) -> int:
+def cmd_wait(argv: Sequence[str], own_listener: OwnListener, connected: ConnectedToken) -> int:
     """`limn wait` -> exit status (EXITS). ValueError for an address or a config that cannot be used, and the refusal
     of instance_config_store for an unknown instance or a result that nobody got."""
     options = parse_wait(argv)
     if options.url is not None:
-        target = url_target(options.url, os.environ.get("LIMN_TOKEN"), own_listener)
+        target = url_target(options.url, os.environ.get("LIMN_TOKEN"), own_listener, connected)
     else:
         target = instance_target(options.instance or "", own_listener)
     print(

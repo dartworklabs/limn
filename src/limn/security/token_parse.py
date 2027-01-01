@@ -15,15 +15,28 @@ class _Issued(TypedDict):
 
 
 class TokenRow(_Issued, total=False):
-    """One entry of tokens.json: the token's id and name, its hash at rest, and when it was made. An entry may hold
-    fields of a newer version, which stay in it and are written back."""
+    """One entry of tokens.json: the token's id and name, its hash at rest, and when it was made. owner is the login of
+    the person who made it for an agent of theirs on the machine device; paper is the one paper of a home it is good
+    for. An entry may hold fields of a newer version, which stay in it and are written back."""
 
     created: str
+    owner: str
+    device: str
+    paper: str
+
+
+# What limits a token: an entry whose limit cannot be read accepts nothing, or it would be good for more than it says.
+LIMITS = ("owner", "device", "paper")
 
 
 def _is_row(v: dict[str, object]) -> TypeGuard[TokenRow]:
-    """Does v hold a non-empty id, name and hash, and a creation time that is a text or absent?"""
-    return all(is_text(v.get(key)) and v[key] for key in ("id", "name", "hash")) and is_text(v.get("created", ""))
+    """Does v hold a non-empty id, name and hash, a creation time that is a text or absent, and no limit (LIMITS) that is
+    anything but a text?"""
+    return (
+        all(is_text(v.get(key)) and v[key] for key in ("id", "name", "hash"))
+        and is_text(v.get("created", ""))
+        and all(is_text(v[key]) for key in LIMITS if key in v)
+    )
 
 
 def token_row(entry: object) -> TokenRow | None:

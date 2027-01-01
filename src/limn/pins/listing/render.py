@@ -127,7 +127,8 @@ class PinsMdInput:
     rows: every live pin record (open, awaiting review, done), as stored. facts: PinFacts of each row that is open or
     awaiting review, by the row's place in rows (two rows may hold one number). base: the base URL the guidance's
     curl examples use; None means loopback (the file written to disk), a different value is a remote reader
-    (GET /pins.md through another host). port: the loopback port. manuscript, label, repo: the run's --manuscript,
+    (GET /pins.md through another host). port: the loopback port. root: the path this server is under ("" = its own
+    address). manuscript, label, repo: the run's --manuscript,
     paper label and repository URL (None or "" = none).
     docs: the configured documents in order, never empty. people: @-tag candidates by login ({name, ...}).
     now: the epoch seconds claims are measured against. updated: the refresh time as the header shows it.
@@ -149,6 +150,7 @@ class PinsMdInput:
     updated: str
     token_file: str | None
     requester: Requester | None = None
+    root: str = ""
     pairs: PairsMd | None = None  # the translation pairs' head lines and pin places; None: no pair is declared
 
 
@@ -1154,7 +1156,7 @@ def pins_md_text(page: PinsMdInput) -> str:
     no marker, as it shows no suggestion: agents do not work those pins, and the API answers every pin's verdict.
     Without an open verdict pin every byte is as before, and without a superseded one as it was with only verdicts."""
     rows = page.rows
-    loopback_base = "http://127.0.0.1:%d" % page.port
+    loopback_base = "http://127.0.0.1:%d%s" % (page.port, page.root)
     is_remote = page.base is not None and page.base != loopback_base
     base = page.base or loopback_base
     openn = [(r, page.facts[i]) for i, r in enumerate(rows) if state_of(r) is OpenPin]

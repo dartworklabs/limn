@@ -31,9 +31,11 @@ from limn.administration.doctor_values import (
     NameRefused,
     NextStep,
     OneDocument,
+    OpenAtHome,
     OpenElsewhere,
     OpenIt,
     OwnPin,
+    PaperOfHome,
     PathText,
     PinsInDoubt,
     PinsOfDocument,
@@ -249,7 +251,7 @@ def tools_for(kind: Kind, installed: Collection[Tool], docker: DockerImage) -> T
 
 
 def next_step(serving: Sequence[Serving], tools: Tools, where: Place) -> NextStep:
-    """The one thing to do: give an address that runs, go where another serves the document (`limn start` would refuse
+    """The one thing to do: go to the home that has the document, give an address that runs, go where another serves the document (`limn start` would refuse
     it here), turn on what is set up, and only then start a server, for which the folder and the tools have to be
     there. While nobody can read who serves the document, neither of the last two."""
     running: list[RunningInstance | RunningByHand] = []
@@ -258,6 +260,8 @@ def next_step(serving: Sequence[Serving], tools: Tools, where: Place) -> NextSte
     unreadable: list[ClaimsUnreadable] = []
     for one in serving:
         match one:
+            case PaperOfHome():
+                return OpenAtHome(one)
             case RunningInstance() | RunningByHand():
                 running.append(one)
             case StoppedInstance():

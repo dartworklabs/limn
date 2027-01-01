@@ -23,7 +23,8 @@ and keeps them with your note as a **pin**, so a co-author or an AI agent edits 
   Leave your first pin in the browser. There is no Limn to install.
 - **[I want my manuscript reviewed](#install)**
 
-  Install Limn and open the manuscript, then share it with your co-authors.
+  Install Limn and open the manuscript, then share it with your co-authors. For several papers,
+  [serve them from one address](#serve-many-papers-from-one-address).
 - **[I want an AI agent to make the edits](#work-with-an-agent)**
 
   The agent reads the pins and edits the source. You check the result.
@@ -81,7 +82,7 @@ latexmk 4.67 and TeX Live 2019. The packages of Fedora, Arch and Alpine are in t
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.8.6
+uv tool install git+https://github.com/dartworklabs/limn@v0.9.0
 limn version
 ```
 
@@ -89,7 +90,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.8.6
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.0
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and
@@ -437,6 +438,47 @@ pulls merged changes from the upstream branch before each rebuild. Automatic pul
 `main` tracking `*/main`. A manual rebuild tries to pull from the current branch's upstream even on
 other branches.
 
+## Serve many papers from one address
+
+A **home** is one server for all the papers of a lab. You set it up once. After that people open one address, add a
+paper in the browser, choose one and review it, and their agents work at the same address. Each paper keeps its own
+pins. It needs [Docker](https://docs.docker.com/get-started/get-docker/), since a home builds papers only in containers,
+and keeps one list of people. They see every paper, except those you open to chosen people only.
+
+```bash
+limn home init papers --owner alice@example.com
+limn home github add example
+limn url papers
+```
+
+1. `init` puts you on the list as the owner, and starts the server as a user service that restarts after a failure.
+   Use your own Tailscale login. On a computer of your own, add `--auth local` and nobody else can open it.
+2. `github add` asks for a [fine-grained token](https://github.com/settings/personal-access-tokens/new) of that user or
+   organization with read access to **Contents** and **Metadata**, and asks before it keeps one, showing the
+   repositories it opens. Editors can connect every one of them, so choose the repositories when you make the token.
+3. Open the address, choose **Add paper**, then a repository and its main file. Limn fetches it, makes the PDF and
+   looks for new commits every minute. Code and manuscript may be in one repository.
+4. Let people in under **People**, or with `limn member add papers bob@example.com --role editor`. To show a paper to some
+   of them only, open its **···** menu and choose **Who can see it**. Nobody else finds it in the list. A group saves you
+   from choosing the same people again.
+
+| Task | Command |
+| --- | --- |
+| Bring an instance in with its pins | `limn home import paper2`. Its old address keeps working until `limn home settle paper2` |
+| Offer manuscripts that are folders of this machine to the owners | `limn home roots add /srv/papers` |
+| See the papers, take one off the list | `limn home papers`, `limn home remove <paper>`. Pins are kept |
+| Keep backups on another disk | `limn home backup --to /mnt/backup`. One is made every day and kept for 14 days |
+| Put pins back | `limn home restore <file>` |
+| Start, stop, update | `limn start papers`, `limn stop papers`, `limn update` |
+
+To connect an agent, choose **Connect agent** on the page of the home and run the command it shows on the computer where
+the agent works. It keeps a token there and asks whether your agents get the skill in every folder or only in this
+project. The skill follows the version of the home by itself. With `--mcp` the command also prints how to register the
+[MCP](https://modelcontextprotocol.io) server. On Linux without systemd run `limn home run`. On macOS a home runs with
+`--auth local`, on a computer that only you log in to, or behind your own login page (`--auth trusted-proxy`).
+
+The handbook has [everything about homes](docs/handbook/home.md) (in Korean).
+
 ## Work with an agent
 
 An AI coding agent such as Claude Code or Codex can process pins. It reads them, edits and commits
@@ -444,8 +486,8 @@ the source, and closes each pin with a note for a person to check.
 
 <img src="docs/assets/walkthrough/review.en.png" width="322" alt="A pin the agent closed: its reply and commit, the sentence before and after, and the Changes, Reply and Confirm buttons.">
 
-1. **Install the Limn skill.** The skill tells the agent how to read and close pins. For Claude Code,
-   run:
+1. **Install the Limn skill.** The skill tells the agent how to read and close pins. `limn connect` has done this for a
+   home. For an instance and Claude Code, run:
 
    ```bash
    limn skill --install ~/.claude/skills/limn

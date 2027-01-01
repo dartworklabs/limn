@@ -113,6 +113,9 @@ class BuildUnchanged:
     pages: int
 
 
+STRAYS = "원고 폴더가 다른 곳을 가리키는 링크로 바뀌어 빌드하지 않았습니다."
+
+
 @dataclass(frozen=True)
 class CopyFailed:
     """The manuscript copy could not be trusted (limn.builds.manuscript_copy_service.ManuscriptCopyError, its text in

@@ -1,4 +1,5 @@
 {
+ "사람": "People",
  "위치 다시 찾기": "Find location again",
  "이 문서가 현재 문서 목록에 없습니다.": "This document is no longer listed.",
  "그림을 찾았지만 선택한 요소가 현재 그림에 없습니다.": "The figure was found, but the selected element is missing.",
@@ -356,6 +357,7 @@
  "reason:missing_main": "That commit doesn't have the current main manuscript file. Check the source diff.",
  "reason:no_history": "This document has no Git history to show.",
  "reason:not_a_member": "That person is not a member of this viewer. Add them first.",
+ "reason:always_managed": "This server only lets in the people on its list. That cannot be turned off.",
  "reason:not_managed": "Access management is off. Turn it on first; until then the member list does not decide who gets in.",
  "reason:role_not_settable": "Only the viewer and editor roles can be given here. Owners and agents are made with the command line.",
  "reason:too_many_files": "This document has too many history files to show its Git changes.",
@@ -364,6 +366,8 @@
  "reason:no_parent": "The first commit has no earlier manuscript to compare with.",
  "reason:no_source_here": "Couldn't trace the source at that spot. Select a slightly larger area that has text.",
  "reason:no_source_lines": "There are no source lines here: a view-only document or a region pin has only a page and a region.",
+ "reason:no_such_paper": "There is no such paper.",
+ "reason:manuscript_strays": "The manuscript folder now leads somewhere else through a link, so it is not opened.",
  "reason:not_allowed": "This account is not allowed on this viewer.",
  "reason:not_found": "Not found.",
  "reason:not_in_repo": "The document's build folder must be inside a Git repository.",
@@ -667,6 +671,7 @@
  "로 결과를 봅니다. 보던 쪽과 쓰던 메모는 그대로 남습니다.": " to see the result. The page you were viewing and the note you were writing stay as they were.",
  "로 바꿨습니다": "changed to",
  "로컬 main과 원격 main이 갈라졌습니다": "Local main and remote main have diverged",
+ "새 커밋의 링크가 원고 폴더를 다른 곳으로 돌려놓습니다": "A link in the new commits leads the manuscript folder elsewhere",
  "로컬 수정 상태를 읽지 못했습니다": "Couldn't read the local edit status",
  "로컬/에이전트": "Local/agent",
  "로컬에 커밋되지 않은 수정이 있습니다": "There are uncommitted local edits",
@@ -2220,7 +2225,15 @@
  "원고 자체에 LaTeX 오류가 있어 일부가 빠지거나 다르게 보일 수 있습니다: {errors}": "The manuscript itself has LaTeX errors, so parts may be missing or look different: {errors}",
  "커밋에 없는 파일이라 비교에도 그 글이 없습니다: {files}": "These files aren't in the commit, so the comparison lacks their text: {files}",
  "여러 번 조판해도 쪽 번호와 참조가 고정되지 않아 일부 번호가 맞지 않을 수 있습니다.": "Page numbers and references didn't settle after several runs, so some numbers may be wrong.",
+ "원고 폴더가 다른 곳을 가리키는 링크로 바뀌어 빌드하지 않았습니다.": "The manuscript folder now leads somewhere else through a link, so it was not built.",
  "원고가 정의한 명령 안까지 강조한 비교가 만들어지지 않아, 그 명령 안의 변경은 강조하지 않고 비교했습니다.": "A comparison that marks changes inside the manuscript's own commands didn't build, so changes inside them aren't marked.",
  "비교 PDF에 쓸 글꼴이 서버에 없습니다: {fonts}. 서버에 글꼴을 설치하거나 소스 변경사항을 확인하세요.": "The server lacks fonts for the comparison PDF: {fonts}. Install them on the server, or check the source diff.",
- "이 원고는 LuaLaTeX로만 조판됩니다. 비교 PDF는 pdfLaTeX와 XeLaTeX만 사용합니다. 소스 변경사항을 확인하세요.": "This manuscript only compiles with LuaLaTeX, and the comparison PDF uses only pdfLaTeX and XeLaTeX. Check the source diff."
+ "이 원고는 LuaLaTeX로만 조판됩니다. 비교 PDF는 pdfLaTeX와 XeLaTeX만 사용합니다. 소스 변경사항을 확인하세요.": "This manuscript only compiles with LuaLaTeX, and the comparison PDF uses only pdfLaTeX and XeLaTeX. Check the source diff.",
+ "논문": "Papers",
+ "논문 목록으로": "Back to papers",
+ "이 서버의 논문 목록으로 갑니다": "Goes to this server's list of papers",
+ "이 서버에 들어올 수 있는 사람을 논문 목록에서 정합니다. 소유자만 볼 수 있습니다": "Decide who may enter this server, on the list of papers. Only an owner sees this",
+ "에이전트에 부탁": "Ask an agent",
+ "이 핀을 처리해 달라는 말을 이 논문의 주소와 함께 복사합니다. 에이전트와의 채팅창에 붙이세요": "Copies a request to handle this pin, with this paper's address. Paste it into your chat with the agent",
+ "{url} 의 {n}번 핀을 처리해 줘 (방법은 `limn skill` 실행, limn이 없으면 https://github.com/dartworklabs/limn)": "Please handle pin #{n} at {url} (run `limn skill` to see how; without limn: https://github.com/dartworklabs/limn)"
 }

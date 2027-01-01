@@ -227,6 +227,48 @@ allow it only to accounts you trust: each of them can put any server it runs, an
 service of the machine, on the tailnet. `limn update` does not replace the installed copy; after a fix, an administrator
 installs it again. The design is [ADR-0081](docs/adr/0081-publish-without-operator.md) (Korean).
 
+## A home of many papers
+
+`limn home` serves every paper of a lab from one address, so what reaches it reaches all of them. It is stricter than a
+server of one manuscript:
+
+- **Who gets in.** Only people on its list, from the first start. Everyone on it sees every paper that
+  no owner or editor limited to some of them, and everyone who may edit can connect any repository that the GitHub
+  tokens of the home can read.
+- **Whose word counts.** In `tailscale` mode identity headers are believed only on a connection that **root** opened, as the
+  kernel's table of connections says (`/proc/net/tcp`): `tailscaled` runs as root, and another account of the machine
+  cannot make such a connection. Without that table (macOS) the mode does not start. Nor is a request believed that
+  comes from one of the machine's own addresses, as `X-Forwarded-For` tells: for those `tailscaled` names the machine's
+  owner, whichever account asked. So a browser or an agent **on the server itself needs a token** or another computer.
+  Do not hand the home's port on in any other way that root does, such as `tailscale serve --tcp` or a port forwarded
+  over Tailscale SSH: what comes through those could name anyone. In `local` mode only the home's own account counts,
+  and no request that a proxy handed on. Where the table is missing (macOS) **any account of the machine counts** in
+  that mode, so use it there on a computer that nobody else logs in to. In `trusted-proxy` mode the address of the proxy
+  is all that is checked, and its default is loopback: **any account of the same machine could then name anyone.** On a
+  machine that others log in to, put the proxy on another one and give its address alone with `--trusted-proxies`. There
+  is no headerless agent.
+- **Between the home and its papers.** Each paper's server listens on a unix socket in a `0700` folder. The home makes a
+  request of its own out of the one it checked, with the headers it names, and drops every identity header of the client.
+- **Builds.** LaTeX, the PDF tools and the tools for HWP and Word documents run only in containers without network or
+  home folder; without Docker a paper is refused, never built unconfined. The copy that is built has no `.git` and no link that
+  leads out of the repository. The containers share the machine's kernel, so the section below still holds: connect
+  repositories whose pushers you trust.
+- **GitHub tokens** are read-only and fine-grained, in `github.json` (`0600`). They are in no argument, setting of Git, log,
+  answer or backup. Git gets one from a helper that answers for `https://github.com` alone.
+- **Agents** get a token for a code that holds ten minutes and works once. `POST /api/agents/redeem` is the one path that
+  needs no identity; wrong codes are limited by address, and its body is small. A token ends for good when whoever made
+  it leaves the list or may only look: it does not work again when they come back.
+- **Who is nobody waits outside.** Connections that may not state an identity have 32 places for each account or address.
+  Whoever is not let in, also through the proxy, hears so before their body is read, and the connection ends within
+  seconds. A source that is read for its
+  title is read in bounded time, whatever is in it, and Git LFS filters never run.
+- **Backups** hold the pins, the list of people and the hashes of tokens, in a `0600` file. Putting pins back never puts
+  people or tokens back, which would let in who was sent away.
+
+The home runs as one account that can read every paper and every GitHub token, so give it an account of its own where
+you can. The design is [ADR-0166](docs/adr/0166-one-home-many-papers.md) to
+[ADR-0171](docs/adr/0171-a-paper-at-its-own-path.md) (Korean).
+
 ## The manuscript repository is trusted code
 
 Limn builds the manuscript with the rights of the account that runs the server. The main build runs

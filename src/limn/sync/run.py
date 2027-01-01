@@ -26,11 +26,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, TypeAlias, TypeVar, final
 
+from limn.sync.link_service import Confined, leads_astray
 from limn.sync.rules import (
+    MAIN,
     MAIN_TRACKING,
     Building,
     Built,
     DocProgress,
+    Followed,
     GitWords,
     Pulled,
     PullFailed,
@@ -163,16 +166,25 @@ def git_words(err: str) -> GitWords:
     return GitWords(re.sub(r"://[^/\s]*@", "://", " / ".join(line for line in lines if line))[:GIT_WORDS_MAX])
 
 
-def pull(manuscript: Path, main_only: bool, git: Git, writing: Writing = _UNWATCHED) -> PullOutcome:
+def pull(
+    manuscript: Path,
+    main_only: bool,
+    git: Git,
+    writing: Writing = _UNWATCHED,
+    followed: Followed = MAIN,
+    confined: Confined | None = None,
+) -> PullOutcome:
     """Fast-forward the repository that holds `manuscript` to its upstream, or say why not.
 
     Order: locate the repo root (skipped:not_git) -> read HEAD -> remove what fetches given up long ago had received
     (drop_given_up_packs) -> fetch (error:fetch_failed|fetch_timeout) -> check the upstream (skipped:no_upstream) ->
-    with main_only, check that main is checked out and tracks a remote's main (skipped:not_main) -> check that the
+    with main_only, check that main - or the branch followed names - is checked out and tracks a remote's branch of that
+    name (skipped:not_main) -> check that the
     remote still has the upstream (skipped:no_upstream; fetched_no_upstream) -> check for a dirty tree
     (error:status_failed, skipped:dirty) -> look for a lock the merge would meet only after writing files
-    (error:locked; ref_locked) -> --ff-only merge (error:merge_timeout, skipped:diverged, error:locked,
-    error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
+    (error:locked; ref_locked) -> with confined, look whether the new commit would lead the manuscript elsewhere
+    (skipped:leads_outside; leads_astray), and merge the very commit that was looked at -> --ff-only merge
+    (error:merge_timeout, skipped:diverged, error:locked, error:merge_failed; refused_merge) -> read HEAD again. The merge never overwrites a file git does not track,
     ignored or not, and what one that broke off had written is put back (limn.sync.undo_service). The options a person set for
     their own merges into the branch do not count: with a strategy among them git makes a merge commit in spite of
     --ff-only, with --squash it leaves the change staged. git tidies the repository only within the merge (NO_TIDYING).
@@ -180,10 +192,13 @@ def pull(manuscript: Path, main_only: bool, git: Git, writing: Writing = _UNWATC
     moves its pointer leaves it - is not a dirty tree. A git call that times out or cannot start reads as that step
     failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. writing is held from before the merge
     until the checkout is one commit's again, for a stop of the server to wait for (RuntimeResources.writing_checkout). git
-    runs with list arguments (no shell); nothing from a request reaches them."""
-    rc, out, err = git(["-C", str(manuscript), "rev-parse", "--show-toplevel"], manuscript)
+    runs with list arguments (no shell); nothing from a request reaches them. With confined the repository is the one
+    that held the manuscript when the server started, and no other (skipped:not_git once it is gone): a link in the
+    manuscript's place leads to another paper's, and the commit that takes the link away still comes in."""
+    start = manuscript if confined is None else confined.repository
+    rc, out, err = git(["-C", str(start), "rev-parse", "--show-toplevel"], start)
     root = repo_top(rc, out)
-    if root is None:
+    if root is None or (confined is not None and not confined.is_at(root)):
         return PullSkipped("not_git", None, git_words(err))
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     head = head_of(rc, out)
@@ -196,8 +211,8 @@ def pull(manuscript: Path, main_only: bool, git: Git, writing: Writing = _UNWATC
     if rc != 0:
         return PullSkipped("no_upstream", head, git_words(err))
     if main_only:
-        rc, tracking, _ = git(["-C", root, "for-each-ref", MAIN_TRACKING, "refs/heads/main"], root)
-        if not tracks_main(rc, tracking):
+        rc, tracking, _ = git(["-C", root, "for-each-ref", MAIN_TRACKING, followed], root)
+        if not tracks_main(rc, tracking, followed):
             return PullSkipped("not_main", head)
     if fetched_no_upstream(git, root):
         return PullSkipped("no_upstream", head)
@@ -211,9 +226,19 @@ def pull(manuscript: Path, main_only: bool, git: Git, writing: Writing = _UNWATC
     branch = out.strip()
     if ref_locked(git, root, branch):
         return PullFailed("locked", head)
+    new = "@{u}"
+    if confined is not None:
+        rc, out, err = git(["-C", root, "rev-parse", "--verify", "@{u}^{commit}"], root)
+        seen = head_of(rc, out)
+        if seen is None:
+            return PullFailed("merge_failed", head, git_words(err))
+        behind, _, _ = git(["-C", root, "merge-base", "--is-ancestor", seen, "HEAD"], root)
+        if behind != 0 and leads_astray(git, root, seen, confined):
+            return PullSkipped("leads_outside", head)
+        new = seen
     own = ["-c", "branch.%s.mergeOptions=" % branch.removeprefix("refs/heads/"), "-c", "merge.autoStash=false"]
     # Without --no-overwrite-ignore git replaces a file it ignores with the upstream's, and says nothing.
-    merge = [*own, *TIDYING_IN_FRONT, "merge", "--ff-only", "--no-overwrite-ignore", "@{u}"]
+    merge = [*own, *TIDYING_IN_FRONT, "merge", "--ff-only", "--no-overwrite-ignore", new]
     with writing():
         before = before_merge(git, root, head)
         rc, _, err = git(["-C", root, *merge], root, timeout=MERGE_LIMIT_S)

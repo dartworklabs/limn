@@ -2,6 +2,7 @@
 // Only an owner has this screen: /api/access is owner-only, and nothing of it (the entry in [더보기], the dialog's
 // contents) is drawn for anyone else - not hidden, not there (docs/handbook/viewer.md §접근 관리).
 import { API_WAIT, api, isRefusal } from '../platform/api.ts';
+import { BASE } from '../platform/base.ts';
 import { NOTICE_HOST } from '../platform/tables.ts';
 import { errText, translate } from '../platform/i18n.ts';
 import { $, findMaybe } from '../platform/dom.ts';
@@ -124,9 +125,14 @@ async function loadAccess(keep = false) {
   redraw();
   return true;
 }
-/** Opens the access dialog, on the list. */
+/** Opens the access dialog, on the list. Where one server holds several papers (BASE) it is the list of papers that says
+ * who may come in (limn/home/page/home.js), so that page is opened at its list of people instead. */
 function openAccess() {
   if (!ACCESS) return;
+  if (BASE) {
+    window.location.assign(new URL('#people', window.location.origin));
+    return;
+  }
   setTransitionOpen(false);
   setOffOpen(false);
   setNote('');

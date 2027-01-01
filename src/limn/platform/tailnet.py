@@ -25,7 +25,6 @@ import http.client
 import json
 import os
 import re
-import socket
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -33,6 +32,7 @@ from typing import final
 
 from limn.platform.json_parse import is_object
 from limn.platform.text import is_text
+from limn.platform.unix_connection import UnixConnection
 
 STATUS_PATH = "/localapi/v0/status"
 LOCAL_HOST = "local-tailscaled.sock"
@@ -139,26 +139,6 @@ class _Skip(Exception):
         self.found = found
 
 
-@final
-class _UnixConnection(http.client.HTTPConnection):
-    """HTTPConnection over a unix socket path."""
-
-    def __init__(self, path: str, timeout: float):
-        super().__init__(LOCAL_HOST, timeout=timeout)
-        self._path = path
-
-    def connect(self) -> None:
-        """Connect the unix socket instead of TCP."""
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            sock.settimeout(self.timeout)
-            sock.connect(self._path)
-        except BaseException:
-            sock.close()
-            raise
-        self.sock = sock
-
-
 def _remaining(deadline: float) -> float:
     """Seconds left of the budget; _Refused when it is spent."""
     left = deadline - time.monotonic()
@@ -253,7 +233,7 @@ def _fetch(sources: Sources, deadline: float) -> bytes:
     """The status body from the first transport that answers; _Refused for the reason when none does."""
     found = False
     attempts: list[Callable[[], tuple[http.client.HTTPConnection, dict[str, str]]]] = [
-        (lambda path=path: (_UnixConnection(path, _remaining(deadline)), {"Host": LOCAL_HOST}))
+        (lambda path=path: (UnixConnection(path, _remaining(deadline)), {"Host": LOCAL_HOST}))
         for path in sources.socket_paths
     ]
     attempts.append(lambda: _mac_connection(sources.mac_dir, _remaining(deadline)))

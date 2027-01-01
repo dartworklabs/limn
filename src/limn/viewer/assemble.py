@@ -171,6 +171,7 @@ PRETENDARD_VERSION = "1.3.9"
 # (e.g. hourglass, chevron, moon, pencil) are avoided since they render differently across devices and fonts.
 LUCIDE_VERSION = "1.47.0"
 LUCIDE = {
+    "arrow-left": '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
     "arrow-left-right": '<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>',
     "bell": '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 '
     '13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
@@ -188,6 +189,7 @@ LUCIDE = {
     "columns-2": '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>',
     "copy": '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>'
     '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    "diff": '<path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/>',
     "download": '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
     "at-sign": '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
     "pin": '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
@@ -204,6 +206,7 @@ LUCIDE = {
     '<path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/>'
     '<line x1="8" x2="8" y1="2" y2="5"/><line x1="2" x2="5" y1="8" y2="8"/>'
     '<line x1="16" x2="16" y1="19" y2="22"/><line x1="19" x2="22" y1="16" y2="16"/>',
+    "file-text": '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
     "files": '<path d="M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8"/>'
     '<path d="M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z"/>'
     '<path d="M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1"/>',
@@ -455,7 +458,8 @@ class ServedViewer:
     label and accent, run_page), the service worker GET /sw.js serves, the message table a refused browser's page reads and the icon
     each favicon route serves (by GET path; the same for every run - the tile is never the instance colour) and the
     Markdown parse worker GET /md-parse.mjs serves (empty: none, 404) and the script GET /viewer.js serves (empty: none,
-    404) - the same for every run."""
+    404) - the same for every run - and the base path the run is reached under (run_page), for the one script a route
+    writes itself (page_again_answer)."""
 
     page: str
     service_worker: str
@@ -463,28 +467,49 @@ class ServedViewer:
     icons: Mapping[str, Icon] = field(default_factory=dict[str, Icon])
     md_worker: str = ""
     script: str = ""
+    base: str = ""
 
 
-def run_page(template: str, label: str, accent: str, ui_lang: str | None) -> str:
+# A part of the page only a viewer with a base path has, and one only a viewer without has (index.html marks them).
+WITH_BASE = re.compile(r"<!--with-base-->(.*?)<!--/with-base-->", re.DOTALL)
+WITHOUT_BASE = re.compile(r"<!--without-base-->(.*?)<!--/without-base-->", re.DOTALL)
+# An address in the page's own markup that starts at this server's root: a file (/viewer.js). The root itself ("/", the
+# list of papers the back link opens) is no file of this server's.
+ROOT_FILE = re.compile(r'(\s(?:href|src)=")(?=/\w)')
+
+
+def at_base(page: str, base: str) -> str:
+    """page (index.html, its parts still marked) for a viewer reached under base: the parts of the other kind of viewer
+    gone and the marks with them. With a base, <html> names it (data-base, which platform/base.ts reads) and every file
+    the markup loads is asked for below it."""
+    if not base:
+        return WITHOUT_BASE.sub(r"\1", WITH_BASE.sub("", page))
+    page = WITH_BASE.sub(r"\1", WITHOUT_BASE.sub("", page))
+    return ROOT_FILE.sub(r"\g<1>" + base, page).replace("<html ", '<html data-base="%s" ' % base, 1)
+
+
+def run_page(template: str, label: str, accent: str, ui_lang: str | None, base: str = "") -> str:
     """The page GET / serves: template (viewer_html) with the run-time placeholders filled in - __UI_LANG__ with the
     instance's interface language (ko or en, --ui-lang; the empty string without it, and the head script then skips
     that step), then __LABEL__ with the HTML-escaped label, then __ACCENT__ with the accent (#rrggbb, startup.run_accent
     checks it), for the instance colour (--brand: the stripe, [더보기]'s label dot). The favicons do not depend on the run: tabs of different instances
-    are told apart by their title."""
-    out = template.replace("__UI_LANG__", ui_lang or "")
+    are told apart by their title. base is the path the browser reaches this run under when a front server takes it off
+    the requests ("/p/<id>", no slash at its end), or "" for a run at its origin's root (at_base)."""
+    out = at_base(template, base).replace("__UI_LANG__", ui_lang or "")
     out = out.replace("__LABEL__", html.escape(label, quote=True))
     return out.replace("__ACCENT__", accent)
 
 
-def serve_viewer(files: ViewerFiles, label: str, accent: str, ui_lang: str | None) -> ServedViewer:
-    """What a run labelled `label` in `accent` with interface language ui_lang (None = the browser's) serves from the
-    viewer files: the filled page (run_page), and the service worker, the message table, the icons, the Markdown
-    parse worker and the script as read."""
+def serve_viewer(files: ViewerFiles, label: str, accent: str, ui_lang: str | None, base: str = "") -> ServedViewer:
+    """What a run labelled `label` in `accent` with interface language ui_lang (None = the browser's), reached under base
+    ("" = the root), serves from the viewer files: the filled page (run_page), the Markdown parse worker, whose one
+    import is asked for below base too, and the service worker, the message table, the icons and the script as read."""
     return ServedViewer(
-        run_page(files.template, label, accent, ui_lang),
+        run_page(files.template, label, accent, ui_lang, base),
         files.service_worker,
         files.messages,
         files.icons,
-        files.md_worker,
+        files.md_worker.replace("from '/vendor/", "from '%s/vendor/" % base),
         files.script,
+        base,
     )

@@ -368,7 +368,9 @@ jobs:
           for f in vendor/pdfjs/pdf.min.mjs vendor/pretendard/LICENSE vendor/pretendard/pretendard.css \
                    vendor/pretendard/PretendardVariable.subset.0.woff2 administration/systemd/limn@.service administration/instances.sh \
                    administration/instance_update.sh administration/instance_documents.sh \
-                   administration/instance_lifecycle.sh administration/instance_inspection.sh administration/skill_editions.txt \
+                   administration/instance_lifecycle.sh administration/instance_inspection.sh \
+                   administration/instance_home.sh home_server.py home/page/index.html home/page/home.js home/page/home_en.json \
+                   administration/skill_editions.txt \
                    vendor/mermaid/SHA256SUMS \
                    viewer/index.html viewer/css/tokens.css viewer/dist/viewer.js \
                    viewer/brand/SHA256SUMS viewer/brand/favicon.ico viewer/brand/favicon-16.png viewer/brand/favicon-32.png viewer/brand/apple-touch-icon.png \
@@ -519,7 +521,7 @@ jobs:
           export PATH="$PWD/typst/target/debug:$PATH"
           for tool in limn-typst pdftotext pdftoppm pdfinfo; do command -v "$tool"; done
           uv sync --group dev --locked
-          uv run pytest -q -rs -n 0 -o faulthandler_timeout=600 src/limn/builds/tests/test_typst.py
+          uv run pytest -q -rs -n 0 -o faulthandler_timeout=600 src/limn/builds/tests/test_typst.py src/limn/builds/tests/test_sealed_containers.py
       - name: Install Chromium for the compiled manuscript
         timeout-minutes: 5
         run: uv run playwright install --with-deps chromium
@@ -553,7 +555,9 @@ jobs:
       - name: Container tests
         env:
           LIMN_TEST_TEX_IMAGE: limn-tex:ci
-        run: uv run pytest -q -rs -n 2 -o faulthandler_timeout=600 src/limn/builds/tests/test_tex_container.py
+        run: >-
+          uv run pytest -q -rs -n 2 -o faulthandler_timeout=600
+          src/limn/builds/tests/test_tex_container.py src/limn/builds/tests/test_sealed_containers.py
 
   office-container:
     needs: tree
@@ -580,7 +584,8 @@ jobs:
           LIMN_TEST_OFFICE_IMAGE: limn-office:ci
         run: >-
           uv run pytest -q -rs -n 2 -o faulthandler_timeout=600
-          src/limn/builds/tests/test_office_container.py src/limn/paragraph_edit/tests/test_edited_documents.py
+          src/limn/builds/tests/test_office_container.py src/limn/builds/tests/test_sealed_containers.py
+          src/limn/paragraph_edit/tests/test_edited_documents.py
 
   # GitHub records the checkout tree in a job name, tied to this run and its head SHA.
   # Only the complete PR suite can produce a successful record. The installation

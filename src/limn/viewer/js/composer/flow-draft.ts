@@ -7,6 +7,7 @@
 // discard's undo holds its own document's key. A draft the storage refuses (it is full, or the browser blocks it) is
 // kept in this page instead (UNSTORED): another document and back never loses it, only leaving the page does, which asks
 // first.
+import { own } from '../platform/base.ts';
 import { DOC, KIND_NEW, META, COMPOSE } from '../app/state.ts';
 import { NOTICES, endTopic } from '../platform/notices.ts';
 import { NOTICE_TOPIC, isRecord } from '../platform/tables.ts';
@@ -42,7 +43,7 @@ function readDraft(key: string): string | null {
   const unstored = UNSTORED.get(key);
   if (unstored !== undefined) return unstored;
   try {
-    return sessionStorage.getItem(key);
+    return sessionStorage.getItem(own(key));
   } catch (error) {
     return null;
   }
@@ -51,7 +52,7 @@ function readDraft(key: string): string | null {
 // brings back that much.
 function writeDraft(key: string, value: string) {
   try {
-    sessionStorage.setItem(key, value);
+    sessionStorage.setItem(own(key), value);
     UNSTORED.delete(key);
   } catch (error) {
     UNSTORED.set(key, value);
@@ -61,7 +62,7 @@ function writeDraft(key: string, value: string) {
 function removeDraft(key: string) {
   UNSTORED.delete(key);
   try {
-    sessionStorage.removeItem(key);
+    sessionStorage.removeItem(own(key));
   } catch (error) {}
 }
 /** What the composer last sent and has no answer to: the request as its save names it, and what tells whether the server

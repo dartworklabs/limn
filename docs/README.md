@@ -55,6 +55,10 @@ Open the address the document's owner sent you. An address ending in `.ts.net` w
 
 Most reviewers can leave pins and replies. If the panel says **View-only access**, you can read the document and its pins but not add your own. Ask the owner for edit access.
 
+### Open a server of several papers
+
+If the address opens a list, choose your paper in it. A number beside a paper says how many of your pins an agent has answered and you have not checked yet; **For me to check** shows only those papers. **← Papers** at the top of a paper leads back to the list. Editors add a paper with **Add paper**.
+
 ### PDF
 
 **With a mouse**, drag over the passage. Type a note in the box that appears and choose **Save pin**. For a question, turn on **Question** in the same box first.

@@ -1,5 +1,6 @@
 """Immutable resource identity shared by authorization and document selection."""
 
+import ipaddress
 import re
 from dataclasses import dataclass
 from typing import Literal, TypeAlias, TypeGuard, get_args
@@ -24,6 +25,10 @@ class AuthorityScope:
 
 LOCAL_LOGIN = "local"
 # POST /api/pins/<id>/<action>: the check of who may ask and the dispatch read the same id and action out of a path.
+# A home's one answer, a 404, for a paper that is not there and for one that whoever asks may not see.
+# It does not name the paper, whose id an address of before would give away. On its reason, `no_such_paper`, the browser
+# drops the copies it keeps of the paper.
+NO_SUCH_PAPER = "없는 논문입니다."
 PIN_ACTION_PATH = re.compile(r"/api/pins/([0-9]{1,20})/([a-z]+)")
 CONFIRM_BY_HUMAN = "확인은 사람이 합니다 — 테일넷 신원으로 접속해 뷰어에서 [확인]을 누르세요."
 
@@ -45,6 +50,23 @@ DEFAULT_ROLE: Role = "editor"  # a person without a role field - every v0.1 pers
 IdentitySource: TypeAlias = Literal["tailnet-header", "proxy-header", "local-owner", "token", "loopback-agent"]
 # The sources that carry a person's identity: a write through them is recorded as that person, not as an agent.
 PERSON_SOURCES: frozenset[IdentitySource] = frozenset({"tailnet-header", "proxy-header", "local-owner"})
+
+# The identity provider is a closed type as the role is: text becomes one only through is_auth_provider.
+AuthProvider: TypeAlias = Literal["tailscale", "local", "trusted-proxy"]  # the identity provider of an instance
+# ...and of a paper server under a home, whose people the home has already identified (docs/adr/0167). No option names it:
+# only a launch file makes a server believe these headers, and then only from its unix socket.
+IdentityProvider: TypeAlias = AuthProvider | Literal["home"]
+AUTH_PROVIDERS: tuple[AuthProvider, ...] = get_args(AuthProvider)
+IPNetwork: TypeAlias = ipaddress.IPv4Network | ipaddress.IPv6Network
+HostEntry: TypeAlias = tuple[str, int | None]  # one --public-host: (lowercase name, port or None)
+# What a unix socket's connection says in place of an address: who may connect is decided by the socket's folder.
+UNIX_PEER = "unix"
+# The headers a home states a person in, each percent-encoded UTF-8 (home_headers, home_actor). The home drops what a
+# client sends under these names.
+HOME_LOGIN = "X-Limn-Login"
+HOME_NAME = "X-Limn-Name"
+HOME_PICTURE = "X-Limn-Picture"
+HOME_HEADERS = (HOME_LOGIN, HOME_NAME, HOME_PICTURE)
 
 
 def valid_login(login: object) -> bool:
@@ -81,3 +103,8 @@ def role_value(v: object) -> Role:
     if v is None:
         return DEFAULT_ROLE
     return v if is_role(v) else "viewer"
+
+
+def is_auth_provider(v: object) -> TypeGuard[AuthProvider]:
+    """Is v one of the identity provider names (AUTH_PROVIDERS)?"""
+    return v in AUTH_PROVIDERS

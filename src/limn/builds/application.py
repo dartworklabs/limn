@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import threading
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -36,6 +37,7 @@ from limn.builds.values import (
     BuildStarted,
     FailedBuild,
 )
+from limn.platform.build_turns import no_turns
 from limn.runtime.config import RunConfig
 from limn.runtime.documents import Doc
 from limn.runtime.startup import StartupRefused
@@ -150,6 +152,8 @@ def assemble_builds(
     entry_marks: EntryMarkComputation = no_entry_marks,
     remember_geometry: Callable[[Path, bytes], None] | None = None,
     rebuild_asked: Callable[[], None] = lambda: None,
+    turn: Callable[[], AbstractContextManager[None]] = no_turns,
+    sealed: bool = False,
 ) -> BuildSubsystem:
     """Assemble build reads, commands, routes, and startup without import-time adapters.
 
@@ -159,12 +163,25 @@ def assemble_builds(
     for an entry of a .bib, whose lines SyncTeX does not know (limn.pins.location.resolve.entry_marks). The cache the
     answers are kept in is this run's and is made here, beside the parsed maps. pages is what the run keeps of the page
     folders on screen (PageFolderCache): the composition root hands in the run's own, as it does maps; without it
-    the queries keep one of their own. rebuild_asked is told of every rebuild somebody asks for (BuildRequests)."""
+    the queries keep one of their own. rebuild_asked is told of every rebuild somebody asks for (BuildRequests).
+
+    turn is held by each build while it runs (limn.platform.build_turns.BuildTurns.turn on a server of many papers).
+    sealed keeps a manuscript from everything but its own build copy; start_tex and start_office take the same value,
+    since they choose the tools that the builds run."""
     from limn.builds.routes import HOLD_PATH, POST_PATH, get, post, post_hold
     from limn.web.routes import PostDocRequest, PostDocRoute, RouteBundle
 
     requests = BuildRequests(
-        settings, pull, docs, now, build_failure_log, figure_shown, remember_geometry, rebuild_asked
+        settings,
+        pull,
+        docs,
+        now,
+        build_failure_log,
+        figure_shown,
+        remember_geometry,
+        rebuild_asked,
+        turn,
+        sealed,
     )
     commands = BuildCommands(requests)
 

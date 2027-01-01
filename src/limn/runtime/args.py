@@ -71,6 +71,7 @@ class ServeOptions(argparse.Namespace):
         self.members_only: bool = False
         self.local_user: str | None = None
         self.agent_token_file: str | None = os.environ.get("LIMN_AGENT_TOKEN_FILE") or None
+        self.home: str | None = None
 
 
 def serve_parser(description: str, version: str, default_envs: str) -> argparse.ArgumentParser:
@@ -291,6 +292,13 @@ def serve_parser(description: str, version: str, default_envs: str) -> argparse.
         help="Where agents on this machine keep this instance's token (limn token create <instance> "
         "--save; default $LIMN_AGENT_TOKEN_FILE, which limn run sets). Never read: once the file "
         "exists, pins.md and the 401 for a headerless local request tell agents to send it",
+    )
+    ap.add_argument(
+        "--home",
+        metavar="LAUNCH_FILE",
+        help="Used by `limn home`, which starts one such server for each of its papers: the socket, the people and the "
+        "base path are the launch file's, builds run in containers only, and the server ends with the home. Not "
+        "combined with options about the port, access or a build on this machine",
     )
     ap.set_defaults(**vars(ServeOptions(default_envs)))
     return ap

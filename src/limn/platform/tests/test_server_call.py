@@ -1,5 +1,6 @@
 """One request to a server that keeps the connection busy without coming to an end."""
 
+import http.client
 import socket
 import threading
 import time
@@ -7,7 +8,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from limn.administration.api_client_service import Answer, call
+from limn.platform.server_call import Answer, AnswerTooLong, call
 
 
 def drip(listener: socket.socket, head: bytes, stop: threading.Event) -> None:
@@ -66,3 +67,41 @@ def test_an_answer_that_never_ends_is_given_up_at_the_limit(slow_server):
     asking.join(5)
     assert [type(one) for one in given] == [TimeoutError]
     assert time.monotonic() - began < 4
+
+
+def one_answer(raw: bytes) -> tuple[str, threading.Thread, socket.socket]:
+    """A server that gives its one caller `raw` and hangs up: its address, and what the test ends."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve() -> None:
+        """One connection."""
+        peer, _ = listener.accept()
+        with peer:
+            peer.recv(65536)
+            peer.sendall(raw)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    return "http://127.0.0.1:%d" % listener.getsockname()[1], thread, listener
+
+
+@pytest.mark.parametrize(
+    ("raw", "ends"),
+    [
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", None),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nhello!", AnswerTooLong),
+        (b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhello!", AnswerTooLong),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", http.client.IncompleteRead),
+    ],
+    ids=["fits", "longer", "longer without a length", "cut short"],
+)
+def test_an_answer_is_taken_whole_up_to_its_bound(raw, ends):
+    """A caller with a bound gets the whole body or an exception, never a part of one."""
+    address, thread, listener = one_answer(raw)
+    with listener:
+        if ends is None:
+            assert call(address, "GET", "/", timeout=5, most=5) == Answer(200, b"hello")
+        else:
+            with pytest.raises(ends):
+                call(address, "GET", "/", timeout=5, most=5)
+        thread.join(5)

@@ -31,10 +31,11 @@
 // stands and a stored answer may serve (offlineMayServe), a document read with a stored answer is answered from it
 // without asking: a visit's first reads are made one after another, and each waiting out its own request would draw the
 // page a read's wait later, every time. The light poll always asks, and its answer - any answer - takes API_OUT down.
+import { at } from './base.ts';
 import { html, lucideIcon, setHtml } from './markup.ts';
 import { errText, translateTemplate, translate } from './i18n.ts';
 import { bannerNote, lineNote, quietNote, sourceOk } from './notices.ts';
-import { NOTICE_HOST, NOTICE_KIND } from './tables.ts';
+import { isRecord, NOTICE_HOST, NOTICE_KIND } from './tables.ts';
 import { findMaybe, focusedElement } from './dom.ts';
 // The copies kept for reading while cut off (offline/flow.ts): a document read's key, whether a stored answer may
 // serve, the stored answer, saying once how old it is, the connection back, a refusal, keeping an answer. Platform knows no
@@ -288,7 +289,7 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   } // the caller's signal still ends it
   let response;
   try {
-    response = await fetch(url, init);
+    response = await fetch(at(url), init);
     standing?.came();
   } catch (error) {
     over();
@@ -317,7 +318,9 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   over();
   API_OUT = false;
   const status = response.status;
-  if (status === 401 || status === 403) requestFallback().refused(endpoint, body);
+  // the 404 of a whole paper is a refusal too: it is the one answer to who may not see the paper (sw.js NO_PAPER)
+  const paperGone = status === 404 && isRecord(body) && body.reason === 'no_such_paper';
+  if (status === 401 || status === 403 || paperGone) requestFallback().refused(endpoint, body);
   if (status >= 400 && !isExpected(status, options.expect || [])) {
     if (!options.silent) apiFailed(options, errText(body) || 'HTTP ' + status, false);
     throw apiError(status, body);

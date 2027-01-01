@@ -113,10 +113,25 @@ def extract_js_fn(name: str) -> str:
     test pasted. The declaration is found by tokens (helpers_js), so braces, quotes and '//' inside strings, regexes
     and comments never cut it short; a name that no script declares at the top level, or declares twice, raises. The
     tables come along because a pulled function reads them from the page's shared scope, which a node harness lacks.
-    So do the questions about HWP and Word documents it asks (_paragraph_prelude).
+    So do the questions about HWP and Word documents it asks (_paragraph_prelude) and the addresses and storage names of
+    the base path (_base_prelude).
     """
     fn = _paragraph_prelude(name, helpers_js.function_source(HTML, name))
-    return helpers_js.closed_set_prelude(VIEWER_CLOSED_SETS, fn) + helpers_js.setter_prelude(HTML, fn) + fn
+    prelude = helpers_js.closed_set_prelude(VIEWER_CLOSED_SETS, fn) + helpers_js.setter_prelude(HTML, fn)
+    return prelude + _base_prelude(name, fn) + fn
+
+
+# What the viewer asks about its base path: js/platform/base.ts, the preferences every paper shares (prefs.ts) and a
+# card's button that is there with a base alone (pins/view-cards.ts).
+BASE_FUNCTIONS = ("at", "own", "sharedPrefs", "agentButton")
+
+
+def _base_prelude(name: str, source: str) -> str:
+    """The page's own BASE_FUNCTIONS that a pulled function asks, on a viewer at its origin's root: a harness has no page
+    whose <html> could name another base path."""
+    asked = [x for x in BASE_FUNCTIONS if x != name and re.search(r"(?<![.\w])%s\(" % x, source)]
+    base = "var BASE='';\n" if asked or re.search(r"\bBASE\b", source) else ""
+    return base + "".join(helpers_js.function_source(HTML, x) + "\n" for x in asked)
 
 
 def _paragraph_prelude(name: str, source: str) -> str:

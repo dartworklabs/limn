@@ -25,6 +25,7 @@ def identity_settings(provider: str, email: bool = False) -> AccessSettings:
         allow=frozenset(),
         local_user=None,
         agent_token_file=None,
+        paper=None,
     )
 
 

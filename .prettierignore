@@ -1,10 +1,11 @@
-# Prettier formats only the viewer's hand-written sources and the repo's own .mjs tools (docs/handbook/viewer.md).
+# Prettier formats only the viewer's and the home page's hand-written sources and the repo's own .mjs tools (docs/handbook/viewer.md).
 # Everything is ignored first; the scope is then listed again.
 *
 !*/
 !src/limn/viewer/js/**
 !src/limn/viewer/sw.js
 !src/limn/viewer/md-parse.mjs
+!src/limn/home/page/home.js
 !tools/*.mjs
 !tools/tests/*.mjs
 !eslint.config.mjs

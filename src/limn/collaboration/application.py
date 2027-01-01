@@ -36,10 +36,13 @@ class PeopleView:
         participants: Callable[[bool], Sequence[Mapping[str, object]]],
         roles: Callable[[], access.PeopleRoles],
         row_admits: Callable[[str], bool],
+        sees: Callable[[str], bool],
         clock: Callable[[], float],
     ) -> "PeopleView":
         """Create a view from the run's people resources and pin facts."""
-        return cls(PeopleDirectory(state, people_file, lock, seen, warning, participants, roles, row_admits, clock))
+        return cls(
+            PeopleDirectory(state, people_file, lock, seen, warning, participants, roles, row_admits, sees, clock)
+        )
 
     def load(self) -> list[PersonRow] | people.PeopleUnreadable:
         """Load the current people file fail-closed."""
@@ -52,6 +55,10 @@ class PeopleView:
     def known(self, records: Sequence[Mapping[str, object]] | None = None) -> dict[str, people.Candidate]:
         """Return known non-agent people from the file and detached pin facts."""
         return self._directory.known(records)
+
+    def reachable(self, records: Sequence[Mapping[str, object]] | None = None) -> dict[str, people.Candidate]:
+        """Return the known people who may see what this run shows."""
+        return self._directory.reachable(records)
 
     def candidates(self) -> list[people.Candidate]:
         """Return current people candidates with roles."""
@@ -100,6 +107,7 @@ def assemble_collaboration(
     participants: Callable[[bool], Sequence[Mapping[str, object]]],
     roles: Callable[[], access.PeopleRoles],
     row_admits: Callable[[str], bool],
+    sees: Callable[[str], bool],
     events_path: Callable[[], Path],
     events_lock: Callable[[], threading.Lock],
     clock: Callable[[], float],
@@ -116,6 +124,7 @@ def assemble_collaboration(
         participants=participants,
         roles=roles,
         row_admits=row_admits,
+        sees=sees,
         clock=clock,
     )
     notices = Notices(events_path, events_lock, clock, stamp, docs)

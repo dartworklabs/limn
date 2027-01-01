@@ -62,7 +62,7 @@ from limn.builds import (
     start_tex,
 )
 from limn.collaboration import CollaborationSubsystem, assemble_collaboration
-from limn.documents import DocumentsSubsystem, MetaSettings, assemble_documents
+from limn.documents import DocumentsSubsystem, HomeSummary, MetaSettings, assemble_documents
 from limn.pins import (
     PinLines,
     PinSubsystem,
@@ -70,9 +70,11 @@ from limn.pins import (
     TokenCache,
     assemble_pins,
     entry_marks,
+    pin_tally,
     range_boxes,
 )
-from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, vendor_file as find_vendor_file
+from limn.platform.build_turns import BuildTurns, no_turns
+from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, hold_root, vendor_file as find_vendor_file
 from limn.platform.git import git as _git, git_until
 from limn.platform.lasting_output import lasting_output
 from limn.platform.process import end_running
@@ -91,9 +93,12 @@ from limn.runtime.activity import RequestActivity, StatusReporter
 from limn.runtime.args import ServeOptions, serve_parser
 from limn.runtime.config import AccessOptions, RunConfig
 from limn.runtime.documents import DEFAULT_DOC_KEY, Doc
+from limn.runtime.home_launch import HomeLaunch
+from limn.runtime.home_start import way_in
 from limn.runtime.paths import SERVE_LOCK_FILE
 from limn.runtime.resources import RuntimeResources
 from limn.runtime.startup import APP_NAME as APP_NAME, StartupRefused, app_version as app_version
+from limn.runtime.state_copy import copy_state
 from limn.security import access, routes as access_routes
 from limn.security.access import (
     file_present,
@@ -102,7 +107,7 @@ from limn.security.access import (
 from limn.security.application import SecurityApplication
 from limn.security.audit import audit_action
 from limn.security.http import AccessFacts, AccessWiring, TailnetDirectoryView, tailnet_rows
-from limn.sync import PullShare, SyncContext, SyncSubsystem, SyncWatch, assemble_sync
+from limn.sync import MAIN, Confined, Followed, PullShare, SyncContext, SyncSubsystem, SyncWatch, assemble_sync, confine
 from limn.viewer import (
     ServedViewer,
     assemble_viewer,
@@ -114,7 +119,9 @@ from limn.web.app import DocumentSelector, RouteRegistry, WebApplication
 from limn.web.connections import BoundedServer, BoundedServer6, FatalConnectionStart
 from limn.web.errors import HTTPError as HTTPError
 from limn.web.handler import Handler as WebHandler, Server, Server6
+from limn.web.home_handler import HomeCalls, HomeChildHandler
 from limn.web.routes import merge_routes
+from limn.web.unix_listener import UnixServer
 
 DEFAULT_ENVS = "figure,table,algorithm,equation,align,itemize,enumerate,minipage"
 
@@ -182,23 +189,10 @@ class RunStart:
     docs: list[Doc] | None
 
 
-def configure_run(a: ServeOptions, access_opts: AccessOptions) -> RunStart | StartupRefused:
-    """The run settings of the arguments, with the access options the access step decided, in the order that decides
-    which refusal a bad command line gets: the manuscript, the documents (--doc) or the main file, the repository's
-    document claims (limn.administration.startup_claims: refused when another instance claims a document, a claims
-    file that cannot be used warned about on stderr; docs/adr/0058-document-claims.md), the state folder
-    (refused when no answer can tell its name, when it holds a served document or when it cannot be made, warned about on
-    stderr when it lies inside the manuscript, and created here, before the label and accent are checked), the figure documents' build commands (--doc-build, judged against
-    the manuscript tree and that state folder), the translation pairs (--pair, judged against the documents), build
-    settings, the port, access lists, the label and accent. The rules are limn.runtime.startup's and
-    limn.administration.serve_documents'; this applies their answers and makes the --doc documents once the paths are
-    known.
-    """
-    src = Path(a.manuscript).expanduser().resolve()
-    picked = pick_documents(src, a.doc, a.main, a.doc_build)
-    if isinstance(picked, StartupRefused):
-        return picked
-    served = served_files(picked)
+def claims_of(
+    a: ServeOptions, src: Path, served: list[tuple[str, Path]], access_opts: AccessOptions
+) -> StartupRefused | None:
+    """Judge the repository's document claims for a server of its own and print what they say, or refuse the start."""
     claims = startup_claims(src, served, a, access_opts.public_hosts, access_opts.auth == "tailscale")
     for line in claims.warnings:
         print(line, file=sys.stderr)
@@ -206,6 +200,36 @@ def configure_run(a: ServeOptions, access_opts: AccessOptions) -> RunStart | Sta
         return StartupRefused(claims.refusal, claims.status)
     for line in claims.notes:
         print(line)
+    return None
+
+
+def configure_run(
+    a: ServeOptions, access_opts: AccessOptions, home: HomeLaunch | None = None
+) -> RunStart | StartupRefused:
+    """The run settings of the arguments, with the access options the access step decided, in the order that decides
+    which refusal a bad command line gets: the manuscript, the documents (--doc) or the main file, the repository's
+    document claims (limn.administration.startup_claims: refused when another instance claims a document, a claims
+    file that cannot be used warned about on stderr; docs/adr/0058-document-claims.md), the state folder
+    (refused when no answer can tell its name, when it holds a served document or when it cannot be made, warned about on
+    stderr when it lies inside the manuscript, and created here, before the label and accent are checked), the figure documents' build commands (--doc-build, judged against
+    the manuscript tree and that state folder), the translation pairs (--pair, judged against the documents), build
+    settings, the port, access lists, the label and accent. Under a home (docs/handbook/home.md) the claims are not asked
+    again, since the home judged them for its own address, and the port is the home's. The manuscript is then named
+    without links, settled there for the life of the process (hold_root), and refused when it has a link. The rules are limn.runtime.startup's and
+    limn.administration.serve_documents'; this applies their answers and makes the --doc documents once the paths are
+    known.
+    """
+    src = Path(a.manuscript).expanduser().resolve()
+    if home is not None and src != Path(a.manuscript):  # a link came after the home had looked
+        return StartupRefused("the manuscript folder %s leads elsewhere: %s" % (a.manuscript, src))
+    if home is not None:  # before anything of the manuscript is read
+        hold_root(src)
+    picked = pick_documents(src, a.doc, a.main, a.doc_build)
+    if isinstance(picked, StartupRefused):
+        return picked
+    served = served_files(picked)
+    if home is None and (claimed := claims_of(a, src, served, access_opts)) is not None:
+        return claimed
     state = startup.state_dir(a.state_dir, src, startup.data_home(os.environ))
     if (unnamed := startup.name_refusal("the state folder", state)) is not None:
         return unnamed
@@ -228,7 +252,7 @@ def configure_run(a: ServeOptions, access_opts: AccessOptions) -> RunStart | Sta
             return refused
         case tuple() as pairs:
             pass
-    port = a.port or startup.free_port()
+    port = home.port if home is not None else a.port or startup.free_port()
     if isinstance(port, StartupRefused):
         return port
     repo = startup.git_remote_url(src)
@@ -257,6 +281,8 @@ def configure_run(a: ServeOptions, access_opts: AccessOptions) -> RunStart | Sta
         access=access_opts,
         ui_lang=a.ui_lang,
         pairs=pairs,
+        base="" if home is None else home.base,
+        home=home,
     )
     return RunStart(config, docs_of(picked.docs, config.paths, builds) if picked.docs else None)
 
@@ -268,6 +294,7 @@ class RunEnvironment:
     C: RunConfig
     RT: RunResources
     docs: list[Doc] = field(default_factory=list)
+    confined: Confined | None = None  # what no pull of a home's paper may lead elsewhere; prepare() settles it
 
 
 @dataclass(frozen=True)
@@ -334,6 +361,8 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         ),
         remember_geometry=lambda pdf, report: pins.commands.geometry.remember(pdf, report),
         rebuild_asked=lambda: resources().pull_share.ask(),
+        turn=no_turns if config.home is None else BuildTurns(config.home.turns_folder, config.home.turns).turn,
+        sealed=config.home is not None,
     )
     pins = assemble_pins(
         settings=settings,
@@ -341,21 +370,24 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         docs=docs,
         builds=builds.pins,
         known_people=lambda records: collaboration.people.known(records),
+        reachable_people=lambda records: collaboration.people.reachable(records),
         notice_sink=lambda notice: collaboration.notices.make_event(notice),
         emit_events=lambda events: collaboration.notices.emit_events(events),
         recent_events=lambda: [dict(row) for row in collaboration.notices.read()[0]],
         role_of=lambda login: security.role_of(login),
         audit=lambda action, by, details: security.http_audit(action, by, details),
         now=timestamp,
-        remote_base_for=lambda host: access.remote_base_for(host, settings().access.public_hosts, settings().port),
-        identity_source=lambda principal: access.identity_source(principal, settings().access.auth),
+        remote_base_for=lambda host: (
+            access.remote_base_for(host, settings().access.public_hosts, settings().port) + settings().base
+        ),
+        identity_source=lambda principal: access.identity_source(principal, settings().provider),
         verdict_keys=lambda doc: documents_subsystem.verdict_keys(doc),
         refresh_watched=lambda key: sync.service.refresh_watched(key),
         document_boxes=builds.boxes,
         mark_rounds=builds.mark_rounds,
     )
     collaboration = assemble_collaboration(
-        state=lambda: settings().state,
+        state=lambda: settings().access_dir,
         people_file=lambda: settings().people_file,
         people_lock=lambda: resources().people_lock,
         seen=lambda: resources().people_seen,
@@ -363,6 +395,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         participants=pins.participants,
         roles=lambda: security.people_roles(),
         row_admits=lambda login: security.row_admits(login),
+        sees=lambda login: security.shows_this_run_to(login),
         events_path=lambda: settings().events_file,
         events_lock=lambda: resources().events_lock,
         clock=lambda: time.time(),
@@ -387,6 +420,8 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             git_until=git_until,
             writing=resources().writing_checkout,
             build_timeout=settings().timeout,
+            followed=followed_branch(settings()),
+            confined=environment.confined,
         )
     )
     documents_subsystem = assemble_documents(
@@ -420,8 +455,8 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
     viewer = assemble_viewer(settings, lambda: resources().viewer)
 
     def people_scope() -> access.AuthorityScope:
-        """The people store: its process lock owns it, and the state folder names it."""
-        return access.AuthorityScope(resources().people_lock, str(settings().state.resolve()))
+        """The people store: its process lock owns it, and its folder names it."""
+        return access.AuthorityScope(resources().people_lock, str(settings().access_dir.resolve()))
 
     def access_facts() -> AccessFacts:
         """The access flag with its stamp."""
@@ -505,6 +540,12 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
     return ServerAssembly(environment, pins, builds, collaboration, documents_subsystem, revisions, sync, security, web)
 
 
+def followed_branch(config: RunConfig) -> Followed:
+    """The branch the remote watch fast-forwards: the one a home's own checkout follows, else main."""
+    branch = None if config.home is None else config.home.pull_branch
+    return MAIN if branch is None else Followed("refs/heads/" + branch)
+
+
 def single_document(config: RunConfig) -> Doc:
     """The one document of a run without --doc, over the run's own paths."""
     return Doc(DEFAULT_DOC_KEY, "본문", legacy=True, paths=config.paths)
@@ -517,9 +558,19 @@ def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) ->
     pin upkeep. The pin records' folders written through another path to the manuscript are translated right after
     the pin sequence, before the first thread starts and long before the server listens
     (limn.pins.location.lookup.recorded_folders). A figure document with a build command whose map is not there yet
-    (a fresh clone) gets a note under its startup line (doc_awaiting_map_line)."""
+    (a fresh clone) gets a note under its startup line (doc_awaiting_map_line). The single document's first build is
+    waited for, and refuses the start when it fails, except under a home: its list shows the build, and the reason. Under
+    a home a document that was registered elsewhere than in the settled manuscript refuses the start, before anything of
+    it is read."""
     environment = app.environment
+    wait = not documents and environment.C.home is None
     environment.docs[:] = documents or [single_document(environment.C)]
+    if environment.C.home is not None:
+        # A link may have come after the folder was settled, and be gone by now: what was registered meanwhile tells.
+        if not all(doc.registered_in(environment.C.src) for doc in environment.docs):
+            return StartupRefused("the manuscript folder %s led elsewhere during the start" % environment.C.src)
+        places = tuple(path for doc in environment.docs for path in (doc.src, doc.main))
+        environment.confined = confine(environment.C.src, places)
     # Before any build can start: the locks each document's writers hold fence the state folder when the run stops
     # (RuntimeResources.stop), even when a later step of this startup fails.
     environment.RT.write_fences.extend(fence for doc in environment.docs for fence in doc.write_fences())
@@ -528,8 +579,8 @@ def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) ->
     app.pins.startup.learn_record_folders()
     for doc in environment.docs:
         awaiting_map = doc.runs_build_command and not doc.main.is_file()  # before its startup build can write it
-        result = app.builds.commands.initialize(doc, no_build, wait=not documents)
-        if not documents and result.refusal is not None:
+        result = app.builds.commands.initialize(doc, no_build, wait=wait)
+        if wait and result.refusal is not None:
             return result.refusal
         if documents:
             print(doc_start_line(doc.key, doc.kind, doc.rel_path(), result.started))
@@ -564,6 +615,32 @@ def report(app: ServerAssembly, documents: list[Doc] | None) -> None:
     for line in earlier_lines(config.state, config.src, startup.data_home(os.environ)):
         print(line)
     sys.stdout.flush()
+
+
+def listen_for_home(app: ServerAssembly, home: HomeLaunch) -> Server | StartupRefused:
+    """Listen on the socket of a paper server under home, for people's requests and for the home's own."""
+    config, runtime = app.environment.C, app.environment.RT
+    summary = HomeSummary(
+        config.src,
+        config.state,
+        config.dpi,
+        app.documents.views.docs,
+        app.builds.documents,
+        app.sync.service.status,
+        lambda: pin_tally(app.pins.commands.read_pins()[0]),
+        home.pull_branch is not None,
+    )
+
+    def snapshot(to: Path) -> None:
+        """Copy the state folder to `to` while no pin and no notice is written."""
+        with runtime.pin_lock, runtime.events_lock:
+            copy_state(config.state, to)
+
+    calls = HomeCalls(home.key, summary, snapshot)
+    try:
+        return UnixServer(home.socket, type("HomeRunHandler", (HomeChildHandler,), {"app": app.web, "calls": calls}))
+    except OSError as error:
+        return StartupRefused("limn serve: cannot listen on the socket %s: %s" % (home.socket, error))
 
 
 def listen(app: WebApplication) -> Server | StartupRefused:
@@ -630,6 +707,13 @@ def hold_state(state: Path) -> FolderHold | StartupRefused:
             )
 
 
+def open_listener(app: ServerAssembly, home: HomeLaunch | None, chosen_port: bool) -> Server | StartupRefused:
+    """Listen where this run is reached: on the home's socket, on the port the command line chose, or on a free one."""
+    if home is not None:
+        return listen_for_home(app, home)
+    return listen(app.web) if chosen_port else listen_on_free_port(app)
+
+
 def start(a: ServeOptions) -> StartedServer | StartupRefused:
     """Every startup step, in order, until one refuses: the access options (limn.runtime.startup.access_options: main() stops
     before any build, so a misconfigured unit fails fast), the --port probe, the run settings and documents,
@@ -638,15 +722,16 @@ def start(a: ServeOptions) -> StartedServer | StartupRefused:
     summary, which names the port it listens on. Only a run with a systemd notification address publishes activity from
     that listener.
     A refusal or failure after creating the application stops any watch threads it began, and a signal that ends the
-    process meanwhile lets their writes end first (_end_serving)."""
-    access_opts = startup.access_options(a)
-    if isinstance(access_opts, StartupRefused):
-        return access_opts
+    process meanwhile lets their writes end first (_end_serving). With --home (docs/handbook/home.md) the launch file
+    gives the access options, the port and the socket to listen on, and the end of the home ends this process from here on."""
+    way = way_in(a, ServeOptions(DEFAULT_ENVS))
+    if isinstance(way, StartupRefused):
+        return way
     if a.port:
-        refused = startup.probe_port(access_opts.bind, a.port)
+        refused = startup.probe_port(way.access.bind, a.port)
         if refused is not None:
             return refused
-    run = configure_run(a, access_opts)
+    run = configure_run(a, way.access, way.home)
     if isinstance(run, StartupRefused):
         return run
     match hold_state(run.config.state):
@@ -657,7 +742,9 @@ def start(a: ServeOptions) -> StartedServer | StartupRefused:
     try:
         app = assemble_application(
             run.config,
-            new_runtime(serve_viewer(read_viewer(), run.config.label, run.config.accent, run.config.ui_lang)),
+            new_runtime(
+                serve_viewer(read_viewer(), run.config.label, run.config.accent, run.config.ui_lang, run.config.base)
+            ),
         )
     except BaseException:
         hold.release()
@@ -670,7 +757,8 @@ def start(a: ServeOptions) -> StartedServer | StartupRefused:
     try:
         served = run.docs or [single_document(run.config)]
         latex = [doc.build for doc in served if doc.kind == "tex"]
-        match start_tex(a.tex, a.tex_image or None, run.config.state, latex):
+        sealed = way.home is not None  # a home's papers are built where no other paper and no token can be read
+        match start_tex(a.tex, a.tex_image or None, run.config.state, latex, sealed=sealed):
             case StartupRefused() as refused:
                 app.environment.RT.stop()
                 return refused
@@ -678,13 +766,19 @@ def start(a: ServeOptions) -> StartedServer | StartupRefused:
                 pass
             case TexContainers() as containers:
                 app.environment.RT.closers.append(containers.close)
-        if (reading := start_office([doc.kind for doc in served], run.config.state)) is not None:
-            app.environment.RT.closers.append(reading.close)
+        match start_office([doc.kind for doc in served], run.config.state, sealed=sealed):
+            case StartupRefused() as refused:
+                app.environment.RT.stop()
+                return refused
+            case None:
+                pass
+            case TexContainers() as reading:
+                app.environment.RT.closers.append(reading.close)
         prepared = prepare(app, run.docs, a.no_build)
         if prepared is not None:
             app.environment.RT.stop()
             return prepared
-        result = listen(app.web) if a.port else listen_on_free_port(app)
+        result = open_listener(app, way.home, bool(a.port))
         if isinstance(result, StartupRefused):
             app.environment.RT.stop()
             return result
