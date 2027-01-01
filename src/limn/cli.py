@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 from limn import __version__
@@ -26,6 +27,9 @@ limn {version} — pin a spot in a manuscript PDF and get back the source lines
   limn demo [--ui-lang ko|en] [--keep <dir>]      open a sample document with pins; Ctrl+C deletes it
   limn wait <instance> [--quiet MIN] [--timeout MIN] [--json]
                                                   wait until pins are ready for an agent; also --url <address>
+  limn connect <address> --code <code> [--device NAME] [--mcp] [--no-skill] | --list | --forget <address>
+                                                  connect the agents of this computer to a home of many papers
+  limn mcp                                        give an agent the pins of connected papers as MCP tools
   limn para show|set|insert|delete <document> ... | setup
                                                   show or change one paragraph of a HWP or Word document
   limn skill [references/<name>.md] | --install <dir> [--force]
@@ -119,12 +123,34 @@ def state_check(state: Path) -> list[str]:
     return trouble_lines(state_troubles(state, pin_folder_troubles))
 
 
+def serve_an_agent(cmd: str, args: Sequence[str]) -> int:
+    """`limn wait`, `limn connect` or `limn mcp` -> exit status: what an agent's own computer runs to reach a server. An
+    error is one `limn: ...` line and status 1, Ctrl+C status 130."""
+    from limn.administration import CliError, cmd_wait, config_dir, install_agent_skills, repository_refusal
+    from limn.connect import ConnectTools, cmd_connect, cmd_mcp, connected_token
+
+    config = config_dir()
+    try:
+        if cmd == "wait":
+            return cmd_wait(args, own_listener_for_token, partial(connected_token, config))
+        if cmd == "mcp":
+            return cmd_mcp(args, config, __version__, own_listener)
+        tools = ConnectTools(config, __version__, own_listener_for_token, repository_refusal, install_agent_skills)
+        return cmd_connect(args, tools)
+    except (CliError, ValueError, OSError) as e:
+        print(f"limn: {one_reason(e)}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """The `limn` entry point -> exit status. serve, demo, doctor, version, migrate, auto-update, wait, para, skill, token
-    and member run here in Python; every other command execs instances.sh (so this returns only for those). -h or --help
-    anywhere after a command prints that command's usage and runs nothing. A CliError, bad value, OS or subprocess error
-    of `token` / `member` is one `limn: ...` line on stderr and status 1, or 2 when the command line is wrong. Ctrl+C
-    ends serve and wait with status 130. The command line of this process (argv None) is read in UTF-8 mode."""
+    """The `limn` entry point -> exit status. serve, demo, doctor, version, migrate, auto-update, wait, connect, mcp,
+    para, skill, token and member run here in Python; every other command execs instances.sh (so this returns only for
+    those). -h or --help anywhere after a command prints that command's usage and runs nothing. A CliError, bad value, OS
+    or subprocess error of `token` / `member` is one `limn: ...` line on stderr and status 1, or 2 when the command line
+    is wrong. Ctrl+C ends serve and wait with status 130. The command line of this process (argv None) is read in UTF-8
+    mode."""
     if argv is None:
         enter_utf8_mode()
         # Closed by the caller, print() would write what belongs there to stdout, beside the answer.
@@ -192,16 +218,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
             print(f"limn: {one_reason(e)}", file=sys.stderr)
             return 1
-    if cmd == "wait":
-        from limn.administration import CliError, cmd_wait
-
-        try:
-            return cmd_wait(args[1:], own_listener_for_token)
-        except (CliError, ValueError, OSError) as e:
-            print(f"limn: {one_reason(e)}", file=sys.stderr)
-            return 1
-        except KeyboardInterrupt:
-            return 130
+    if cmd in ("wait", "connect", "mcp"):
+        return serve_an_agent(cmd, args[1:])
     if cmd == "para":
         from limn.builds import set_up_office
         from limn.paragraph_edit import cmd_para

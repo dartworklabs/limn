@@ -62,6 +62,11 @@ def config_dir() -> Path:
     return Path(os.environ.get("LIMN_CONFIG_DIR") or xdg("XDG_CONFIG_HOME", ".config") / "limn")
 
 
+def new_token_command(name: str) -> str:
+    """How the owner replaces the token file of instance <name> when it cannot be used."""
+    return "make a new one: limn token create %s --save --force" % name
+
+
 def config_file(name: str) -> Path:
     """The config of instance <name>: $LIMN_CONFIG_DIR/<name>.env (default $XDG_CONFIG_HOME/limn), then the
     $LIMN_SOURCE_DIR copy. CliError for an invalid name, NoConfig when neither is there."""

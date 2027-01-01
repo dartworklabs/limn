@@ -1,0 +1,290 @@
+"""`limn connect` as a person runs it, against a fake home: what is kept, what is said, and where nothing may go."""
+
+import os
+import pty
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from helpers_fake_home import TOKEN, FakeHome, send, serving
+
+SRC = Path(__file__).resolve().parents[3]
+SECOND = "limn_" + "Zq4" * 14
+
+
+class Computer:
+    """One user's computer: a home folder of its own and a PATH without any limn."""
+
+    def __init__(self, folder: Path) -> None:
+        """An empty home folder."""
+        self.home = folder / "home"
+        self.home.mkdir()
+        self.bin = folder / "bin"
+        self.bin.mkdir()
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": os.pathsep.join([str(self.bin), "/usr/bin", "/bin"]),
+            "PYTHONPATH": str(SRC),
+            "LC_ALL": "C.UTF-8",
+        }
+
+    def limn(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        """Run `limn <args>` without a terminal. No run may show a token."""
+        ran = subprocess.run(
+            [sys.executable, "-m", "limn", *args],
+            env=self.env | env,
+            cwd=self.home,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        for token in (TOKEN, SECOND):
+            assert token not in ran.stdout + ran.stderr
+        return ran
+
+    def kept(self) -> dict[str, str]:
+        """Every file below the configuration folder by name, with its text."""
+        config = self.home / ".config" / "limn"
+        return {path.name: path.read_text() for path in config.rglob("*") if path.is_file()}
+
+
+@pytest.fixture
+def computer(tmp_path):
+    """A computer that is connected to nothing."""
+    return Computer(tmp_path)
+
+
+@pytest.fixture
+def home():
+    """A fake home that answers."""
+    with serving(FakeHome()) as served:
+        yield served
+
+
+def test_a_code_becomes_a_private_token_file(computer, home):
+    """The code goes in the body alone, and only the file has the token."""
+    ran = computer.limn("connect", home.address, "--code", "GOOD-CODE", "--device", "laptop")
+    assert (ran.returncode, ran.stderr) == (0, "")
+    assert "Alice" in ran.stdout
+    (asked,) = home.seen
+    assert (asked.method, asked.path) == ("POST", "/api/agents/redeem")
+    assert asked.body == {"code": "GOOD-CODE", "device": "laptop"}
+    assert "authorization" not in asked.headers
+    (name,) = computer.kept()
+    assert computer.kept()[name] == TOKEN + "\n"
+    file = next((computer.home / ".config" / "limn").rglob(name))
+    assert stat.S_IMODE(file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(file.parent.stat().st_mode) == 0o700
+
+
+def test_the_device_is_named_after_the_computer_when_nobody_names_it(computer, home):
+    """A name that the home can show, whatever the computer is called."""
+    assert computer.limn("connect", home.address, "--code", "GOOD-CODE", "--no-skill").returncode == 0
+    body = home.seen[0].body
+    assert isinstance(body, dict)
+    assert body["device"]
+    assert "." not in body["device"]
+
+
+def test_the_skill_is_installed_unless_asked_not_to(computer, home):
+    """Claude Code's folder when the person has Claude Code."""
+    (computer.home / ".claude").mkdir()
+    home.codes["SECOND"] = SECOND
+    ran = computer.limn("connect", home.address, "--code", "GOOD-CODE", "--no-skill")
+    assert ran.returncode == 0
+    assert not (computer.home / ".claude" / "skills").exists()
+    ran = computer.limn("connect", home.address, "--code", "SECOND")
+    assert ran.returncode == 0
+    assert (computer.home / ".claude" / "skills" / "limn" / "SKILL.md").is_file()
+    assert not (computer.home / ".agents").exists()
+
+
+def test_connecting_again_replaces_and_another_home_is_added(computer, home):
+    """One token for one home."""
+    home.codes["SECOND"] = SECOND
+    assert computer.limn("connect", home.address, "--code", "GOOD-CODE", "--no-skill").returncode == 0
+    assert computer.limn("connect", home.address + "/", "--code", "SECOND", "--no-skill").returncode == 0
+    assert list(computer.kept().values()) == [SECOND + "\n"]
+    with serving(FakeHome()) as other:
+        assert computer.limn("connect", other.address, "--code", "GOOD-CODE", "--no-skill").returncode == 0
+        assert sorted(computer.kept().values()) == sorted([TOKEN + "\n", SECOND + "\n"])
+        listed = computer.limn("connect", "--list")
+        assert listed.returncode == 0
+        rows = [line.split("\t") for line in listed.stdout.splitlines()]
+        assert {row[0] for row in rows} == {home.address, other.address}
+        assert all(Path(row[1]).is_file() for row in rows)
+        forgot = computer.limn("connect", "--forget", home.address)
+        assert forgot.returncode == 0
+        assert list(computer.kept().values()) == [TOKEN + "\n"]
+        assert computer.limn("connect", "--forget", home.address).returncode == 1
+
+
+def test_an_expired_or_used_code_says_how_to_get_a_new_one(computer, home):
+    """Nothing is kept, and an earlier connection stays."""
+    assert computer.limn("connect", home.address, "--code", "GOOD-CODE", "--no-skill").returncode == 0
+    ran = computer.limn("connect", home.address, "--code", "GOOD-CODE", "--no-skill")
+    assert ran.returncode == 1
+    assert "expired" in ran.stderr
+    assert "used" in ran.stderr
+    assert list(computer.kept().values()) == [TOKEN + "\n"]
+
+
+def test_plain_http_elsewhere_is_refused_before_anything_is_sent(computer):
+    """The code is a secret too."""
+    ran = computer.limn("connect", "http://limn.example.ts.net", "--code", "GOOD-CODE")
+    assert ran.returncode == 1
+    assert "https" in ran.stderr
+    assert computer.kept() == {}
+
+
+def test_a_redirect_is_not_followed(computer, home):
+    """The other server would get the code."""
+    with serving(FakeHome()) as other:
+        home.instead["/api/agents/redeem"] = lambda handler: send(
+            handler, 307, b"", {"Location": other.address + "/api/agents/redeem"}
+        )
+        ran = computer.limn("connect", home.address, "--code", "GOOD-CODE", "--no-skill")
+        assert ran.returncode == 1
+        assert "redirect" in ran.stderr
+        assert other.seen == []
+    assert computer.kept() == {}
+
+
+def test_a_proxy_of_the_environment_gets_nothing(computer, home):
+    """A proxy on plain http would read the code and the token."""
+    with serving(FakeHome()) as proxy:
+        ran = computer.limn(
+            "connect", home.address, "--code", "GOOD-CODE", "--no-skill", http_proxy=proxy.address, no_proxy=""
+        )
+        assert ran.returncode == 0
+        assert proxy.seen == []
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "says"),
+    [
+        (200, b"<html>hello</html>", "not a Limn home"),
+        (404, b"nothing", "not a Limn home"),
+        (404, {"error": "없는 경로입니다", "reason": "not_found"}, "not a Limn home"),
+        (401, {"error": "인증이 필요합니다", "reason": "unauthenticated"}, "not a Limn home"),
+        (200, {"token": "nonsense"}, "not a Limn home"),
+        (429, {"error": "잠시 뒤에", "reason": "too_many"}, "minute"),
+        (502, b"<html>", "502"),
+        (200, b"x" * 3_000_000, "not a Limn home"),
+    ],
+    ids=["page", "no page", "single server", "single server 401", "no token", "too many", "gateway", "endless"],
+)
+def test_each_other_answer_is_told_apart(computer, home, status, body, says):
+    """A person can tell a wrong address from a wrong code."""
+    home.instead["/api/agents/redeem"] = lambda handler: send(handler, status, body)
+    ran = computer.limn("connect", home.address, "--code", "GOOD-CODE", "--no-skill")
+    assert ran.returncode == 1
+    assert says in ran.stderr
+    assert len(ran.stderr.splitlines()) == 1
+    assert computer.kept() == {}
+
+
+def test_a_home_that_does_not_answer_is_said_so(computer):
+    """The port of a server that has ended."""
+    with serving(FakeHome()) as gone:
+        address = gone.address
+    ran = computer.limn("connect", address, "--code", "GOOD-CODE", "--no-skill")
+    assert ran.returncode == 1
+    assert "could not reach" in ran.stderr
+
+
+def test_a_port_of_another_account_gets_no_code(computer, home):
+    """limn asks bash whose the loopback port is."""
+    (computer.bin / "bash").write_text("#!/bin/sh\nexit 1\n")
+    (computer.bin / "bash").chmod(0o755)
+    ran = computer.limn("connect", home.address, "--code", "GOOD-CODE", "--no-skill")
+    assert ran.returncode == 1
+    assert "not served by this account" in ran.stderr
+    assert home.seen == []
+
+
+def test_a_token_is_not_kept_in_a_repository(computer, home):
+    """A dotfiles repository would publish it; the code is not spent on finding that out."""
+    config = computer.home / ".config" / "limn"
+    config.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(config)], check=True, env=computer.env)
+    ran = computer.limn("connect", home.address, "--code", "GOOD-CODE", "--no-skill")
+    assert ran.returncode == 1
+    assert "git work tree" in ran.stderr
+    assert home.seen == []
+
+
+def test_registration_is_printed_and_an_uninstalled_limn_is_named(computer, home):
+    """Without a terminal nothing is installed, only said."""
+    ran = computer.limn("connect", home.address, "--code", "GOOD-CODE", "--no-skill", "--mcp")
+    assert ran.returncode == 0
+    assert "claude mcp add limn -- limn mcp" in ran.stdout
+    assert "codex mcp add limn -- limn mcp" in ran.stdout
+    assert "uv tool install git+https://github.com/dartworklabs/limn" in ran.stdout
+    installed = computer.bin / "limn"
+    installed.write_text("#!/bin/sh\n")
+    installed.chmod(0o755)
+    ran = computer.limn("connect", "--mcp")
+    assert ran.returncode == 0
+    assert "limn mcp" in ran.stdout
+    assert "uv tool install" not in ran.stdout
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["https://limn.example.ts.net"],
+        ["--code", "x"],
+        ["--list", "--forget", "https://limn.example.ts.net"],
+        ["https://limn.example.ts.net", "--list"],
+        ["https://limn.example.ts.net", "--code", "a b"],
+        ["https://limn.example.ts.net", "--code", "x", "--device", "a/b"],
+    ],
+)
+def test_wrong_usage_is_status_2(computer, args):
+    """argparse's status, and no folder made."""
+    assert computer.limn("connect", *args).returncode == 2
+    assert computer.kept() == {}
+
+
+def test_waiting_for_pins_of_a_paper_finds_the_kept_token(computer, home):
+    """`limn wait --url` with the address an agent has, and no variable that holds the token."""
+    assert computer.limn("connect", home.address, "--code", "GOOD-CODE", "--no-skill").returncode == 0
+    home.seen.clear()
+    ran = computer.limn("wait", "--url", home.address + "/p/heat-pump/", "--quiet", "0", "--timeout", "0.05", "--json")
+    assert ran.returncode in (0, 3), ran.stderr
+    assert {asked.headers.get("authorization") for asked in home.seen} == {"Bearer " + TOKEN}
+    assert all(asked.path.startswith("/p/heat-pump/") for asked in home.seen)
+
+
+@pytest.mark.parametrize(("answer", "ran"), [(b"y\n", True), (b"\n", False), (b"n\n", False)])
+def test_on_a_terminal_the_installation_is_offered_and_done_only_on_yes(computer, answer, ran):
+    """The person came with uvx: nothing is installed without a yes."""
+    uv = computer.bin / "uv"
+    uv.write_text('#!/bin/sh\necho "$@" > "$HOME/uv-ran"\n')
+    uv.chmod(0o755)
+    person, terminal = pty.openpty()
+    with subprocess.Popen(
+        [sys.executable, "-m", "limn", "connect", "--mcp"],
+        env=computer.env,
+        cwd=computer.home,
+        stdin=terminal,
+        stdout=subprocess.PIPE,
+        stderr=terminal,
+    ) as process:
+        os.close(terminal)
+        os.write(person, answer)
+        out, _ = process.communicate(timeout=30)
+    os.close(person)
+    assert process.returncode == 0
+    marker = computer.home / "uv-ran"
+    assert marker.exists() is ran
+    assert (b"Install it with" in out) is not ran
+    if ran:
+        assert marker.read_text().startswith("tool install git+https://github.com/dartworklabs/limn@v")

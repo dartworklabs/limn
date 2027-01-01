@@ -23,6 +23,10 @@ class Answer:
     body: bytes
 
 
+class AnswerTooLong(Exception):
+    """The server sent more than the caller takes."""
+
+
 @contextmanager
 def _over_by(wire: socket.socket, moment: float) -> Generator[None]:
     """Whatever the block still reads from `wire` ends at `moment` of the monotonic clock, with a TimeoutError. The
@@ -58,11 +62,12 @@ def call(
     body: Mapping[str, object] | None = None,
     timeout: float = 30.0,
     limit: float = 120.0,
+    most: int | None = None,
 ) -> Answer:
     """Send one request to `base` (http or https, a path prefix is kept) and read the whole answer. A redirect is an
     answer like any other. `timeout` is how long the server may be silent, `limit` how long the whole answer may take, in
-    seconds. Raises OSError or http.client.HTTPException when there is no complete answer, and ValueError for an address
-    that names no http(s) host."""
+    seconds. Raises OSError or http.client.HTTPException when there is no complete answer, ValueError for an address
+    that names no http(s) host, and AnswerTooLong when the body has more than `most` bytes."""
     parts = urlsplit(base)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("not an http or https address: %s" % base)
@@ -80,4 +85,15 @@ def call(
         with _over_by(connection.sock, end):
             connection.request(method, parts.path.rstrip("/") + path, payload, headers)
             response = connection.getresponse()
-            return Answer(response.status, response.read())
+            return Answer(response.status, response.read() if most is None else _read_up_to(response, most))
+
+
+def _read_up_to(response: http.client.HTTPResponse, most: int) -> bytes:
+    """The whole body, which has at most `most` bytes. Raises AnswerTooLong when there is more, and IncompleteRead when
+    the connection ended before the promised length, as a read without a size does."""
+    body = response.read(most + 1)
+    if len(body) > most:
+        raise AnswerTooLong("the answer is longer than %d bytes" % most)
+    if response.length:  # a read with a size does not report what the header promised and never came
+        raise http.client.IncompleteRead(body, response.length)
+    return body

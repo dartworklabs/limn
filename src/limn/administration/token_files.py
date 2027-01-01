@@ -1,6 +1,5 @@
 """Token file placement, Git work tree refusal and atomic file writes."""
 
-import contextlib
 import os
 import re
 import shutil
@@ -10,8 +9,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 from limn.administration.instance_config_store import check_instance_name, config_dir
-from limn.platform.files import atomic_write, settle_folder, staged_name, staged_write, unfinished_writes
+from limn.platform.files import atomic_write, settle_folder, staged_name, staged_write
 from limn.platform.git import run_git
+from limn.platform.private_token import forget_unfinished_tokens
 
 TOKEN_LINE_RE = re.compile(r"limn_[A-Za-z0-9_-]+")
 
@@ -96,6 +96,11 @@ def inspect_save_target(path: Path) -> SaveTarget:
     return SaveTarget(occupied=os.path.lexists(path), repo=repo, unknown=unknown)
 
 
+def repository_refusal(path: Path) -> str | None:
+    """Why a token must not be written at path because a git work tree would hold it, or None when it may."""
+    return save_refusal(inspect_save_target(path), path, force=True)
+
+
 def write_token_file(path: Path, token: str, replace: bool) -> None:
     """Write token as the only line of path, mode 0600; a missing folder is created with mode 0700.
 
@@ -109,7 +114,7 @@ def write_token_file(path: Path, token: str, replace: bool) -> None:
     in place. A temp file that a killed command left is removed by the next one."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     data = token + "\n"
-    _forget_unfinished(path)
+    forget_unfinished_tokens(path)
     if replace:
         atomic_write(path, data, mode=0o600)
         return
@@ -125,28 +130,6 @@ def write_token_file(path: Path, token: str, replace: bool) -> None:
     except OSError:  # the caller withdraws the token of a file it could not save
         path.unlink(missing_ok=True)
         raise
-
-
-def _forget_unfinished(path: Path) -> None:
-    """Remove the temp files of path that ended commands left: each holds a token. One of a command that still runs
-    stays, and so does one that cannot be removed."""
-    for left in unfinished_writes(path.parent):
-        name, _, rest = left.name.rpartition(".tmp")
-        writer = rest.partition(".")[0]
-        if name == "." + path.name and not _runs(int(writer)):
-            with contextlib.suppress(OSError):
-                left.unlink()
-
-
-def _runs(process: int) -> bool:
-    """Whether a process of this number is there, this account's or another's."""
-    try:
-        os.kill(process, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    return True
 
 
 def _write_in_place(path: Path, data: str) -> None:

@@ -63,6 +63,17 @@ This file covers signing in, the prohibitions and processing ordinary pins. **Re
 
 `<base>` is `https://<host>.<tailnet>.ts.net:<ts_port>` when you reach the instance remotely, and `http://127.0.0.1:<port>` on the machine that runs the server. `GET <base>/api/version` returns `{"name":"limn","version":...}`; use it to confirm that the address is a Limn instance. When nobody gave you an address, look in the paper repository's `AGENTS.md`, then run `limn doctor <manuscript folder>` on the machine that holds the manuscript. If neither has one, ask the user.
 
+**A home serves many papers from one address**, each at `<address>/p/<id>/`, and for a paper there `<base>` is `<address>/p/<id>`. Everything in this file then works as written: `<base>/pins.md`, `<base>/api/pins` and so on. `limn connect --list` prints the homes this computer is connected to, one a line: the address, a tab, and the token file. When nobody gave you an address and there is a home, find the paper of the repository you are in:
+
+```bash
+git remote get-url origin
+curl -s --noproxy '*' -H "Authorization: Bearer $(cat <token file>)" <address>/api/papers
+```
+
+Take the entry of `papers` whose `repository` (`owner/name`) is the GitHub repository of `origin`, and add its `url` (`/p/<id>/`) to the address. When several entries have that repository, `main`, the path of the main file within it, tells them apart; when it does not settle which one the user means, ask. `state` other than `ready` means that the paper has no PDF yet. To connect a computer, the user opens the home, makes a code under [내 에이전트] (My agents) and runs the `limn connect` command shown there.
+
+If your tools include Limn's own (`list_papers`, `list_pins`, `read_pin`, `claim_pin`, `reply_to_pin`, `close_pin`, from `limn mcp`), you may use them instead of `curl` for a home. The rules of this file hold for them too; what they do not offer, such as `unclaim` or a rebuild, goes through the HTTP API.
+
 ### Authentication
 
 Send an API token with every request. Where the token comes from depends on where you run:
@@ -70,7 +81,9 @@ Send an API token with every request. Where the token comes from depends on wher
 - **On the machine that serves the instance**, read it from the instance's token file at each request: `curl --noproxy '*' -H "Authorization: Bearer $(cat ~/.config/limn/<instance>.token)" ...`. Without `--noproxy '*'`, a shell that sets `http_proxy` sends the request, token included, to that proxy. The user writes that file once with `limn token create <instance> --save` (mode `0600`). Never print the file, echo the token, or copy it into a repository. When `pins.md`'s authentication line names a token file, use that path. If the file is missing, ask the user to run the command.
 - **From another machine**, use the token the user created with `limn token create <instance>` (it is shown only then) and gave you: keep it in `LIMN_TOKEN` and send `curl -H "Authorization: Bearer $LIMN_TOKEN" ...`, never in a repository.
 
-The examples below send `$LIMN_TOKEN`; on the server machine send the token file's header instead, with `--noproxy '*'`. Use the same header for the requester check and for every write.
+- **For a paper of a home**, on any computer, read the token file that `limn connect --list` names for its address, in the same way: `curl --noproxy '*' -H "Authorization: Bearer $(cat <token file>)" ...`. One token is good for every paper of that home. Send it to that address only, and never print it. On `401` ask the user to connect again.
+
+The examples below send `$LIMN_TOKEN`; with a token file send its header instead, with `--noproxy '*'`. Use the same header for the requester check and for every write.
 
 A token makes you the agent (`agent:<name>`), wherever you connect from. If you get `401` or `403`, ask the user for a token. Without one:
 
