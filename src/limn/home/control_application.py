@@ -125,9 +125,14 @@ class Control:
                 return {"paper": self._line(paper), "restored": restored}
 
     def _line(self, paper: Paper) -> Json:
-        """One paper, with whether it answers and the last number its pins have."""
+        """One paper, with whether it answers and the last number its pins have: None when that cannot be read, which is
+        no reason to say nothing of the others."""
         answers = type(self.desk.reach(paper.id)) is Listening
-        return {**paper_fields(paper), "answers": answers, "last": last_number(self.folders.state(paper.id))}
+        try:
+            last = last_number(self.folders.state(paper.id))
+        except OSError:
+            last = None
+        return {**paper_fields(paper), "answers": answers, "last": last}
 
 
 def put_back_fields(one: PutBack) -> Json:

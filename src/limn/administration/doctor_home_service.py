@@ -1,4 +1,5 @@
-"""The papers of this account's homes, as far as `limn doctor` needs them: which documents each one serves, and where."""
+"""The papers of this account's homes, as other servers of this account see them: which documents each one serves, where
+people open it, and where its pins are."""
 
 import json
 from collections.abc import Callable, Sequence
@@ -18,11 +19,15 @@ _loads: Callable[[str], object] = json.loads
 
 @dataclass(frozen=True)
 class PaperHere:
-    """A paper whose files are a folder of this machine: its home, its documents, and its address, None when nobody
-    said where the home is."""
+    """A paper on the list of a home: its home, its id, its documents when they are in a folder of this machine, or the
+    repository the home fetches and the main file in it, its state folder, and its address, None when nobody said where
+    the home is."""
 
     home: InstanceName
+    paper: str
     documents: frozenset[Path]
+    repository: tuple[str, str] | None
+    state: Path
     address: Address | None
 
 
@@ -53,20 +58,31 @@ def _documents(paper: dict[str, object], documents_of: DocumentsOf) -> frozenset
             return frozenset({(Path(folder) / main).resolve()})
 
 
+def _repository(paper: dict[str, object]) -> tuple[str, str] | None:
+    """The repository of one entry of papers.json that the home fetches itself, as owner/name in small letters, and the
+    main file counted from its root."""
+    source, main, inside = paper.get("source"), paper.get("main"), paper.get("inside", ".")
+    name = source.get("name") if is_object(source) else None
+    if paper.get("state") == "removed" or not (is_text(name) and is_text(main) and is_text(inside)):
+        return None
+    return name.lower(), main if inside == "." else "%s/%s" % (inside, main)
+
+
 def papers_here(homes: Sequence[Path], host: Host | None, documents_of: DocumentsOf) -> tuple[PaperHere, ...]:
-    """Every paper that the homes of these config files serve from a folder of this machine. A list that cannot be read
-    has none: the home's own start says what is wrong with it."""
+    """Every paper that the homes of these config files have. A list that cannot be read has none: the home's own start
+    says what is wrong with it."""
     found: list[PaperHere] = []
     for config in homes:
-        base, data = _base(config, host), env_get(config, "STATE_DIR")
+        base, data = _base(config, host), Path(env_get(config, "STATE_DIR") or "/nonexistent")
         try:
-            kept = _loads((Path(data or "/nonexistent") / "papers.json").read_text(encoding="utf-8"))
+            kept = _loads((data / "papers.json").read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError):
             continue
         papers = kept.get("papers") if is_object(kept) else None
         for paper in filter(is_object, papers if is_list(papers) else []):
-            documents, name = _documents(paper, documents_of), paper.get("id")
-            if documents and is_text(name):
+            documents, repository, name = _documents(paper, documents_of), _repository(paper), paper.get("id")
+            if (documents or repository is not None) and is_text(name):
                 address = None if base is None else Address("%s/p/%s/" % (base, name))
-                found.append(PaperHere(InstanceName(config.stem), documents, address))
+                state = data / "papers" / name / "state"
+                found.append(PaperHere(InstanceName(config.stem), name, documents, repository, state, address))
     return tuple(found)

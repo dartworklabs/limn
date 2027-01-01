@@ -8,7 +8,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from limn.administration.doctor_service import instances
+from limn.administration.doctor_home_service import PaperHere, papers_here
+from limn.administration.doctor_service import Instance, configs, instances
 from limn.administration.document_claims_application import served_documents
 from limn.administration.document_claims_parse import ClaimsMalformed, origin_text, parse_origin
 from limn.administration.document_claims_rules import (
@@ -20,6 +21,7 @@ from limn.administration.document_claims_rules import (
     Unclaimed,
 )
 from limn.administration.document_claims_service import judged_in, repositories, repository_root, unusable_files
+from limn.administration.instance_config_store import env_get
 from limn.runtime.args import ServeOptions, serve_parser
 from limn.runtime.startup import StartupRefused, git_remote_url
 
@@ -95,19 +97,51 @@ def _repository_name(root: Path) -> str | None:
     return None if found is None else found[1].lower()
 
 
-def instance_serving(manuscript: Path, args: Sequence[str], repository: str | None, main: str) -> str | None:
-    """The name of an instance of this account that serves one of these documents, or None. repository is owner/name of a
-    repository the home fetches itself: then an instance counts whose own clone of it serves the file main."""
-    files = {file.resolve() for _key, file in documents_in(manuscript, args)} if repository is None else set[Path]()
-    for instance in instances(served_documents):
-        if files & instance.documents:
-            return instance.name
-        if repository is None:
-            continue
-        for document in instance.documents:
-            root = repository_root(document.parent)
-            if root is None or document.relative_to(root).as_posix() != main:
-                continue
-            if _repository_name(root) == repository.lower():
-                return instance.name
-    return None
+def _files(manuscript: Path, args: Sequence[str], repository: str | None) -> set[Path]:
+    """The files a paper's server opens; none of a repository the home fetches itself, whose files are a copy."""
+    return {file.resolve() for _key, file in documents_in(manuscript, args)} if repository is None else set[Path]()
+
+
+def _from_clone(document: Path, repository: str, main: str) -> bool:
+    """Whether a document on this machine is the file main of a clone of the repository owner/name."""
+    root = repository_root(document.parent)
+    if root is None or document.relative_to(root).as_posix() != main:
+        return False
+    return _repository_name(root) == repository.lower()
+
+
+def instances_serving(manuscript: Path, args: Sequence[str], repository: str | None, main: str) -> tuple[Instance, ...]:
+    """The instances of this account that serve one of these documents. repository is owner/name of a repository the home
+    fetches itself: then an instance counts whose own clone of it serves the file main, counted from its root."""
+    files = _files(manuscript, args, repository)
+    return tuple(
+        instance
+        for instance in instances(served_documents)
+        if files & instance.documents
+        or (repository is not None and any(_from_clone(one, repository, main) for one in instance.documents))
+    )
+
+
+def papers_elsewhere(
+    data: Path, manuscript: Path, args: Sequence[str], repository: str | None, main: str
+) -> tuple[PaperHere, ...]:
+    """The papers of this account's homes, but the one of the folder data, that are this manuscript: as
+    instances_serving, or of the same file of the same repository."""
+    homes = [
+        config
+        for config in configs()
+        if env_get(config, "KIND") == "home" and Path(env_get(config, "STATE_DIR") or "/").resolve() != data
+    ]
+    files = _files(manuscript, args, repository)
+    return tuple(
+        paper
+        for paper in papers_here(homes, None, served_documents)
+        if files & paper.documents
+        or (
+            repository is not None
+            and (
+                paper.repository == (repository.lower(), main)
+                or any(_from_clone(one, repository, main) for one in paper.documents)
+            )
+        )
+    )

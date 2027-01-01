@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
 
-from limn.home.contracts import Arrival
+from limn.home.contracts import Arrival, PinsNotSaid, PinsOfHome, PinsOfInstance, WhosePins
 from limn.home.papers_parse import NotPapers, paper_in
 from limn.home.rules import ID_RE
 from limn.home.values import InstanceName, MainFile, Paper, PaperId, PinCount, RepositoryName
@@ -79,6 +79,7 @@ Asked: TypeAlias = (
     AskPapers | AskAdd | AskMain | AskRemove | AskSettle | AskBackup | AskRestore | AskImport | AskRepository
 )
 _Object: TypeAlias = "dict[str, object]"
+_WHOSE: dict[str, WhosePins] = {"home": PinsOfHome(), "instance": PinsOfInstance()}
 
 
 def _paper_id(held: _Object) -> PaperId | None:
@@ -128,16 +129,24 @@ def _restore(held: _Object) -> Asked | None:
     return AskRestore(archive, paper)
 
 
+def _whose(held: _Object) -> WhosePins | None:
+    """Whose pins are wanted; None for an answer nobody can give."""
+    said = held.get("whose")
+    if said is None:
+        return PinsNotSaid()
+    return _WHOSE.get(said) if is_text(said) else None
+
+
 def _import(held: _Object) -> Asked | None:
     """AskImport."""
+    if (whose := _whose(held)) is None:
+        return None
     state, name, pins, opened = _path(held, "state"), held.get("instance"), held.get("pins"), held.get("open")
     if state is None or not is_text(name) or ID_RE.fullmatch(name) is None or not is_int(pins) or not is_int(opened):
         return None
     match paper_in(held.get("paper")):
         case Paper() as paper:
-            return AskImport(
-                Arrival(paper, InstanceName(name), state, PinCount(pins), PinCount(opened), held.get("replace") is True)
-            )
+            return AskImport(Arrival(paper, InstanceName(name), state, PinCount(pins), PinCount(opened), whose))
         case NotPapers():
             return None
 

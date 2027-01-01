@@ -20,8 +20,20 @@ from pathlib import Path
 if __package__ in (None, ""):
     # Run as a file (python .../limn/home_server.py, how instances start): make the sibling modules importable as limn.*.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from limn.administration import AgentOf, instance_serving, paper_claimed, token_create, token_revoke
-from limn.home import Home, HomeNeeds, HomeOptions, Opened, assemble_home, open_home
+from limn.administration import AgentOf, instances_serving, paper_claimed, papers_elsewhere, token_create, token_revoke
+from limn.home import (
+    Home,
+    HomeNeeds,
+    HomeOptions,
+    InstanceName,
+    Opened,
+    Other,
+    OtherHome,
+    OtherInstance,
+    PaperId,
+    assemble_home,
+    open_home,
+)
 from limn.platform.files import FolderHold
 from limn.platform.lasting_output import lasting_output
 from limn.platform.readiness import start_readiness
@@ -58,12 +70,24 @@ def say(line: str) -> None:
     print(line, flush=True)
 
 
-def needs(address: str | None) -> HomeNeeds:
-    """What the other features do for a home at this address."""
+def others(data: Path, manuscript: Path, args: tuple[str, ...], repository: str | None, main: str) -> tuple[Other, ...]:
+    """What else of this account has a manuscript of the home whose folder is data."""
+    homes = papers_elsewhere(data, manuscript, args, repository, main)
+    return (
+        *(OtherHome(InstanceName(one.home), PaperId(one.paper), one.state) for one in homes),
+        *(
+            OtherInstance(InstanceName(one.name), one.state)
+            for one in instances_serving(manuscript, args, repository, main)
+        ),
+    )
+
+
+def needs(address: str | None, data: Path) -> HomeNeeds:
+    """What the other features do for the home of the folder data, at this address."""
     look = read_shared_look()
     return HomeNeeds(
         claimed=partial(paper_claimed, address),
-        other=instance_serving,
+        others=partial(others, data),
         create_token=lambda folder, login, device, record: token_create(folder, None, record, AgentOf(login, device)),
         revoke_token=token_revoke,
         tokens_css=look.tokens,
@@ -117,7 +141,7 @@ def start(a: HomeArguments) -> StartedHome | StartupRefused:
         name_of_home=a.name,
     )
     try:
-        home = assemble_home(asked, needs(address))
+        home = assemble_home(asked, needs(address, data))
     except (OSError, ValueError, RuntimeError) as error:
         hold.release()
         return StartupRefused("limn home: %s" % error)

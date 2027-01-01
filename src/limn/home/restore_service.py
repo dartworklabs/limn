@@ -12,12 +12,13 @@ from limn.home.contracts import CannotDo
 from limn.home.launch_service import Folders
 from limn.home.papers_store import Registry
 from limn.home.rules import listed_no_more
-from limn.home.state_service import highest_number, put_state
+from limn.home.state_service import NOBODY_KNOWS, highest_number, put_state, same_instance, stamp_of
 from limn.home.values import (
     Connecting,
     FolderSource,
     GithubSource,
     Moment,
+    Origin,
     Paper,
     PaperId,
     Papers,
@@ -89,15 +90,21 @@ class Restorer:
         and is asked for by name."""
         state = _state_in(fresh, wanted)
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
-        pins, stamp = pin_lines(state / "pins.jsonl"), self.now().replace("-", "").replace(":", "").replace(" ", "-")
-        added: list[Paper] = []
+        pins, stamp = pin_lines(state / "pins.jsonl"), stamp_of(self.now())
+        saved, added = backed_up.named(wanted), list[Paper]()
+
+        def doubted(papers: Papers) -> Papers:
+            """The list while nobody knows what the instance has that the paper lacks: were the home to end between the
+            two steps, the next one to bring it in is asked."""
+            return _with_origin(papers, wanted, lambda origin: replace(origin, pins=NOBODY_KNOWS))
 
         def listed(papers: Papers) -> Papers:
-            """The list with the paper on it."""
+            """The list with the paper on it, as an instance that had these pins when the backup was made."""
+            papers = _with_origin(papers, wanted, lambda origin: _as_backed_up(origin, saved))
             held = papers.named(wanted)
             if held is not None and not (asked_for and listed_no_more(held)):
                 return papers
-            paper = held or backed_up.named(wanted)
+            paper = held or saved
             if paper is None:
                 return papers
             standing = paper.standing if held is None and listed_no_more(paper) and not asked_for else _again(paper)
@@ -106,11 +113,28 @@ class Restorer:
 
         try:
             with self.apart(wanted):
+                self.registry.change(doubted)
                 kept = put_state(self.folders, wanted, state, stamp)
             self.registry.change(listed)
         finally:
             self.begin(wanted)  # its server was ended, whatever came of it
         return PutBack(wanted, pins, kept, added[-1] if added else None)
+
+
+def _with_origin(papers: Papers, wanted: PaperId, change: Callable[[Origin], Origin]) -> Papers:
+    """papers with change's answer for the instance that a paper came from; the same ones when it came from none."""
+    held = papers.named(wanted)
+    if held is None or held.origin is None:
+        return papers
+    return papers.with_paper(replace(held, origin=change(held.origin)))
+
+
+def _as_backed_up(origin: Origin, saved: Paper | None) -> Origin:
+    """The instance with the pins it had given to the paper when the backup was made. Nobody knows them when the backup
+    does not say: what the instance had then is not what it has now."""
+    if saved is not None and saved.origin is not None and same_instance(saved.origin, origin):
+        return saved.origin
+    return replace(origin, pins=NOBODY_KNOWS)
 
 
 def _state_in(fresh: Path, paper: PaperId) -> Path:

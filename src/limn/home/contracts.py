@@ -1,11 +1,11 @@
 """What the home's own parts ask of each other."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeAlias
 
-from limn.home.values import InstanceName, Moment, Paper, PinCount, ReasonCode, ServeArg, Words
+from limn.home.values import InstanceName, Moment, Paper, PaperId, PinCount, ReasonCode, ServeArg, Words
 
 
 @dataclass(frozen=True)
@@ -78,17 +78,55 @@ class BackupStanding:
 
 
 @dataclass(frozen=True)
+class OtherInstance:
+    """An instance of this account that is set up to serve a manuscript. state is its state folder, None while its config
+    does not name one."""
+
+    name: InstanceName
+    state: Path | None
+
+
+@dataclass(frozen=True)
+class OtherHome:
+    """Another home of this account that has a manuscript on its list, as which paper, and the state folder of that."""
+
+    name: InstanceName
+    paper: PaperId
+    state: Path
+
+
+Other: TypeAlias = OtherInstance | OtherHome
+
+
+@dataclass(frozen=True)
+class PinsOfHome:
+    """Whoever brings an instance in wants the pins the home has of the paper already."""
+
+
+@dataclass(frozen=True)
+class PinsOfInstance:
+    """They want the instance's pins; the home's are kept in a folder beside them."""
+
+
+@dataclass(frozen=True)
+class PinsNotSaid:
+    """They did not say, and are asked where the two differ."""
+
+
+WhosePins: TypeAlias = PinsOfHome | PinsOfInstance | PinsNotSaid
+
+
+@dataclass(frozen=True)
 class Arrival:
     """An instance that wants to come: as a paper, with its name, its state folder, and how many pins its own files say
-    there are, and how many of them are open. replace is set when its pins may take the place of others that the home
-    has of the paper."""
+    there are, and how many of them are open. whose says which pins the paper gets when the home has some of it."""
 
     paper: Paper
     instance: InstanceName
     state: Path
     pins: PinCount
     open: PinCount
-    replace: bool = False
+    whose: WhosePins = field(default_factory=PinsNotSaid)
 
 
 @dataclass(frozen=True)

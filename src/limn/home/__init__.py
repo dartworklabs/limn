@@ -16,7 +16,9 @@ if TYPE_CHECKING:
         assemble_home as assemble_home,
     )
     from .command_application import CommandTools as CommandTools, asked as asked, cmd_home as cmd_home
+    from .contracts import Other as Other, OtherHome as OtherHome, OtherInstance as OtherInstance
     from .start_application import Opened as Opened, open_home as open_home
+    from .values import InstanceName as InstanceName, PaperId as PaperId
 
 __all__ = [
     "CommandTools",
@@ -25,7 +27,12 @@ __all__ = [
     "Home",
     "HomeNeeds",
     "HomeOptions",
+    "InstanceName",
     "Opened",
+    "Other",
+    "OtherHome",
+    "OtherInstance",
+    "PaperId",
     "assemble_home",
     "open_home",
 ]
@@ -37,7 +44,12 @@ _EXPORTS = {
     "Home": ("application", "Home"),
     "HomeNeeds": ("application", "HomeNeeds"),
     "HomeOptions": ("application", "HomeOptions"),
+    "InstanceName": ("values", "InstanceName"),
     "Opened": ("start_application", "Opened"),
+    "Other": ("contracts", "Other"),
+    "OtherHome": ("contracts", "OtherHome"),
+    "OtherInstance": ("contracts", "OtherInstance"),
+    "PaperId": ("values", "PaperId"),
     "assemble_home": ("application", "assemble_home"),
     "open_home": ("start_application", "open_home"),
 }

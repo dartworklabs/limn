@@ -310,7 +310,7 @@ cmd_add() {
     SERVER_ARGS+=("${extra_split[@]+"${extra_split[@]}"}")
     claims_args "$n" "$ts" "$auth" claimed "${SERVER_ARGS[@]}"
     claims_check "$n" "add '$n'" "$ignore" "$extra_args"
-    not_in_a_home "$manuscript" "add '$n'" "$ignore" "$n"
+    not_in_a_home "$manuscript" "add '$n'" "$ignore" "$state"
 
     mkdir -p "$SOURCE_DIR" || die "could not create the source dir: $SOURCE_DIR"
     local text
@@ -382,7 +382,7 @@ cmd_start() {
         config_server_args
         claims_args "$n" "$C_TS_PORT" "$C_AUTH" claimed "${SERVER_ARGS[@]+"${SERVER_ARGS[@]}"}"
         claims_check "$n" "start '$n'" "$ignore" "$C_EXTRA_ARGS"
-        not_in_a_home "$C_MANUSCRIPT" "start '$n'" "$ignore" "$n"
+        not_in_a_home "$C_MANUSCRIPT" "start '$n'" "$ignore" "$C_STATE_DIR"
     fi
     if [[ "$ignore" == 1 ]] && ! is_home && ! ignores_claims "$C_EXTRA_ARGS"; then
         C_EXTRA_ARGS="${C_EXTRA_ARGS:+$C_EXTRA_ARGS }--ignore-claims"

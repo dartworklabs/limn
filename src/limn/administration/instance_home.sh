@@ -151,7 +151,7 @@ cmd_home_config() {
     say "ports  local 127.0.0.1:$port · tailnet :$ts (the config file is the reservation)"
 }
 
-# not_in_a_home <manuscript> <action> <ignore 0|1> <name> — refuses an instance that became a paper of one of this account's homes, or whose
+# not_in_a_home <manuscript> <action> <ignore 0|1> <state dir> — refuses an instance that became a paper of one of this account's homes, or whose
 # folder is one: two servers of one manuscript would split its pins. --ignore-claims goes on, for another manuscript of the same folder.
 not_in_a_home() {
     local o data found
@@ -166,7 +166,8 @@ for paper in papers:
     if paper["state"] == "removed":
         continue
     folder = paper["source"].get("folder")
-    if (paper.get("instance") or {}).get("name") == sys.argv[3] or (
+    state = (paper.get("instance") or {}).get("state")
+    if (state and os.path.realpath(state) == os.path.realpath(sys.argv[3])) or (
         folder and os.path.realpath(folder) == os.path.realpath(sys.argv[2])
     ):
         print(paper["id"])

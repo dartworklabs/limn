@@ -8,7 +8,7 @@ import pytest
 
 from limn.administration.document_claims_parse import ClaimsMalformed, origin_text, parse_origin
 from limn.administration.document_claims_rules import Origin
-from limn.administration.home_claims_application import instance_serving, paper_claimed
+from limn.administration.home_claims_application import instances_serving, paper_claimed, papers_elsewhere
 from limn.administration.token_state import AgentOf, ForPaper, token_create, tokens_adopt
 from limn.security.access import load_tokens, token_hash
 from limn.security.token_parse import TokenRow
@@ -96,6 +96,11 @@ def test_a_claims_file_that_cannot_be_read_stops_the_paper(repository: Path) -> 
 # ---------------------------------------------------------------- instances of this account
 
 
+def serving(*asked: object) -> list[str]:
+    """The names of the instances that serve it."""
+    return [instance.name for instance in instances_serving(*asked)]
+
+
 @pytest.fixture
 def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The folder of this account's instances."""
@@ -109,12 +114,12 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_an_instance_that_serves_the_file_is_found(repository: Path, config: Path) -> None:
     """By the file itself, whatever folder either names."""
     main = ("--main=main.tex",)
-    assert instance_serving(repository / "paper", main, None, "main.tex") is None
+    assert serving(repository / "paper", main, None, "main.tex") == []
     (config / "pump.env").write_text("MANUSCRIPT=%s\nMAIN=main.tex\nPORT=18555\n" % (repository / "paper"))
-    assert instance_serving(repository / "paper", main, None, "main.tex") == "pump"
-    assert instance_serving(repository, ("--doc=main=본문:.::paper/main.tex",), None, "paper/main.tex") == "pump"
+    assert serving(repository / "paper", main, None, "main.tex") == ["pump"]
+    assert serving(repository, ("--doc=main=본문:.::paper/main.tex",), None, "paper/main.tex") == ["pump"]
     (repository / "paper" / "other.tex").write_text("\\documentclass{article}\n")
-    assert instance_serving(repository / "paper", ("--main=other.tex",), None, "other.tex") is None
+    assert serving(repository / "paper", ("--main=other.tex",), None, "other.tex") == []
 
 
 def test_an_instance_of_another_clone_is_found_by_its_repository(tmp_path: Path, config: Path) -> None:
@@ -126,9 +131,44 @@ def test_an_instance_of_another_clone_is_found_by_its_repository(tmp_path: Path,
     remote = "git@github.com:Example/Heat-Pump.git"
     subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", remote], check=True)
     (config / "pump.env").write_text("MANUSCRIPT=%s\nMAIN=main.tex\nPORT=18555\n" % (clone / "paper"))
-    assert instance_serving(tmp_path, (), "example/heat-pump", "paper/main.tex") == "pump"
+    assert serving(tmp_path, (), "example/heat-pump", "paper/main.tex") == ["pump"]
     for repository, main in (("example/heat-pump", "notes/main.tex"), ("example/other", "paper/main.tex")):
-        assert instance_serving(tmp_path, (), repository, main) is None
+        assert serving(tmp_path, (), repository, main) == []
+
+
+# ---------------------------------------------------------------- other homes of this account
+
+
+def test_a_paper_of_another_home_is_found(repository: Path, config: Path, tmp_path: Path) -> None:
+    """By its file, or by the repository that both fetch; the home that asks and papers that were taken off do not
+    count."""
+    data = tmp_path / "lab-2"
+    data.mkdir()
+    (config / "lab-2.env").write_text("KIND=home\nPORT=18666\nSTATE_DIR=%s\n" % data)
+
+    def papers(standing: str) -> None:
+        """What that home lists."""
+        folder = {"kind": "folder", "folder": str(repository / "paper")}
+        fetched = {"kind": "github", "number": 7, "name": "Example/Heat-Pump"}
+        rows = [
+            {"id": "heat", "state": standing, "source": folder, "main": "main.tex", "build_root": "."},
+            {"id": "pump", "state": standing, "source": fetched, "main": "main.tex", "inside": "paper"},
+        ]
+        (data / "papers.json").write_text(json.dumps({"schema": "limn-papers/1", "papers": rows}))
+
+    def there(asking: Path, *more: object) -> list[tuple[str, str, Path]]:
+        """The papers it finds for the home of the folder asking."""
+        return [(one.home, one.paper, one.state) for one in papers_elsewhere(asking, *more)]
+
+    of_folder = (repository / "paper", ("--main=main.tex",), None, "main.tex")
+    fetched = (tmp_path, (), "example/heat-pump", "paper/main.tex")
+    papers("ready")
+    assert there(tmp_path / "lab", *of_folder) == [("lab-2", "heat", data / "papers" / "heat" / "state")]
+    assert there(tmp_path / "lab", *fetched) == [("lab-2", "pump", data / "papers" / "pump" / "state")]
+    assert there(tmp_path / "lab", tmp_path, (), "example/heat-pump", "main.tex") == []
+    assert there(data, *of_folder) == [] == there(data, *fetched)
+    papers("removed")
+    assert there(tmp_path / "lab", *of_folder) == [] == there(tmp_path / "lab", *fetched)
 
 
 # ---------------------------------------------------------------- tokens

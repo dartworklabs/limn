@@ -10,7 +10,11 @@ if TYPE_CHECKING:
     from .doctor_application import cmd_doctor as cmd_doctor
     from .document_claims_service import startup_claims as startup_claims
     from .earlier_state_service import earlier_lines as earlier_lines
-    from .home_claims_application import instance_serving as instance_serving, paper_claimed as paper_claimed
+    from .home_claims_application import (
+        instances_serving as instances_serving,
+        paper_claimed as paper_claimed,
+        papers_elsewhere as papers_elsewhere,
+    )
     from .home_import_application import (
         HomeTools as HomeTools,
         cmd_home_import as cmd_home_import,
@@ -54,8 +58,9 @@ __all__ = [
     "confirmed",
     "instance_at",
     "AgentOf",
-    "instance_serving",
+    "instances_serving",
     "paper_claimed",
+    "papers_elsewhere",
     "token_create",
     "token_revoke",
     "doc_awaiting_map_line",
@@ -96,8 +101,9 @@ _EXPORTS = {
     "confirmed": ("home_import_application", "confirmed"),
     "instance_at": ("home_setup_application", "instance_at"),
     "AgentOf": ("token_state", "AgentOf"),
-    "instance_serving": ("home_claims_application", "instance_serving"),
+    "instances_serving": ("home_claims_application", "instances_serving"),
     "paper_claimed": ("home_claims_application", "paper_claimed"),
+    "papers_elsewhere": ("home_claims_application", "papers_elsewhere"),
     "token_create": ("token_state", "token_create"),
     "token_revoke": ("token_state", "token_revoke"),
     "run_demo": ("demo_service", "run_demo"),

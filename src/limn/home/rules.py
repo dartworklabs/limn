@@ -84,6 +84,15 @@ def counts_from_elsewhere(paper: Paper, source: Source) -> bool:
             return paper.inside != "."
 
 
+def counts_alike(one: Paper, other: Paper) -> bool:
+    """Whether the pins of two papers of one manuscript count their paths from the same folder."""
+    match one.source, other.source:
+        case FolderSource(folder=x), FolderSource(folder=y):
+            return x == y
+        case ((GithubSource() | FolderSource()), (GithubSource() | FolderSource())):
+            return one.inside == other.inside
+
+
 def listed_no_more(paper: Paper) -> bool:
     """Whether the paper was taken off the list."""
     match paper.standing:

@@ -4,9 +4,11 @@ one. systemd and tailscale are stand-ins that write down what they are told."""
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -14,10 +16,13 @@ from pathlib import Path
 import pytest
 
 from limn.home.command_application import CommandTools, cmd_home
+from limn.home.contracts import OtherInstance
 from limn.home.control_application import ask_home
 from limn.home.github_service import Github
 from limn.home.github_store import read_tokens
-from limn.home.values import FolderSource
+from limn.home.values import FolderSource, InstanceName
+from limn.platform.files import hold_exclusively
+from limn.runtime.paths import SERVE_LOCK_FILE
 from limn.security.access import load_tokens, token_hash
 
 from helpers_fake_github import TOKEN, fake_github
@@ -264,7 +269,7 @@ def came_and_went(desk: Desk) -> Old:
     one_more(desk.home.data / "papers" / "pump" / "state", 5)
     desk.done("home", "remove", "pump", "--yes")
     until(lambda: not desk.home.home.desk.busy())
-    desk.home.others[str(old.manuscript)] = "pump"  # its config names the manuscript still
+    desk.home.others[str(old.manuscript)] = OtherInstance(InstanceName("pump"), old.state)  # its config is still there
     return old
 
 
@@ -285,19 +290,97 @@ def test_pins_that_both_sides_got_are_never_dropped_in_silence(desk: Desk) -> No
     one_more(old.state, 6)
     (old.state / "summary.json").write_text(json.dumps(summary(4, 2)))
     assert "limn home import pump" in desk.refused("home", "add", str(old.manuscript))
-    assert "--replace" in desk.refused("home", "import", "pump", "--yes")
+    said = desk.refused("home", "import", "pump", "--yes")
+    assert "--pins home" in said and "--pins instance" in said
     assert pins_of(desk) == [1, 2, 4, 5]
-    said = desk.done("home", "import", "pump", "--yes", "--replace")
+    said = desk.done("home", "import", "pump", "--yes", "--pins", "instance")
     assert pins_of(desk) == [1, 2, 4, 6]
     kept = Path(said.split("are kept in ")[1].splitlines()[0])
     assert '"id": 5' in (kept / "pins.jsonl").read_text()
+    again = desk.done("home", "import", "pump", "--yes", "--pins", "instance")  # as after a home that ended
+    assert str(kept) in again and pins_of(desk) == [1, 2, 4, 6]
+
+
+def test_the_pins_of_the_home_can_be_chosen_once_and_for_all(desk: Desk) -> None:
+    """The instance's new pin stays where it is, and nothing asks about it again."""
+    old = came_and_went(desk)
+    one_more(old.state, 6)
+    said = desk.done("home", "import", "pump", "--yes", "--pins", "home")
+    assert pins_of(desk) == [1, 2, 4, 5] and "stay in %s" % old.state in said
+    desk.done("home", "import", "pump", "--yes")
+    desk.done("home", "remove", "pump", "--yes")
+    until(lambda: not desk.home.home.desk.busy())
+    desk.done("home", "add", str(old.manuscript))
+    assert pins_of(desk) == [1, 2, 4, 5]
+
+
+def test_an_import_broken_off_between_the_pins_and_the_list_names_the_folder(desk: Desk) -> None:
+    """The home ended when the instance's pins were in their place and the list did not say so yet."""
+    old = came_and_went(desk)
+    one_more(old.state, 6)
+    papers = desk.home.data / "papers" / "pump"
+    kept = papers / "state.before-29990101-000000"
+    (papers / "state").rename(kept)
+    shutil.copytree(old.state, papers / "state")
+    assert str(kept) in desk.done("home", "import", "pump", "--yes")
+    assert pins_of(desk) == [1, 2, 4, 6]
+
+
+def test_a_backup_put_back_makes_the_next_import_ask(desk: Desk) -> None:
+    """The instance's pin 6 came in since the backup was made, so it is missing in the home again."""
+    old = came_and_went(desk)
+    desk.done("home", "import", "pump", "--yes")
+    made = desk.done("home", "backup").removeprefix("made: ").strip()
+    desk.done("home", "remove", "pump", "--yes")
+    one_more(old.state, 6)
+    (old.state / "summary.json").write_text(json.dumps(summary(4, 2)))
+    desk.done("home", "import", "pump", "--yes", "--pins", "instance")
+    desk.done("home", "restore", made, "--yes")
+    assert pins_of(desk) == [1, 2, 4, 5]
+    assert "--pins home" in desk.refused("home", "import", "pump", "--yes")
+    desk.done("home", "remove", "pump", "--yes")
+    until(lambda: not desk.home.home.desk.busy())
+    assert "limn home import pump" in desk.refused("home", "add", str(old.manuscript))
+
+
+def test_a_backup_put_back_asks_nothing_while_the_instance_is_as_it_was(desk: Desk) -> None:
+    """The backup says what the instance had when it came, and it has that still."""
+    instance(desk)
+    desk.done("home", "import", "pump", "--yes")
+    made = desk.done("home", "backup").removeprefix("made: ").strip()
+    desk.done("home", "restore", made, "--yes")
+    desk.done("home", "import", "pump", "--yes")
+
+
+def test_an_import_waits_for_the_server_of_the_paper_that_was_just_taken_off(desk: Desk) -> None:
+    """It may still write a pin."""
+    came_and_went(desk)
+    state = desk.home.data / "papers" / "pump" / "state"
+    running = hold_exclusively(state / SERVE_LOCK_FILE)
+    threading.Timer(2, running.release).start()
+    desk.done("home", "import", "pump", "--yes")
+    assert pins_of(desk) == [1, 2, 4, 5]
+
+
+def test_a_paper_without_a_state_folder_takes_the_instance_s_pins(desk: Desk) -> None:
+    """There is nothing of its own to keep; and when the import fails, nothing is left in its place."""
+    old = came_and_went(desk)
+    state = desk.home.data / "papers" / "pump" / "state"
+    shutil.rmtree(state)
+    said = (old.state / "summary.json").read_text()
+    (old.state / "summary.json").write_text(json.dumps(summary(2, 1)))
+    desk.refused("home", "import", "pump", "--yes")
+    assert not state.exists()
+    (old.state / "summary.json").write_text(said)
+    desk.done("home", "import", "pump", "--yes")
+    assert pins_of(desk) == [1, 2, 4]
 
 
 def test_an_import_over_a_paper_that_fails_leaves_that_one_as_it_was(desk: Desk) -> None:
     """Its pins are in their place again, and it is off the list."""
     old = came_and_went(desk)
     one_more(old.state, 6)  # the stand-in server will say 3
-    desk.refused("home", "import", "pump", "--yes", "--replace")
+    desk.refused("home", "import", "pump", "--yes", "--pins", "instance")
     assert pins_of(desk) == [1, 2, 4, 5]
     assert ask_home(desk.home.data, {"do": "papers"})["papers"] == []
     assert not list((desk.home.data / "papers" / "pump").glob("state.before-*"))
@@ -310,6 +393,9 @@ def test_an_instance_that_went_on_beside_its_paper_is_not_said_to_be_in(desk: De
     one_more(old.state, 5)
     (desk.home.data / "papers" / "pump" / "state" / "summary.json").write_text(json.dumps(summary(9, 1)))
     assert "limn home remove pump" in desk.refused("home", "import", "pump", "--yes")
+    assert "limn home remove pump" in desk.refused("home", "import", "pump", "--yes", "--pins", "instance")
+    desk.done("home", "import", "pump", "--yes", "--pins", "home")
+    desk.done("home", "import", "pump", "--yes")
 
 
 def test_a_fresh_repository_does_not_hide_the_pins_of_the_folder_s_paper(desk: Desk) -> None:
@@ -319,8 +405,10 @@ def test_a_fresh_repository_does_not_hide_the_pins_of_the_folder_s_paper(desk: D
     registry.change(
         lambda papers: papers.with_paper(replace(papers.listed[0], source=FolderSource(desk.folder / "x", False)))
     )
-    assert "--replace" in desk.refused("home", "import", "pump", "--yes")
+    assert "--pins instance" in desk.refused("home", "import", "pump", "--yes")
     assert len(registry.now().listed) == 1
+    desk.done("home", "import", "pump", "--yes", "--pins", "instance")
+    assert len(registry.now().listed) == 2
 
 
 def test_a_lost_count_of_one_paper_stops_no_command(desk: Desk) -> None:
@@ -330,6 +418,11 @@ def test_a_lost_count_of_one_paper_stops_no_command(desk: Desk) -> None:
     (desk.home.data / "papers" / "pump" / "state" / "pins.seq").write_text("garbage")
     assert "pump" in desk.done("home", "papers")
     assert desk.paper("pump")["last"] == 4
+    state = desk.home.data / "papers" / "pump" / "state"
+    (state / "pins.seq").unlink()
+    (state / "pins.seq").mkdir()  # cannot be read at all
+    assert "pump" in desk.done("home", "papers")
+    assert desk.paper("pump")["last"] is None
 
 
 def test_nothing_happens_without_a_yes(desk: Desk) -> None:

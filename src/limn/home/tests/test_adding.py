@@ -15,8 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 from limn.home import adding_service, credential_run
+from limn.home.contracts import OtherHome, OtherInstance
 from limn.home.github_store import add_token
-from limn.home.values import InstanceName, Origin, PinsSeen
+from limn.home.values import InstanceName, Origin, PaperId, PinsSeen
+from limn.platform.files import hold_exclusively
+from limn.runtime.paths import SERVE_LOCK_FILE
 
 from helpers_fake_github import TOKEN, FakeGithub, fake_github, git
 from helpers_papers_home import ALICE, BOB, CAROL, Bench, bench, until
@@ -247,7 +250,7 @@ def test_no_filter_runs_over_what_was_fetched(
 def test_a_manuscript_another_server_has_is_not_added(home: Bench) -> None:
     """Two servers of one manuscript split its pins: the repository's own word, and this account's other instances."""
     listed(home)
-    home.others["example/Heat_Pump"] = "heat"
+    home.others["example/Heat_Pump"] = OtherInstance(InstanceName("heat"), None)
     refused = add(home)
     assert (refused["status"], refused["reason"]) == (409, "claimed_elsewhere")
     assert "heat" in refused["error"]
@@ -261,7 +264,7 @@ def test_a_manuscript_another_server_has_is_not_added(home: Bench) -> None:
 def test_a_paper_is_not_started_beside_another_server_of_it(home: Bench) -> None:
     """An instance that was set up since is seen when the paper starts; the one the paper came from is no other."""
     paper = home.add("heat")
-    home.others[str(home.papers / "heat")] = "heat-old"
+    home.others[str(home.papers / "heat")] = OtherInstance(InstanceName("heat-old"), home.papers / "none")
     assert home.post("/api/papers/%s/restart" % paper).status == 200
     until(lambda: home.line(paper)["stopped"])
     line = home.line(paper)
@@ -271,6 +274,45 @@ def test_a_paper_is_not_started_beside_another_server_of_it(home: Bench) -> None
     home.home.desk._put(paper, lambda held: replace(held, origin=origin))
     assert home.post("/api/papers/%s/restart" % paper).status == 200
     until(lambda: home.line(paper)["answering"])
+
+
+def test_the_instance_a_paper_came_from_is_in_its_way_while_it_runs(home: Bench, tmp_path: Path) -> None:
+    """Somebody went back to it, and then a backup brought the paper back. One that only has its name is another."""
+    paper, state = home.add("heat"), tmp_path / "heat-old"
+    state.mkdir()
+    origin = Origin(InstanceName("heat-old"), state, PinsSeen(""))
+    home.home.desk._put(paper, lambda held: replace(held, origin=origin))
+    place = str(home.papers / "heat")
+    home.others[place] = OtherInstance(InstanceName("heat-old"), state)
+    running = hold_exclusively(state / SERVE_LOCK_FILE)
+    assert home.post("/api/papers/%s/restart" % paper).status == 200
+    until(lambda: home.line(paper)["stopped"])
+    assert home.line(paper)["reason"] == "claimed_elsewhere"
+    running.release()
+    assert home.post("/api/papers/%s/restart" % paper).status == 200
+    until(lambda: home.line(paper)["answering"])
+    home.others[place] = OtherInstance(InstanceName("heat-old"), tmp_path / "another")
+    assert home.post("/api/papers/%s/restart" % paper).status == 200
+    until(lambda: home.line(paper)["stopped"])
+
+
+def test_two_homes_do_not_have_one_manuscript(home: Bench, tmp_path: Path) -> None:
+    """It is not added while the other home lists it. Where both list it, as after a backup was put back in another
+    home, the one that serves it goes on."""
+    folder, state = home.manuscript("pump"), tmp_path / "state"
+    state.mkdir()
+    home.others[str(folder)] = OtherHome(InstanceName("lab-2"), PaperId("pump"), state)
+    refused = home.post("/api/papers/add", {"source": "folder", "folder": str(folder), "main": "main.tex"})
+    assert (refused.status, refused.json["reason"]) == (409, "claimed_elsewhere")
+    assert "limn home remove pump --home lab-2" in refused.json["error"]
+    paper = home.add("heat")
+    home.others[str(home.papers / "heat")] = OtherHome(InstanceName("lab-2"), PaperId("heat"), state)
+    assert home.post("/api/papers/%s/restart" % paper).status == 200
+    until(lambda: home.line(paper)["answering"])
+    running = hold_exclusively(state / SERVE_LOCK_FILE)
+    assert home.post("/api/papers/%s/restart" % paper).status == 200
+    until(lambda: home.line(paper)["stopped"])
+    running.release()
 
 
 def test_a_fault_while_fetching_is_told_and_can_be_tried_again(home: Bench, monkeypatch: pytest.MonkeyPatch) -> None:

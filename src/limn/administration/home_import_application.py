@@ -74,7 +74,7 @@ class ImportOptions(argparse.Namespace):
     instance: str = ""
     with_people: bool = False
     clone: bool = False
-    replace: bool = False
+    pins: str | None = None
     yes: bool = False
 
 
@@ -239,9 +239,10 @@ def cmd_home_import(argv: Sequence[str], tools: HomeTools) -> int:
     ap.add_argument("--with-people", action="store_true", help="add its people to the home's list; an owner as editor")
     ap.add_argument("--clone", action="store_true", help="fetch the repository anew instead of using the folder")
     ap.add_argument(
-        "--replace",
-        action="store_true",
-        help="let its pins take the place of those the home has of the paper; the others stay in a folder beside them",
+        "--pins",
+        choices=("home", "instance"),
+        help="whose pins the paper gets when it was in the home before and each side has some of its own; the others stay "
+        "in their folder",
     )
     ap.add_argument("--yes", action="store_true", help="do not ask")
     options = ap.parse_args(argv, ImportOptions())
@@ -277,7 +278,7 @@ def cmd_home_import(argv: Sequence[str], tools: HomeTools) -> int:
         "paper": paper,
         "instance": one.name,
         "state": str(one.state),
-        "replace": options.replace,
+        **({} if options.pins is None else {"whose": options.pins}),
     }
     try:
         taken = tools.ask(data, {**question, "pins": tally["pins"], "open": tally["open"]})
@@ -293,6 +294,8 @@ def cmd_home_import(argv: Sequence[str], tools: HomeTools) -> int:
     _arrived(one, home, options.with_people, data, taken["paper"], tokens, people, tools)
     if is_text(kept := taken.get("kept")):
         print("  the pins the home had of it before are kept in %s" % kept)
+    if options.pins == "home":
+        print("  the instance's own pins stay in %s" % one.state)
     return 0
 
 

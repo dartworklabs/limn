@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
 from limn.home.application import Home, HomeNeeds, HomeOptions, assemble_home
+from limn.home.contracts import Other
 from limn.home.launch_service import Folders
 from limn.home.values import FolderSource, Login, MainFile, Paper, PaperId
 from limn.platform.text import is_text
@@ -126,7 +127,7 @@ class Bench:
         child.write_text(CHILD)
         self.root, self.account = True, 12345
         self.claims: dict[str, str] = {}
-        self.others: dict[str, str] = {}
+        self.others: dict[str, Other] = {}  # by the folder or the repository
         self.said: list[str] = []
         options = ServeOptions("")
         options.auth = auth
@@ -165,7 +166,9 @@ class Bench:
 
         return HomeNeeds(
             claimed=lambda _folder, _args, paper, _former: self.claims.get(paper),
-            other=lambda folder, _args, repository, _main: self.others.get(repository or str(folder)),
+            others=lambda folder, _args, repository, _main: tuple(
+                other for place, other in self.others.items() if place == (repository or str(folder))
+            ),
             create_token=create,
             revoke_token=token_revoke,
             tokens_css=":root{--primary:#123}",

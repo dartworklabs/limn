@@ -7,21 +7,21 @@ import errno
 import shutil
 import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Container, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from limn.home.catalogue_service import MISSING, Catalogue
 from limn.home.clone_service import Cloned, Cloner, room_for
-from limn.home.contracts import CannotDo, NoPaper, Reach, Starting, Stopped
+from limn.home.contracts import CannotDo, NoPaper, Other, OtherHome, OtherInstance, Reach, Starting, Stopped
 from limn.home.github_parse import Repository
 from limn.home.launch_service import Folders
 from limn.home.manuscript_service import allowed, manuscript_at
 from limn.home.papers_store import Registry
 from limn.home.rules import counts_from_elsewhere, free_id, listed_no_more, main_below_root, paper_id, paper_of
 from limn.home.settings_parse import HomeSettings
-from limn.home.state_service import as_it_was, mend, replace_checkout
+from limn.home.state_service import as_it_was, mend, replace_checkout, runs_over
 from limn.home.supervisor_service import Supervisor
 from limn.home.values import (
     BuildRoot,
@@ -29,9 +29,11 @@ from limn.home.values import (
     Failed,
     FolderSource,
     GithubSource,
+    InstanceName,
     Login,
     MainFile,
     Moment,
+    Origin,
     Paper,
     PaperId,
     Papers,
@@ -86,8 +88,8 @@ class Refused(Exception):
 
 @dataclass
 class PaperDesk:
-    """The papers of a running home. claimed answers why another server has a manuscript, or None; other names the
-    instance of this account that serves a main file; settings reads what the administrator allows; say takes a line for
+    """The papers of a running home. claimed answers why another server has a manuscript, or None; others names
+    what else of this account has its main file; settings reads what the administrator allows; say takes a line for
     the log."""
 
     registry: Registry
@@ -96,7 +98,7 @@ class PaperDesk:
     cloner: Cloner
     catalogue: Catalogue
     claimed: Callable[[Paper], str | None]
-    other: Callable[[Paper], str | None]
+    others: Callable[[Paper], tuple[Other, ...]]
     settings: Callable[[], HomeSettings]
     now: Callable[[], Moment]
     say: Callable[[str], None] = print
@@ -330,8 +332,9 @@ class PaperDesk:
                 paper = Paper(wanted, standing, source, main, build_root, called, login, self.now())
             if before is not None:
                 paper = _with_what_it_had(paper, before, like is not None)
-            if (name := self.other(paper)) is not None and not _came_from(paper, name, like):
-                raise Refused(served_by(name))
+            for other in self.others(paper):
+                if not _came_from(paper, other, like):
+                    raise Refused(served_by(other))
             if type(standing) is Ready and (claimed := self.claimed(paper)) is not None:
                 raise Refused(CannotDo(ReasonCode("claimed_elsewhere"), Words(claimed)))
             if like is not None:
@@ -565,6 +568,10 @@ class PaperDesk:
         for folder in (self.folders.checkout(wanted), self._fresh(wanted)):
             shutil.rmtree(folder, ignore_errors=True)
 
+    def decided(self, wanted: PaperId, origin: Origin) -> None:
+        """Somebody saw what the instance a paper came from has now, and goes on with the paper's own pins."""
+        self._put(wanted, lambda held: replace(held, origin=origin))
+
     def settle(self, wanted: PaperId) -> CannotDo | None:
         """Close the address a paper had before it came here."""
         settled = self._put(wanted, lambda held: replace(held, former=None))
@@ -646,13 +653,34 @@ def _with_what_it_had(paper: Paper, before: Paper, as_it_is: bool) -> Paper:
     return replace(paper, serve_args=args, origin=origin)
 
 
-def _came_from(paper: Paper, name: str, like: _Like | None) -> bool:
-    """Whether name is the instance the paper comes from, or came from: one that arrives is held by who brings it, and one
-    that was left behind has no pins of its own."""
+def _came_from(paper: Paper, other: Other, like: _Like | None) -> bool:
+    """Whether other is the instance the paper comes from, or came from: one that arrives is held by who brings it, and
+    one that was left behind has no pins of its own."""
     origin = paper.origin
-    if origin is None or origin.name != name:
+    if origin is None or not is_origin(origin, other):
         return False
     return (like is not None and like.paper.origin is origin) or as_it_was(origin)
+
+
+def in_the_way(paper: Paper, other: Other, arriving: Container[InstanceName]) -> bool:
+    """Whether paper's server may not run beside other. Another home and the instance the paper came from are in the way
+    while they run; the folder of one that is arriving is held by the home itself."""
+    match other:
+        case OtherHome(state=state):
+            return runs_over(state)
+        case OtherInstance(name=name):
+            if paper.origin is None or not is_origin(paper.origin, other):
+                return True
+            return name not in arriving and runs_over(paper.origin.state)
+
+
+def is_origin(origin: Origin, other: Other) -> bool:
+    """Whether other is this instance, and not one that was given its name since."""
+    match other:
+        case OtherInstance(name=name, state=state):
+            return name == origin.name and state in (None, origin.state)
+        case OtherHome():
+            return False
 
 
 def _fetched_into(held: Paper, ready: Paper) -> Paper:
@@ -684,7 +712,17 @@ def _counted_from(paper: Paper) -> CannotDo:
     return CannotDo(ReasonCode("another_folder"), Words(words))
 
 
-def served_by(name: str) -> CannotDo:
-    """Another instance of this account serves the manuscript."""
-    words = "이 원고는 이 서버의 다른 Limn(%s)이 열고 있습니다. 옮기려면 서버에서: limn home import %s" % (name, name)
+def served_by(other: Other) -> CannotDo:
+    """Something else of this account has the manuscript."""
+    match other:
+        case OtherInstance(name=name):
+            words = "이 원고는 이 서버의 다른 Limn(%s)이 열고 있습니다. 옮기려면 서버에서: limn home import %s" % (
+                name,
+                name,
+            )
+        case OtherHome(name=name, paper=paper):
+            words = (
+                "이 원고는 이 서버의 다른 홈(%s)에 논문 %s 로 있고, 핀도 거기 있습니다. "
+                "여기서 열려면 먼저 거기서 빼세요: limn home remove %s --home %s" % (name, paper, paper, name)
+            )
     return CannotDo(ReasonCode("claimed_elsewhere"), Words(words))

@@ -8,12 +8,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from limn.home.access_application import Callers, HomeAccess, HomeRun, OpenedBy, Seats, home_run, may_have_agents
-from limn.home.adding_service import PaperDesk, served_by
+from limn.home.adding_service import PaperDesk, in_the_way, served_by
 from limn.home.agents_service import Agents, Codes
 from limn.home.backup_service import Backups
 from limn.home.catalogue_service import Catalogue
 from limn.home.clone_service import GITHUB, Cloner
-from limn.home.contracts import CannotDo
+from limn.home.contracts import CannotDo, Other
 from limn.home.control_application import Control, ControlDoor
 from limn.home.front_http import HomeHandler, HomeWeb
 from limn.home.github_service import API, Github
@@ -26,13 +26,25 @@ from limn.home.papers_store import Registry
 from limn.home.peer_service import can_tell, opened_by
 from limn.home.restore_service import Restorer
 from limn.home.routes import HomeAnswers, HomeParts, home_routes
+from limn.home.rules import main_below_root
 from limn.home.settings_parse import HomeSettings
 from limn.home.settings_store import SettingsUnusable, read_settings
-from limn.home.state_service import Copier
+from limn.home.state_service import Copier, stamp_of
 from limn.home.summary_parse import Summary
 from limn.home.summary_service import Summaries
 from limn.home.supervisor_service import Supervisor, python_command
-from limn.home.values import FolderSource, GithubSource, Login, Moment, Paper, PaperId, Papers, ReasonCode, Words
+from limn.home.values import (
+    FolderSource,
+    GithubSource,
+    InstanceName,
+    Login,
+    Moment,
+    Paper,
+    PaperId,
+    Papers,
+    ReasonCode,
+    Words,
+)
 from limn.platform.build_turns import BuildTurns
 from limn.platform.json_parse import is_object
 from limn.platform.text import is_text
@@ -74,12 +86,13 @@ class HomeOptions:
 @dataclass(frozen=True)
 class HomeNeeds:
     """What other features do for a home. claimed answers why another server has a manuscript, or None, given its folder,
-    the document arguments of its server, the paper's id and its former address; other names the instance of this account
-    that serves it, given the same first two, the repository's name (None for a folder) and the main file. create_token makes a token in the folder of the people for the
+    the document arguments of its server, the paper's id and its former address; others names what
+    else of this account has it, given the same first two, the repository's name (None for a folder) and the main file
+    counted from the repository's root. create_token makes a token in the folder of the people for the
     agent of a login on a computer, revoke_token ends one by its id; both record it with what they are given."""
 
     claimed: Callable[[Path, tuple[str, ...], str, str | None], str | None]
-    other: Callable[[Path, tuple[str, ...], str | None, str], str | None]
+    others: Callable[[Path, tuple[str, ...], str | None, str], tuple[Other, ...]]
     create_token: Callable[[Path, str, str, Recorder], tuple[TokenRow, str]]
     revoke_token: Callable[[Path, str, Recorder], TokenRow | None]
     tokens_css: str
@@ -177,6 +190,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
     security = SecurityApplication(lambda: run, lambda: kept, lambda: kept.people(run.people_file))
     words = {**needs.messages, **home_messages()}
     warned: list[str] = []
+    arriving: set[InstanceName] = set()  # instances whose state folder the home holds while it brings them in
 
     def settings() -> HomeSettings:
         """The administrator's settings; while the file cannot be used no folder is allowed, and the log says so once."""
@@ -205,22 +219,21 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         return needs.claimed(folders.manuscript(paper), documents_of(paper), paper.id, former)
 
     def taken(paper: Paper) -> CannotDo | None:
-        """Why the home may not serve the paper now: a claim, or an instance of this account whose config names the same
-        manuscript. The one it came from does, and is not started while the paper is here."""
+        """Why the home may not serve the paper now: a claim, an instance of this account whose config names the same
+        manuscript, or another home that serves it. The config of the one it came from does name it; that one is in the
+        way only while it runs."""
         if (words := claimed(paper)) is not None:
             return CannotDo(ReasonCode("claimed_elsewhere"), Words(words))
-        name = other(paper)
-        origin = None if paper.origin is None else paper.origin.name
-        return None if name is None or name == origin else served_by(name)
+        return next((served_by(other) for other in others(paper) if in_the_way(paper, other, arriving)), None)
 
-    def other(paper: Paper) -> str | None:
-        """The instance of this account that serves it."""
+    def others(paper: Paper) -> tuple[Other, ...]:
+        """What else of this account has its manuscript."""
         match paper.source:
             case GithubSource(name=name):
                 repository: str | None = name
             case FolderSource():
                 repository = None
-        return needs.other(folders.manuscript(paper), documents_of(paper), repository, paper.main)
+        return needs.others(folders.manuscript(paper), documents_of(paper), repository, main_below_root(paper))
 
     cloner = Cloner(data / TOKEN_FILE, options.github)
     catalogue = Catalogue(Github(options.github_api), lambda: read_tokens(data), lambda: Moment(needs.now()))
@@ -235,7 +248,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         cloner,
         catalogue,
         claimed,
-        other,
+        others,
         settings,
         lambda: Moment(needs.now()),
         needs.say,
@@ -299,7 +312,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         summaries.forget(paper)
         return summaries.of([paper]).get(paper)
 
-    mover = Mover(desk, folders, asked_now, lambda: needs.now().translate(str.maketrans({" ": "-", "-": "", ":": ""})))
+    mover = Mover(desk, folders, asked_now, lambda: stamp_of(Moment(needs.now())), arriving)
     control = ControlDoor(folders, Control(folders, desk, backups, restorer, mover, catalogue), needs.say)
     return Home(options, web, desk, supervisor, summaries, doors, catalogue, backups, control, agents)
 

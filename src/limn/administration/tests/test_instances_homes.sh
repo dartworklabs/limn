@@ -79,9 +79,14 @@ paper ready
 chk "an instance does not start while its folder is a paper of a home" "grep -q \"refusing to start 'v01'.*paper 'pump' of the home 'lab'\" '$T/err'"
 "$PV" add again --manuscript "$ms" --no-start > "$T/out" 2> "$T/err"
 chk "...nor is another one made of it" "grep -q \"refusing to add 'again'\" '$T/err' && [[ ! -e '$T/src/again.env' ]]"
-printf '{"papers": [{"id": "pump", "state": "ready", "source": {"kind": "github"}, "instance": {"name": "v01"}}]}' > "$data/papers.json"
+came_from() { printf '{"papers": [{"id": "pump", "state": "ready", "source": {"kind": "github"}, "instance": {"name": "v01", "state": "%s"}}]}' "$1" > "$data/papers.json"; }
+came_from "$T/data/v01"
 "$PV" start v01 > "$T/out" 2> "$T/err"
 chk "...nor one that became a paper whose repository the home fetched" "grep -q \"refusing to start 'v01'\" '$T/err'"
+came_from "$T/data/v01-before"
+"$PV" start v01 > "$T/out" 2> "$T/err"
+chk "...but one that was only given the name of such an instance is another" "! grep -q 'refusing' '$T/err'"
+"$PV" stop v01 > "$T/out" 2> "$T/err"
 paper removed
 "$PV" start v01 > "$T/out" 2> "$T/err"
 chk "...until the home took it off its list" "! grep -q 'refusing' '$T/err'"

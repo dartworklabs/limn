@@ -11,7 +11,7 @@ from pathlib import Path
 from limn.home.contracts import CannotDo, Condition, Listening, Starting, Stopped
 from limn.home.launch_service import Folders
 from limn.home.summary_service import PaperDidNot, ask_paper
-from limn.home.values import Origin, PaperId, PinsSeen, ReasonCode, Words
+from limn.home.values import Moment, Origin, PaperId, PinsSeen, ReasonCode, Words
 from limn.platform.files import FolderHold, HeldElsewhere, atomic_write, hold_exclusively
 from limn.platform.json_parse import is_object
 from limn.platform.values import is_int
@@ -22,6 +22,7 @@ BEFORE = "state.before-"  # what was in the place of one that was put back
 STAMP_LONG = len("20270101-090000")
 OLD_CHECKOUT = "checkout.old"  # the repository that is being replaced
 NO_PINS = PinsSeen(hashlib.sha256().hexdigest())
+NOBODY_KNOWS = PinsSeen("")  # no folder's pins are these: whoever compares them with some asks a person
 _loads: Callable[[str], object] = json.loads
 PATIENCE = 1200.0  # seconds: a server that starts holds its folder until its first build has ended
 
@@ -107,20 +108,35 @@ def pins_seen(state: Path) -> PinsSeen:
         return NO_PINS
 
 
+def runs_over(state: Path) -> bool:
+    """Whether a server has the state folder, or nobody can tell. None has one that is not there."""
+    if not state.is_dir():
+        return False
+    try:
+        match hold_exclusively(state / SERVE_LOCK_FILE):
+            case HeldElsewhere():
+                return True
+            case FolderHold() as hold:
+                hold.release()
+                return False
+    except OSError:
+        return True
+
+
 def as_it_was(origin: Origin) -> bool:
     """Whether the instance a paper came from has nothing the paper lacks: it does not run, and its pins are those that
     came. An instance whose state folder is gone has nothing."""
     if not origin.state.is_dir():
         return True
     try:
-        match hold_exclusively(origin.state / SERVE_LOCK_FILE):
-            case HeldElsewhere():
-                return False
-            case FolderHold() as hold:
-                hold.release()
-        return pins_seen(origin.state) == origin.pins
+        return not runs_over(origin.state) and pins_seen(origin.state) == origin.pins
     except OSError:
         return False
+
+
+def same_instance(one: Origin | None, other: Origin | None) -> bool:
+    """Whether both are one instance: a name can be given again to another, with a state folder of its own."""
+    return one is not None and other is not None and (one.name, one.state) == (other.name, other.state)
 
 
 def highest_number(folders: Folders, paper: PaperId, fresh: Path) -> int:
@@ -134,6 +150,18 @@ def _before(folders: Folders, paper: PaperId) -> list[Path]:
     at = len(BEFORE)
     found = folders.paper(paper).glob(BEFORE + "*")
     return sorted(found, key=lambda path: (path.name[at : at + STAMP_LONG], len(path.name), path.name))
+
+
+def put_aside_since(folders: Folders, paper: PaperId, moment: Moment) -> Path | None:
+    """The latest state that was moved aside for another at this moment or after it."""
+    since = stamp_of(moment)
+    found = [path for path in _before(folders, paper) if path.name[len(BEFORE) :][:STAMP_LONG] >= since]
+    return found[-1] if found else None
+
+
+def stamp_of(moment: Moment) -> str:
+    """A moment as it is in the name of a folder."""
+    return moment.translate(str.maketrans({" ": "-", "-": "", ":": ""}))
 
 
 def mend(folders: Folders, paper: PaperId) -> tuple[Path, ...]:
@@ -187,8 +215,9 @@ def put_state(folders: Folders, paper: PaperId, fresh: Path, stamp: str) -> Path
     return kept
 
 
-def put_back(folders: Folders, paper: PaperId, kept: Path) -> None:
-    """Undo put_state: what it answered takes its place again, and what was put there goes. No server of paper runs."""
+def put_back(folders: Folders, paper: PaperId, kept: Path | None) -> None:
+    """Undo put_state: what was put there goes, and what it answered takes its place again. No server of paper runs."""
     state = folders.state(paper)
     shutil.rmtree(state, ignore_errors=True)
-    kept.rename(state)
+    if kept is not None:
+        kept.rename(state)
