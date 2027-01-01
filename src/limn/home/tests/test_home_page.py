@@ -11,7 +11,7 @@ Run: uv run pytest -q src/limn/home/tests/test_home_page.py
 import re
 import threading
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from helpers_browser import ChromiumTestCase
@@ -236,7 +236,7 @@ class AnotherZone(HomeTestCase):
     """A reader in another time zone than the server's."""
 
     def test_times_are_the_moments_they_were_whatever_zone_the_reader_is_in(self):
-        now = datetime.now(UTC)
+        now = datetime.now(timezone.utc)
         self.stub.home["utc_offset"] = 540
         seoul = (now + timedelta(hours=9) - timedelta(minutes=12)).strftime("%Y-%m-%d %H:%M:%S")
         self.stub.papers = [paper("heat-pump", updated=seoul)]
