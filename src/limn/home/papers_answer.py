@@ -4,7 +4,7 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from limn.home.contracts import Condition, Listening, Starting, Stopped
+from limn.home.contracts import CannotDo, Condition, Listening, Starting, Stopped
 from limn.home.rules import Row, in_order
 from limn.home.summary_parse import Summary
 from limn.home.values import Connecting, Failed, FolderSource, GithubSource, Moment, Paper, PaperId, Ready, Removed
@@ -33,11 +33,14 @@ class Reader:
 
 @dataclass(frozen=True)
 class Seen:
-    """One paper with how its server is doing and what it last said; summary is None when it did not answer."""
+    """One paper with how its server is doing and what it last said; summary is None when it did not answer. note is why
+    the last fetching of it anew came to nothing, fresh whether it is one nobody has ever opened."""
 
     paper: Paper
     condition: Condition
     summary: Summary | None
+    note: CannotDo | None = None
+    fresh: bool = False
 
 
 def _place(paper: Paper) -> Json:
@@ -57,7 +60,7 @@ def _trouble(reason: str | None, words: str | None) -> Json:
 def _standing(seen: Seen) -> Json:
     """state, step, answering, stopped and why. A paper that never had a PDF and whose build failed is one that could not
     be connected: the person who added it has to do something."""
-    fixed: Json = {"step": None, "answering": False, "stopped": False, **_trouble(None, None)}
+    fixed: Json = {"step": None, "answering": False, "starting": False, "stopped": False, **_trouble(None, None)}
     match seen.paper.standing:
         case Connecting():
             return {**fixed, "state": "connecting", "step": "fetch"}
@@ -68,11 +71,13 @@ def _standing(seen: Seen) -> Json:
     match seen.condition:
         case Stopped(words=words):
             return {**fixed, "state": "ready", "stopped": True, **_trouble("crashed", words or "꺼져 있습니다.")}
-        case Starting() | Listening():
-            pass
+        case Starting():
+            starting = True
+        case Listening():
+            starting = False
     summary = seen.summary
     if summary is None:
-        return {**fixed, "state": "ready"}
+        return {**fixed, "state": "ready", "starting": starting, "step": "build" if seen.fresh else None}
     if summary.cover is not None:
         return {**fixed, "state": "ready", "answering": True}
     if summary.failed and not summary.building:
@@ -81,8 +86,11 @@ def _standing(seen: Seen) -> Json:
     return {**fixed, "state": "ready", "answering": True, "step": step}
 
 
-def _sync(summary: Summary | None) -> Json | None:
+def _sync(seen: Seen) -> Json | None:
     """Why the repository's new commits do not come in."""
+    summary = seen.summary
+    if seen.note is not None:
+        return {**_trouble(seen.note.reason, seen.note.words), "diverged": True}
     if summary is None or not summary.sync:
         return None
     reason, words = NOT_FOLLOWED.get(summary.sync, HELD_UP)
@@ -97,11 +105,9 @@ def may_remove(paper: Paper, reader: Reader, pins: int | None) -> bool:
 
 def known_pins(seen: Seen) -> int | None:
     """How many pins the paper has: none when its server never ran, None when that cannot be told."""
-    match seen.paper.standing:
-        case Connecting() | Failed():
-            return 0
-        case Ready() | Removed():
-            return None if seen.summary is None else seen.summary.pins
+    if seen.summary is not None:
+        return seen.summary.pins
+    return 0 if seen.fresh else None
 
 
 def paper_answer(seen: Seen, reader: Reader) -> Json:
@@ -124,7 +130,7 @@ def paper_answer(seen: Seen, reader: Reader) -> Json:
         "cover": None if summary is None or summary.cover is None else url + summary.cover,
         "building": summary is not None and summary.building,
         "stale": summary is not None and summary.cover is not None and bool(summary.failed),
-        "sync": _sync(summary),
+        "sync": _sync(seen),
         "can": {
             "retry": reader.edits and standing["state"] == "failed",
             "restart": reader.edits and standing["stopped"] is True,

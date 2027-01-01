@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
 
-from limn.home.values import Paper, ReasonCode, ServeArg, Words
+from limn.home.values import Moment, Paper, ReasonCode, ServeArg, Words
 
 
 @dataclass(frozen=True)
@@ -63,3 +63,13 @@ class CannotDo:
 
     reason: ReasonCode
     words: Words
+
+
+@dataclass(frozen=True)
+class BackupStanding:
+    """When the last whole backup was made, why the newest try made none, and whether it lies on the disk it is a copy
+    of."""
+
+    at: Moment | None
+    trouble: CannotDo | None
+    same_disk: bool

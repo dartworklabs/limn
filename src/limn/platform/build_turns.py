@@ -57,6 +57,13 @@ class BuildTurns:
                 ticket.unlink()
             os.close(fd)
 
+    def busy(self) -> bool:
+        """Whether any build waits or runs now."""
+        if not self._folder.is_dir():
+            return False
+        with self._line() as line:
+            return bool(line)
+
     @contextmanager
     def _line(self) -> Generator[list[Path], None, None]:
         """The tickets of the builds that wait or run, first come first, while no other process changes the line."""

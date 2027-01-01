@@ -6,8 +6,9 @@ a few milliseconds, whatever folder it is in."""
 
 import json
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeGuard
 
 _loads: Callable[[str], object] = json.loads
 
@@ -27,13 +28,18 @@ def answer(question: str, held: object) -> str:
     return ""
 
 
-def _tokens(held: object) -> Iterable[object]:
+def _is_list(value: object) -> TypeGuard[list[object]]:
+    """Whether value is a JSON list."""
+    return type(value) is list
+
+
+def _tokens(held: object) -> list[object]:
     """The entries of github.json."""
     match held:
-        case {"version": 1, "tokens": [*_] as tokens}:
-            return tuple[object, ...](tokens)
+        case {"version": 1, "tokens": object() as tokens} if _is_list(tokens):
+            return tokens
         case object():
-            return ()
+            return []
 
 
 def main(argv: list[str]) -> int:

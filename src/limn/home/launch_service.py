@@ -60,11 +60,13 @@ class HomeFacts:
 
 @dataclass(frozen=True)
 class Launcher:
-    """Starts a paper's server. claimed answers why another server has the manuscript, or None."""
+    """Starts a paper's server. claimed answers why another server has the manuscript, or None; settle puts the home's
+    settings into a checkout it fetched."""
 
     folders: Folders
     facts: HomeFacts
     claimed: Callable[[Paper], str | None]
+    settle: Callable[[GithubSource, Path], bool]
     command: Command = python_command
 
     def __call__(self, paper: Paper) -> Launched | CannotLaunch:
@@ -72,6 +74,11 @@ class Launcher:
         manuscript = self.folders.manuscript(paper)
         if not manuscript.is_dir():
             return CannotLaunch(Words("원고 폴더가 없습니다: %s" % manuscript))
+        match paper.source:
+            case GithubSource() as source if not self.settle(source, manuscript):
+                return CannotLaunch(Words("받은 저장소의 설정을 쓸 수 없습니다: %s" % manuscript))
+            case GithubSource() | FolderSource():
+                pass
         if (claimed := self.claimed(paper)) is not None:
             return CannotLaunch(Words(claimed))
         socket, launch = self.folders.run / (paper.id + ".sock"), self.folders.run / (paper.id + ".json")

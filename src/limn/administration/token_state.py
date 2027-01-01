@@ -7,6 +7,7 @@ CLI writes under the tokens store lock and never persists or audits a plaintext 
 import json
 import re
 import secrets
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -34,9 +35,18 @@ def now_str() -> str:
     return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def token_create(state: Path, name: str | None, audit: AuditSink) -> tuple[TokenRow, str]:
+@dataclass(frozen=True)
+class AgentOf:
+    """Whose agent a token is for: a person's login, and the computer it runs on."""
+
+    owner: str
+    device: str
+
+
+def token_create(state: Path, name: str | None, audit: AuditSink, whose: AgentOf | None = None) -> tuple[TokenRow, str]:
     """Creates a token -> (entry, plaintext). Only the hash is stored; the plaintext is returned once and never again.
-    Records `token_created` {id, name} through audit - never the token or its hash. Raises ValueError for a bad or
+    With whose the entry says so, and the name of a token nobody named comes from the computer's. Records
+    `token_created` {id, name} (and owner, device) through audit - never the token or its hash. Raises ValueError for a bad or
     taken name, or an unreadable tokens.json (nothing is written then)."""
     state = Path(state)
     if name is not None and not TOKEN_NAME_RE.fullmatch(name):
@@ -46,10 +56,12 @@ def token_create(state: Path, name: str | None, audit: AuditSink) -> tuple[Token
         rows = load_tokens(state, strict=True)
         names = {t["name"] for t in rows}
         if name is None:
-            name, n = "agent", 1
+            named = re.sub(r"[^A-Za-z0-9._-]+", "-", "" if whose is None else whose.device).strip("-._")[:30]
+            base = name = named or "agent"
+            n = 1
             while name in names:
                 n += 1
-                name = "agent-%d" % n
+                name = "%s-%d" % (base, n)
         elif name in names:
             raise ValueError("a token named %r already exists (revoke it first, or pick another --name)" % name)
         ids = {t["id"] for t in rows}
@@ -58,8 +70,12 @@ def token_create(state: Path, name: str | None, audit: AuditSink) -> tuple[Token
             tid = secrets.token_hex(4)
         plain = TOKEN_PREFIX + secrets.token_urlsafe(32)
         entry: TokenRow = {"id": tid, "name": name, "hash": token_hash(plain), "created": now_str()}
+        said = {"id": tid, "name": name}
+        if whose is not None:
+            entry.update(owner=whose.owner, device=whose.device)
+            said.update(owner=whose.owner, device=whose.device)
         _write_tokens(state, rows + [entry])
-        audit("token_created", {"id": tid, "name": name})
+        audit("token_created", said)
     return entry, plain
 
 

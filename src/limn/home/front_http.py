@@ -5,7 +5,6 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from email.message import Message
-from socketserver import BaseServer
 from typing import ClassVar, TypeAlias
 from urllib.parse import urlparse
 
@@ -89,7 +88,8 @@ def editors(principal: Principal) -> None:
 class HomeWeb:
     """What answers at a home's doors. door gives the checks for one paper's requests, or for the home's own; peer judges
     who opened the connection to a port; caller names who asks without an identity; home_headers states a person to a paper's
-    server; files answers the page's own files."""
+    server; files answers the page's own files; address_of gives a paper's address, None while the home's is not
+    known."""
 
     door: Callable[[PaperId | None], Front]
     peer: Callable[[tuple[str, int], int], str]
@@ -102,7 +102,7 @@ class HomeWeb:
     redeem: Callable[[Json, str, str], Reply | CannotDo]
     version: Json
     activity: RequestActivity
-    address_of: Callable[[PaperId], str]
+    address_of: Callable[[PaperId], str | None]
 
 
 REDEEM = "/api/agents/redeem"
@@ -134,7 +134,7 @@ class HomeHandler(GuardedHandler):
         match self.server:
             case Server(server_port=port):
                 peer = self.web.peer((self.client_address[0], self.client_address[1]), port)
-            case BaseServer():
+            case object():
                 peer = self.client_address[0]
         self._believed = peer == KNOWN_PEER
         return peer
@@ -198,18 +198,21 @@ class HomeHandler(GuardedHandler):
         match target:
             case HomePath(path=path, query=query):
                 self._own(work, principal, path, query)
-            case PaperPath() as paper if self._moved(paper):
-                self._redirect(302, self.web.address_of(paper.paper))
             case PaperPath() as paper:
-                self._paper(work, principal, paper)
+                moved = self._moved(paper)
+                if moved is not None:
+                    self._redirect(302, moved)
+                else:
+                    self._paper(work, principal, paper)
             case PaperWithoutSlash(paper=paper):
                 self._redirect(308, "/p/%s/" % paper)
             case Nowhere():
                 raise HTTPError(404, NO_PATH % self.path[:100], reason="not_found")
 
-    def _moved(self, asked: PaperPath) -> bool:
-        """Whether a browser opened the paper at the address it had before."""
-        return self.only is not None and asked.path == "/" and self._wants_page()
+    def _moved(self, asked: PaperPath) -> str | None:
+        """Where a browser is sent that opened the paper at the address it had before."""
+        old = self.only is not None and asked.path == "/" and self._wants_page()
+        return self.web.address_of(asked.paper) if old else None
 
     def _redirect(self, code: int, url: str) -> None:
         """Send the client on."""

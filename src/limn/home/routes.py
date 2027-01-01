@@ -1,0 +1,340 @@
+"""The home's own paths (docs/handbook/home.md, §HTTP): each with who may ask it and what answers.
+
+A GET changes nothing and asks nobody outside this server. What a person may not do is refused here; a paper's own pages
+are refused or answered by its server."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from limn.home.adding_service import Added, PaperDesk
+from limn.home.agents_service import GOOD_FOR, Agents, NewAgent
+from limn.home.catalogue_service import Catalogue
+from limn.home.contracts import BackupStanding, CannotDo, Listening, NoPaper, Starting, Stopped
+from limn.home.front_http import HomeRequest, HomeRoute, anyone, editors, people
+from limn.home.manuscript_service import manuscripts_below
+from limn.home.papers_answer import Json, Reader, Seen, known_pins, may_remove, paper_answer, papers_answer
+from limn.home.request_parse import (
+    AddFolder,
+    AddRepository,
+    add_request,
+    asked_repository,
+    build_root,
+    redeem_request,
+    refresh_request,
+)
+from limn.home.rules import listed_no_more, paper_of
+from limn.home.settings_parse import HomeSettings
+from limn.home.summary_service import Summaries
+from limn.home.values import (
+    Branch,
+    BuildRoot,
+    FolderSource,
+    GithubSource,
+    Login,
+    MainFile,
+    Paper,
+    PaperId,
+    RepositoryName,
+    RepositoryNumber,
+    Source,
+    Words,
+)
+from limn.security.token_parse import TokenRow
+from limn.web.answers import accepted
+from limn.web.app import Json as Body, Principal
+from limn.web.reply import Reply, json_reply
+
+DONE: Json = {"ok": True}
+CRASHED = Words("")
+
+
+@dataclass(frozen=True)
+class HomeParts:
+    """What the routes answer from. settings is read anew each time; backup says how the last one went; address gives the
+    home's address for who asks with this Host."""
+
+    version: Json
+    desk: PaperDesk
+    summaries: Summaries
+    catalogue: Catalogue
+    agents: Agents
+    settings: Callable[[], HomeSettings]
+    backup: Callable[[], BackupStanding]
+    address: Callable[[str], str]
+
+
+def _login(principal: Principal) -> Login:
+    """The login of who asks."""
+    return Login(principal.actor["login"])
+
+
+def _owns(principal: Principal) -> bool:
+    """Whether the person is an owner of the home."""
+    return principal.is_human() and principal.role == "owner"
+
+
+def _edits(principal: Principal) -> bool:
+    """Whether the person may change the list."""
+    return principal.is_human() and principal.role in ("editor", "owner")
+
+
+def _reader(principal: Principal) -> Reader:
+    """Who reads the list, as its lines need it."""
+    return Reader(_login(principal), _edits(principal), _owns(principal))
+
+
+def _done(refused: CannotDo | None) -> Reply | CannotDo:
+    """The answer of a change that has nothing to say."""
+    return json_reply(DONE) if refused is None else refused
+
+
+@dataclass(frozen=True)
+class HomeAnswers:
+    """One method for each route."""
+
+    parts: HomeParts
+
+    def version(self, _asked: HomeRequest) -> Reply:
+        """GET /api/version."""
+        return json_reply(self.parts.version)
+
+    def home(self, asked: HomeRequest) -> Reply:
+        """GET /api/home."""
+        parts, who, login = self.parts, asked.principal, _login(asked.principal)
+        backup, owns = parts.backup(), _owns(who)
+        trouble = backup.trouble
+        return json_reply(
+            {
+                "version": parts.version["version"],
+                "address": parts.address(asked.host),
+                "me": {
+                    "login": login,
+                    "name": who.actor["name"],
+                    "role": who.role,
+                    "picture": who.actor.get("pic"),
+                },
+                "can": {"add": _edits(who), "access": owns, "connect": _edits(who)},
+                "sources": {"github": bool(parts.catalogue.held()), "folders": bool(parts.settings().roots)},
+                "agents": len(parts.agents.seen_by(login, False)),
+                "backup": {
+                    "at": backup.at,
+                    "error": None if trouble is None else trouble.words,
+                    "reason": None if trouble is None else trouble.reason,
+                    "same_disk": owns and backup.same_disk,
+                },
+            }
+        )
+
+    # ------------------------------------------------------------ papers
+
+    def _seen(self, paper: Paper, good: bool = True) -> Seen:
+        """One paper as it is now; good asks its server for a summary when the last one is too old."""
+        parts = self.parts
+        match parts.desk.reach(paper.id):
+            case NoPaper():
+                condition = Stopped(CRASHED)
+            case Starting() | Listening() | Stopped() as condition:
+                pass
+        summary = parts.summaries.of((paper.id,)).get(paper.id) if good else None
+        if summary is not None:
+            parts.desk.answered(paper.id)
+        return Seen(paper, condition, summary, parts.desk.note(paper.id), parts.desk.is_new(paper.id))
+
+    def papers(self, asked: HomeRequest) -> Reply:
+        """GET /api/papers."""
+        listed = self.parts.desk.listed()
+        self.parts.summaries.of([paper.id for paper in listed])  # all at once; each line below finds its own kept
+        return json_reply(papers_answer([self._seen(paper) for paper in listed], _reader(asked.principal)))
+
+    def add(self, asked: HomeRequest) -> Reply | CannotDo:
+        """POST /api/papers/add."""
+        login = _login(asked.principal)
+        match accepted(add_request(asked.body)):
+            case AddRepository(repository=number, main=main, build_root=root):
+                added = self.parts.desk.add_repository(number, main, root, login)
+            case AddFolder(folder=folder, main=main):
+                added = self.parts.desk.add_folder(folder, main, login)
+        match added:
+            case CannotDo():
+                return added
+            case Added(paper=paper, restored=restored):
+                line = paper_answer(self._seen(paper, good=False), _reader(asked.principal))
+                return json_reply({"ok": True, "paper": line, "restored": restored}, 202)
+
+    def retry(self, asked: HomeRequest) -> Reply | CannotDo:
+        """POST /api/papers/<id>/retry."""
+        wanted, root = PaperId(asked.id), asked.body.get("build_root")
+        paper = self.parts.desk.paper(wanted)
+        folder: BuildRoot | None = None
+        if root is not None and paper is not None:
+            folder = accepted(build_root(root, paper.main))
+        return _done(self.parts.desk.retry(wanted, folder))
+
+    def restart(self, asked: HomeRequest) -> Reply | CannotDo:
+        """POST /api/papers/<id>/restart."""
+        return _done(self.parts.desk.restart(PaperId(asked.id)))
+
+    def refetch(self, asked: HomeRequest) -> Reply | CannotDo:
+        """POST /api/papers/<id>/refetch."""
+        return _done(self.parts.desk.refetch(PaperId(asked.id)))
+
+    def remove(self, asked: HomeRequest) -> Reply | CannotDo:
+        """POST /api/papers/<id>/remove. The pins are counted anew: one may have come since the list was read."""
+        reader, wanted = _reader(asked.principal), PaperId(asked.id)
+        self.parts.summaries.forget(wanted)
+
+        def allow(paper: Paper) -> bool:
+            """Whether this person may take it off."""
+            return reader.owns or may_remove(paper, reader, known_pins(self._seen(paper)))
+
+        return _done(self.parts.desk.remove(wanted, allow))
+
+    # ------------------------------------------------------------ what can be added
+
+    def _placed(self, source: Source, main: MainFile) -> Json:
+        """Whether a manuscript is on the list, or was."""
+        paper = paper_of(self.parts.desk.registry.now(), source, main)
+        gone = paper is not None and listed_no_more(paper)
+        return {
+            "added": None if paper is None or gone else paper.id,
+            "former": paper.id if paper is not None and gone else None,
+        }
+
+    def refresh(self, asked: HomeRequest) -> Reply | CannotDo:
+        """POST /api/sources/refresh: the one request that asks GitHub."""
+        refused = self.parts.catalogue.refresh(accepted(refresh_request(asked.body)))
+        return json_reply(DONE, 202) if refused is None else refused
+
+    def repositories(self, _asked: HomeRequest) -> Reply:
+        """GET /api/sources/github."""
+        listing = self.parts.catalogue.listing()
+        added: dict[RepositoryNumber, int] = {}
+        for paper in self.parts.desk.listed():
+            match paper.source:
+                case GithubSource(number=number):
+                    added[number] = added.get(number, 0) + 1
+                case FolderSource():
+                    pass
+        return json_reply(
+            {
+                "checked": listing.checked,
+                "busy": listing.busy,
+                "problems": [
+                    {"owner": p.owner, "reason": p.why.reason, "error": p.why.words} for p in listing.problems
+                ],
+                "repositories": [
+                    {
+                        "id": one.number,
+                        "name": one.name,
+                        "pushed": one.pushed,
+                        "private": one.private,
+                        "added": added.get(one.number, 0),
+                    }
+                    for one in listing.repositories
+                ],
+            }
+        )
+
+    def manuscripts(self, asked: HomeRequest) -> Reply:
+        """GET /api/sources/github/manuscripts."""
+        number = accepted(asked_repository(asked.query))
+        searched = self.parts.catalogue.searched(number)
+        found, source = searched.found, GithubSource(number, RepositoryName(""), Branch(""))
+        return json_reply(
+            {
+                "checked": searched.checked,
+                "busy": searched.busy,
+                "truncated": found is not None and found.truncated,
+                "error": None if searched.why is None else searched.why.words,
+                "reason": None if searched.why is None else searched.why.reason,
+                "manuscripts": [
+                    {"main": one.main, "title": one.title, **self._placed(source, one.main)}
+                    for one in (() if found is None else found.manuscripts)
+                ],
+            }
+        )
+
+    def folders(self, _asked: HomeRequest) -> Reply:
+        """GET /api/sources/folders."""
+        found = manuscripts_below(self.parts.settings().roots)
+        return json_reply(
+            {
+                "folders": [
+                    {
+                        "folder": str(one.folder),
+                        "main": one.main,
+                        "title": one.title,
+                        **self._placed(FolderSource(one.folder, False), one.main),
+                    }
+                    for one in found
+                ]
+            }
+        )
+
+    # ------------------------------------------------------------ agents
+
+    def code(self, asked: HomeRequest) -> Reply | CannotDo:
+        """POST /api/agents/code."""
+        match self.parts.agents.codes.new(_login(asked.principal)):
+            case CannotDo() as why:
+                return why
+            case str() as code:
+                address = self.parts.address(asked.host)
+                command = "limn connect %s --code %s" % (address, code)
+                return json_reply({"code": code, "expires_in": GOOD_FOR, "address": address, "command": command})
+
+    def agents(self, asked: HomeRequest) -> Reply:
+        """GET /api/agents."""
+        login, owns = _login(asked.principal), _owns(asked.principal)
+
+        def line(row: TokenRow) -> Json:
+            """One agent; a token made with a command on the server belongs to nobody and is named by its name."""
+            owner = row.get("owner", "")
+            return {
+                "id": row["id"],
+                "device": row.get("device") or row["name"],
+                "owner": owner,
+                "owner_name": owner.partition("@")[0],
+                "created": row.get("created"),
+                "mine": owner == login,
+            }
+
+        return json_reply({"agents": [line(row) for row in self.parts.agents.seen_by(login, owns)]})
+
+    def revoke(self, asked: HomeRequest) -> Reply | CannotDo:
+        """POST /api/agents/<id>/revoke."""
+        who = asked.principal
+        return _done(self.parts.agents.take_away(asked.id, _login(who), _owns(who)))
+
+    def redeem(self, body: Body, caller: str, host: str) -> Reply | CannotDo:
+        """POST /api/agents/redeem, which needs no identity: the code is one."""
+        asked = accepted(redeem_request(body))
+        match self.parts.agents.redeem(asked.code, asked.device, caller):
+            case CannotDo() as why:
+                return why
+            case NewAgent(id=made, login=login, secret=secret):
+                name = login.partition("@")[0]
+                address = self.parts.address(host)
+                return json_reply({"token": secret, "id": made, "login": login, "name": name, "address": address})
+
+
+def home_routes(answers: HomeAnswers) -> tuple[HomeRoute, ...]:
+    """Every path of the home but its page's files and the one that needs no identity."""
+    one = "/api/papers/"
+    return (
+        HomeRoute("GET", "/api/version", None, anyone, answers.version, uses=False),
+        HomeRoute("GET", "/api/home", None, anyone, answers.home, uses=False),
+        HomeRoute("GET", "/api/papers", None, anyone, answers.papers, uses=False),
+        HomeRoute("POST", "/api/papers/add", None, editors, answers.add),
+        HomeRoute("POST", one, "/retry", editors, answers.retry),
+        HomeRoute("POST", one, "/restart", editors, answers.restart),
+        HomeRoute("POST", one, "/refetch", editors, answers.refetch),
+        HomeRoute("POST", one, "/remove", editors, answers.remove),
+        HomeRoute("POST", "/api/sources/refresh", None, editors, answers.refresh),
+        HomeRoute("GET", "/api/sources/github", None, editors, answers.repositories),
+        HomeRoute("GET", "/api/sources/github/manuscripts", None, editors, answers.manuscripts),
+        HomeRoute("GET", "/api/sources/folders", None, editors, answers.folders),
+        HomeRoute("POST", "/api/agents/code", None, editors, answers.code),
+        HomeRoute("GET", "/api/agents", None, people, answers.agents),
+        HomeRoute("POST", "/api/agents/", "/revoke", people, answers.revoke),
+    )

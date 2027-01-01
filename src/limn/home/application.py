@@ -1,0 +1,239 @@
+"""A home put together from its parts and from what the entry point brings of other features."""
+
+import json
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from limn.home.access_application import Callers, HomeAccess, HomeRun, home_run, may_have_agents
+from limn.home.adding_service import PaperDesk
+from limn.home.agents_service import Agents, Codes
+from limn.home.catalogue_service import Catalogue
+from limn.home.clone_service import GITHUB, Cloner
+from limn.home.contracts import BackupStanding
+from limn.home.front_http import HomeHandler, HomeWeb
+from limn.home.github_service import API, Github
+from limn.home.github_store import FILE as TOKEN_FILE, read_tokens
+from limn.home.launch_service import Command, Folders, HomeFacts, Launcher
+from limn.home.old_doors_application import OldDoors
+from limn.home.page_answer import PAGE_DIR, home_page_answer, read_home_page
+from limn.home.papers_store import Registry
+from limn.home.peer_service import can_tell
+from limn.home.routes import HomeAnswers, HomeParts, home_routes
+from limn.home.settings_parse import HomeSettings
+from limn.home.settings_store import SettingsUnusable, read_settings
+from limn.home.summary_service import Summaries
+from limn.home.supervisor_service import Supervisor, python_command
+from limn.home.values import Login, Moment, Paper, PaperId
+from limn.platform.build_turns import BuildTurns
+from limn.platform.json_parse import is_object
+from limn.platform.text import is_text
+from limn.runtime.activity import RequestActivity
+from limn.runtime.config import AccessOptions, UiLang
+from limn.security import access
+from limn.security.access import hdr_text
+from limn.security.application import DoorGuards, SecurityApplication
+from limn.security.audit import audit_action
+from limn.security.token_parse import TokenRow
+from limn.web.errors import Messages
+from limn.web.reply import Reply
+
+_loads: Callable[[str], object] = json.loads
+Recorder = Callable[[str, dict[str, object]], object]
+
+
+@dataclass(frozen=True)
+class HomeOptions:
+    """What a home is started with. address is where people open it, None when nobody said; key this run's secret between
+    the home and its papers' servers; turns how many builds run at once."""
+
+    folders: Folders
+    port: int
+    address: str | None
+    access: AccessOptions
+    ui_lang: UiLang | None
+    turns: int
+    key: str
+    name: str
+    version: str
+    github_api: str = API
+    github: str = GITHUB
+    command: Command = python_command
+
+
+@dataclass(frozen=True)
+class HomeNeeds:
+    """What other features do for a home. claimed answers why another server has a paper's manuscript, or None; other
+    names the instance of this account that serves it. create_token makes a token in the folder of the people for the
+    agent of a login on a computer, revoke_token ends one by its id; both record it with what they are given."""
+
+    claimed: Callable[[Paper], str | None]
+    other: Callable[[Paper], str | None]
+    create_token: Callable[[Path, str, str, Recorder], tuple[TokenRow, str]]
+    revoke_token: Callable[[Path, str, Recorder], TokenRow | None]
+    tokens_css: str
+    font_version: str
+    messages: Messages
+    shared_file: Callable[[str], Reply | None]
+    now: Callable[[], str]
+    say: Callable[[str], None]
+
+
+@dataclass(frozen=True)
+class HomeDoor:
+    """The checks of one paper's requests, or of the home's own."""
+
+    run: HomeRun
+    guards: DoorGuards
+    words: Messages
+
+    def settings(self) -> HomeRun:
+        """The settings they are made for."""
+        return self.run
+
+    def messages(self) -> Messages:
+        """The refusals' texts in English."""
+        return self.words
+
+    @staticmethod
+    def header_text(value: object) -> str:
+        """A header's value made fit to be shown."""
+        return hdr_text(value)
+
+
+@dataclass(frozen=True)
+class Home:
+    """A home that can be started. handler answers a connection to it, doors are the old addresses of its papers."""
+
+    options: HomeOptions
+    web: HomeWeb
+    desk: PaperDesk
+    supervisor: Supervisor
+    summaries: Summaries
+    doors: OldDoors
+    catalogue: Catalogue
+
+    def handler(self) -> type[HomeHandler]:
+        """The handler of the home's own port."""
+        return type("HomeRunHandler", (HomeHandler,), {"web": self.web})
+
+    def start(self) -> None:
+        """Start the papers' servers and open their old addresses."""
+        self.desk.start()
+        self.doors.settle()
+        threading.Thread(target=self.doors.watch, name="limn-old-doors", daemon=True).start()
+
+    def close(self) -> None:
+        """End everything that was started, the papers' servers last."""
+        self.desk.end()
+        self.doors.close()
+        self.summaries.close()
+        self.supervisor.close()
+
+    def busy(self) -> bool:
+        """Whether a build runs, which an update of Limn should wait for."""
+        return BuildTurns(self.options.folders.run / "turns", self.options.turns).busy()
+
+
+def home_messages() -> Messages:
+    """The page's English texts, which its refusals use too."""
+    document = _loads((PAGE_DIR / "home_en.json").read_text(encoding="utf-8"))
+    return {key: text for key, text in document.items() if is_text(text)} if is_object(document) else {}
+
+
+def known_address(options: HomeOptions, host: str) -> str:
+    """The home's address: the one it was given, else what the request's Host makes likely."""
+    return options.address or access.remote_base_for(host, options.access.public_hosts, options.port)
+
+
+def assemble_home(options: HomeOptions, needs: HomeNeeds, backup: Callable[[], BackupStanding]) -> Home:
+    """Put a home together. Nothing is started; PapersUnusable when the list cannot be read."""
+    data, folders = options.folders.data, options.folders
+    run, kept = home_run(data, options.access, options.ui_lang), HomeAccess()
+    security = SecurityApplication(lambda: run, lambda: kept, lambda: kept.people(run.people_file))
+    words = {**needs.messages, **home_messages()}
+    warned: list[str] = []
+
+    def settings() -> HomeSettings:
+        """The administrator's settings; while the file cannot be used no folder is allowed, and the log says so once."""
+        try:
+            read = read_settings(data)
+        except SettingsUnusable as error:
+            if warned != [str(error)]:
+                warned[:] = [str(error)]
+                needs.say("warning: %s - no folder can be connected until it is fixed" % error)
+            return HomeSettings()
+        warned.clear()
+        return read
+
+    def door(paper: PaperId | None) -> HomeDoor:
+        """The checks for one paper's requests, or for the home's own."""
+        here = run.at(paper)
+        return HomeDoor(here, security.door(lambda: here), words)
+
+    def recorded(login: Login) -> Recorder:
+        """Writes what a person did to the tokens beside the tokens."""
+        return lambda action, details: security.http_audit(audit_action(action), {"login": login}, details)
+
+    cloner = Cloner(data / TOKEN_FILE, options.github)
+    catalogue = Catalogue(Github(options.github_api), lambda: read_tokens(data), lambda: Moment(needs.now()))
+    facts = HomeFacts(options.key, options.port, _provider(options.access), options.access.public_hosts, options.turns)
+    launcher = Launcher(folders, facts, needs.claimed, cloner.settle, options.command)
+    supervisor = Supervisor(launcher, needs.say)
+    desk = PaperDesk(
+        Registry(data),
+        supervisor,
+        folders,
+        cloner,
+        catalogue,
+        needs.claimed,
+        needs.other,
+        settings,
+        lambda: Moment(needs.now()),
+    )
+    summaries = Summaries(supervisor.condition, options.key)
+    agents = Agents(
+        Codes(),
+        security.current_tokens,
+        lambda login, device: needs.create_token(run.access_dir, login, device, recorded(login)),
+        lambda wanted, login: needs.revoke_token(run.access_dir, wanted, recorded(login)),
+        lambda login: may_have_agents(security.people_roles(), login),
+    )
+    page = read_home_page(needs.tokens_css, options.ui_lang, font_version=needs.font_version)
+    version: dict[str, object] = {"name": options.name, "version": options.version}
+    answers = HomeAnswers(
+        HomeParts(
+            version,
+            desk,
+            summaries,
+            catalogue,
+            agents,
+            settings,
+            backup,
+            lambda host: known_address(options, host),
+        )
+    )
+    callers = Callers(run.access, can_tell())
+    web = HomeWeb(
+        door,
+        callers.peer,
+        callers.caller,
+        access.home_headers,
+        facts.provider,
+        desk.reach,
+        lambda path: home_page_answer(page, path) or needs.shared_file(path),
+        home_routes(answers),
+        answers.redeem,
+        version,
+        RequestActivity(),
+        lambda paper: None if options.address is None else "%s/p/%s/" % (options.address, paper),
+    )
+    doors = OldDoors(web, desk.listed, needs.say)
+    desk.moved = doors.settle
+    return Home(options, web, desk, supervisor, summaries, doors, catalogue)
+
+
+def _provider(options: AccessOptions) -> access.AuthProvider:
+    """How the home knows people, which is never another home's word."""
+    return "tailscale" if options.auth == "home" else options.auth
