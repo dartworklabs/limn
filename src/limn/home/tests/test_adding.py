@@ -533,9 +533,12 @@ def test_no_filter_runs_over_what_was_fetched(
 ) -> None:
     """Git LFS would fetch files of any size from any address the repository names; its pointers stay as they are."""
     ran = tmp_path / "ran"
-    settings = tmp_path / "gitconfig"
-    settings.write_text('[filter "lfs"]\n\tsmudge = touch %s && cat\n\tclean = cat\n\trequired = true\n' % ran)
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(settings))
+    # The account's own file: the home hands git no GIT_CONFIG_* variable.
+    (tmp_path / ".gitconfig").write_text(
+        '[filter "lfs"]\n\tsmudge = touch %s && cat\n\tclean = cat\n\trequired = true\n' % ran
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     github.make(
         13, "example/big", {"main.tex": TEX % "Big", ".gitattributes": "*.bin filter=lfs\n", "a.bin": "pointer"}
     )
@@ -545,6 +548,7 @@ def test_no_filter_runs_over_what_was_fetched(
     assert settled(home, paper)["answering"]
     checkout = home.data / "papers" / paper / "checkout"
     assert (checkout / "a.bin").read_text() == "pointer"
+    assert not ran.exists(), "the filter ran while the repository was fetched"
     (checkout / "a.bin").unlink()
     subprocess.run(["git", "checkout", "-q", "."], cwd=checkout, check=True, timeout=30)
     assert not ran.exists()
