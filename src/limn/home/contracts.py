@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
 
-from limn.home.values import Paper, ServeArg, Words
+from limn.home.values import Paper, ReasonCode, ServeArg, Words
 
 
 @dataclass(frozen=True)
@@ -47,3 +47,19 @@ class Stopped:
 
 
 Condition: TypeAlias = Starting | Listening | Stopped
+
+
+@dataclass(frozen=True)
+class NoPaper:
+    """No paper of this id is on the list."""
+
+
+Reach: TypeAlias = Condition | NoPaper
+
+
+@dataclass(frozen=True)
+class CannotDo:
+    """Why something a person asked for was not done: nothing has changed."""
+
+    reason: ReasonCode
+    words: Words

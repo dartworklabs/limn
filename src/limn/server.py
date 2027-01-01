@@ -354,6 +354,8 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         ),
         remember_geometry=lambda pdf, report: pins.commands.geometry.remember(pdf, report),
         rebuild_asked=lambda: resources().pull_share.ask(),
+        turn=no_turns if config.home is None else BuildTurns(config.home.turns_folder, config.home.turns).turn,
+        sealed=config.home is not None,
     )
     pins = assemble_pins(
         settings=settings,
@@ -735,7 +737,8 @@ def start(a: ServeOptions) -> StartedServer | StartupRefused:
     try:
         served = run.docs or [single_document(run.config)]
         latex = [doc.build for doc in served if doc.kind == "tex"]
-        match start_tex(a.tex if way.home is None else "docker", a.tex_image or None, run.config.state, latex):
+        sealed = way.home is not None  # a home's papers are built where no other paper and no token can be read
+        match start_tex(a.tex, a.tex_image or None, run.config.state, latex, sealed=sealed):
             case StartupRefused() as refused:
                 app.environment.RT.stop()
                 return refused
@@ -743,8 +746,14 @@ def start(a: ServeOptions) -> StartedServer | StartupRefused:
                 pass
             case TexContainers() as containers:
                 app.environment.RT.closers.append(containers.close)
-        if (reading := start_office([doc.kind for doc in served], run.config.state)) is not None:
-            app.environment.RT.closers.append(reading.close)
+        match start_office([doc.kind for doc in served], run.config.state, sealed=sealed):
+            case StartupRefused() as refused:
+                app.environment.RT.stop()
+                return refused
+            case None:
+                pass
+            case TexContainers() as reading:
+                app.environment.RT.closers.append(reading.close)
         prepared = prepare(app, run.docs, a.no_build)
         if prepared is not None:
             app.environment.RT.stop()

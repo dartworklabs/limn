@@ -88,8 +88,13 @@ class RunConfig:
         """The run paths a document reads (limn.runtime.documents.RunPaths): a frozen value, like this one."""
         return RunPaths(self.src, self.main, self.state)
 
-    @cached_property
+    @property
     def access_settings(self) -> AccessSettings:
+        """What identify() and admit() read of this run (_access_settings)."""
+        return self._access_settings
+
+    @cached_property
+    def _access_settings(self) -> AccessSettings:
         """What identify() and admit() read of this run: the access options and --allow as limn.security.access's value. Made
         once per RunConfig (never per request); a replaced RunConfig makes its own."""
         a = self.access
