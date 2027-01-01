@@ -204,12 +204,10 @@ class Locations:
     refused there.
     """
 
-    def __init__(self, root: Path, state: Path, registered: Path | None = None) -> None:
+    def __init__(self, root: Path, state: Path) -> None:
         """Bind the manuscript root and the state folder as the run names them. Nothing is resolved or read until
-        the first path is asked about. With registered, where the root was at startup, a root that leads elsewhere by
-        then holds no file: in a home another paper may be there."""
+        the first path is asked about."""
         self.root: Path = root
-        self._registered: Path | None = registered
         self.state: Path = state
         self._bounds: TreeBounds | None = None
         self._bounded: bool = False
@@ -218,11 +216,9 @@ class Locations:
 
     def _tree(self) -> TreeBounds | None:
         """The tree's bounds, taken at the first judgment and kept for this value's life; None when the root or the
-        state folder cannot be resolved or the root is not where it was registered, and then nothing is located."""
+        state folder cannot be resolved, and then nothing is located."""
         if not self._bounded:
-            bounds = tree_bounds(self.root, self.state)
-            astray = bounds is not None and self._registered not in (None, bounds.base)
-            self._bounds = None if astray else bounds
+            self._bounds = tree_bounds(self.root, self.state)
             self._bounded = True
         return self._bounds
 

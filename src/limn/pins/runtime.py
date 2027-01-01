@@ -502,8 +502,8 @@ class PinCommands:
         """A fresh view of where the pins' files are, over this instance's manuscript root and state folder read now,
         for one computation: every answer taken from the returned value judges each file once (PinPlaces). The caller
         drops it when that computation ends - a listing, a rendering, a re-sync, a maintenance pass - so the next
-        one judges the tree as it is then. A home's paper whose manuscript leads elsewhere now has no pin anywhere."""
-        at = Locations(self.C.src, self.C.state, None if self.C.home is None else self.docs[0].registered_manuscript)
+        one judges the tree as it is then."""
+        at = Locations(self.C.src, self.C.state)
         return PinPlaces(
             at, self.pin_doc_key, self.doc_by_key, self.doc_est_context, self.missing, self.moved, self.build_view
         )

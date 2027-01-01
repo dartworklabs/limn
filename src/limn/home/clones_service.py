@@ -78,7 +78,7 @@ def repositories_at(folder: Path) -> frozenset[str] | None:
     the clone is run."""
     try:
         return _followed(folder.resolve())
-    except (OSError, RuntimeError):  # a circle of links is a RuntimeError before Python 3.13
+    except (OSError, RuntimeError, ValueError):  # a circle of links before Python 3.13, or a name that none can have
         return None
 
 

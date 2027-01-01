@@ -193,12 +193,12 @@ def pull(
     failing; the merge, which must not be stopped half way, has MERGE_LIMIT_S. writing is held from before the merge
     until the checkout is one commit's again, for a stop of the server to wait for (RuntimeResources.writing_checkout). git
     runs with list arguments (no shell); nothing from a request reaches them. With confined the repository is the one
-    that holds the manuscript as it was registered, also while a link stands in its place: what the link leads to is
-    another paper's, and the commit that takes it away still comes in."""
-    start = manuscript if confined is None else confined.start()
+    that held the manuscript when the server started, and no other (skipped:not_git once it is gone): a link in the
+    manuscript's place leads to another paper's, and the commit that takes the link away still comes in."""
+    start = manuscript if confined is None else confined.repository
     rc, out, err = git(["-C", str(start), "rev-parse", "--show-toplevel"], start)
     root = repo_top(rc, out)
-    if root is None:
+    if root is None or (confined is not None and not confined.is_at(root)):
         return PullSkipped("not_git", None, git_words(err))
     rc, out, _ = git(["-C", root, "rev-parse", "HEAD"], root)
     head = head_of(rc, out)
@@ -232,7 +232,8 @@ def pull(
         seen = head_of(rc, out)
         if seen is None:
             return PullFailed("merge_failed", head, git_words(err))
-        if seen != head and leads_astray(git, root, seen, confined):
+        behind, _, _ = git(["-C", root, "merge-base", "--is-ancestor", seen, "HEAD"], root)
+        if behind != 0 and leads_astray(git, root, seen, confined):
             return PullSkipped("leads_outside", head)
         new = seen
     own = ["-c", "branch.%s.mergeOptions=" % branch.removeprefix("refs/heads/"), "-c", "merge.autoStash=false"]

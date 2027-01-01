@@ -84,7 +84,8 @@ class Launcher:
         manuscript = self.folders.manuscript(paper)
         if not manuscript.is_dir():
             return CannotLaunch(Words("원고 폴더가 없습니다: %s" % manuscript))
-        if led_away(manuscript):
+        real = manuscript.resolve()  # the server refuses any other, should a link come in between
+        if led_away(manuscript, paper.main, paper.build_root):
             return CannotLaunch(LED_AWAY.words, LED_AWAY.reason)
         match paper.source:
             case GithubSource() as source if not self.settle(source, self.folders.checkout(paper.id)):
@@ -110,7 +111,7 @@ class Launcher:
         )
         atomic_write(launch, says.text(), 0o600, settled=False)
         state = self.folders.state(paper.id)
-        args = ["serve", "--home", str(launch), "--manuscript", str(manuscript), "--state-dir", str(state)]
+        args = ["serve", "--home", str(launch), "--manuscript", str(real), "--state-dir", str(state)]
         if _pulls(paper):
             args.append("--git-pull")
         if self.facts.ui_lang is not None and "--ui-lang" not in paper.serve_args:

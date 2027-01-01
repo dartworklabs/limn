@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from limn.home import adding_service, credential_run
+from limn.home import adding_service, credential_run, manuscript_service
 from limn.home.adding_service import Added
 from limn.home.contracts import Chosen, Listening, OtherHome, OtherInstance, Starting, Stopped
 from limn.home.github_store import add_token
@@ -317,6 +317,40 @@ def test_a_folder_that_a_link_leads_out_of_its_repository_is_not_started(home: B
     (home.papers / "was").rename(folder)
     home.post("/api/papers/%s/restart" % added.paper.id)
     until(lambda: home.line(added.paper.id)["answering"])
+
+
+@pytest.mark.parametrize("what", ["paper", "paper/main.tex"])
+def test_a_manuscript_led_away_while_its_server_was_off_says_so(home: Bench, what: str) -> None:
+    """The list names the link, not a server that fell over, and shows no title of the other paper."""
+    folder = home.manuscript("clone/paper")
+    git(folder.parent, "init", "-q")
+    added = home.home.desk.add_folder(folder, MainFile("main.tex"), Adder(Login(ALICE)))
+    assert type(added) is Added
+    settled(home, added.paper.id)
+    other = home.manuscript("other")
+    (other / "main.tex").write_text(TEX % "Hidden")
+    place = folder.parent / what
+    place.rename(home.papers / "was")
+    place.symlink_to(other / "main.tex" if what.endswith("tex") else other)
+    home.post("/api/papers/%s/restart" % added.paper.id)
+    until(lambda: home.line(added.paper.id)["reason"] == "leads_outside")
+    assert home.line(added.paper.id)["title"] != "Hidden"
+
+
+def test_a_folder_that_became_a_link_after_the_look_holds_no_manuscript(
+    home: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The link comes between the look at the folder and the reading."""
+    folder, other = home.manuscript("mine"), home.manuscript("other")
+
+    def looked(_folder: Path, *_names: str) -> bool:
+        """Find nothing wrong, and have the link put in place."""
+        folder.rename(home.papers / "was")
+        folder.symlink_to(other)
+        return False
+
+    monkeypatch.setattr(manuscript_service, "led_away", looked)
+    assert manuscript_service.manuscript_at(folder, MainFile("main.tex")) is None
 
 
 def test_the_repository_of_a_limited_folder_is_not_there_either(home: Bench) -> None:

@@ -74,7 +74,7 @@ from limn.pins import (
     range_boxes,
 )
 from limn.platform.build_turns import BuildTurns, no_turns
-from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, vendor_file as find_vendor_file
+from limn.platform.files import FolderHold, HeldElsewhere, hold_exclusively, hold_root, vendor_file as find_vendor_file
 from limn.platform.git import git as _git, git_until
 from limn.platform.lasting_output import lasting_output
 from limn.platform.process import end_running
@@ -107,7 +107,7 @@ from limn.security.access import (
 from limn.security.application import SecurityApplication
 from limn.security.audit import audit_action
 from limn.security.http import AccessFacts, AccessWiring, TailnetDirectoryView, tailnet_rows
-from limn.sync import MAIN, Confined, Followed, PullShare, SyncContext, SyncSubsystem, SyncWatch, assemble_sync
+from limn.sync import MAIN, Confined, Followed, PullShare, SyncContext, SyncSubsystem, SyncWatch, assemble_sync, confine
 from limn.viewer import (
     ServedViewer,
     assemble_viewer,
@@ -214,11 +214,14 @@ def configure_run(
     stderr when it lies inside the manuscript, and created here, before the label and accent are checked), the figure documents' build commands (--doc-build, judged against
     the manuscript tree and that state folder), the translation pairs (--pair, judged against the documents), build
     settings, the port, access lists, the label and accent. Under a home (docs/handbook/home.md) the claims are not asked
-    again, since the home judged them for its own address, and the port is the home's. The rules are limn.runtime.startup's and
+    again, since the home judged them for its own address, and the port is the home's. The manuscript is then named
+    without links, and refused when it has one. The rules are limn.runtime.startup's and
     limn.administration.serve_documents'; this applies their answers and makes the --doc documents once the paths are
     known.
     """
     src = Path(a.manuscript).expanduser().resolve()
+    if home is not None and src != Path(a.manuscript):  # a link came after the home had looked
+        return StartupRefused("the manuscript folder %s leads elsewhere: %s" % (a.manuscript, src))
     picked = pick_documents(src, a.doc, a.main, a.doc_build)
     if isinstance(picked, StartupRefused):
         return picked
@@ -289,6 +292,7 @@ class RunEnvironment:
     C: RunConfig
     RT: RunResources
     docs: list[Doc] = field(default_factory=list)
+    confined: Confined | None = None  # what no pull of a home's paper may lead elsewhere; prepare() settles it
 
 
 @dataclass(frozen=True)
@@ -415,7 +419,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             writing=resources().writing_checkout,
             build_timeout=settings().timeout,
             followed=followed_branch(settings()),
-            confined=None if settings().home is None else confined(settings(), docs),
+            confined=environment.confined,
         )
     )
     documents_subsystem = assemble_documents(
@@ -534,11 +538,6 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
     return ServerAssembly(environment, pins, builds, collaboration, documents_subsystem, revisions, sync, security, web)
 
 
-def confined(config: RunConfig, docs: Sequence[Doc]) -> Confined:
-    """What a pull of a home's paper may not lead elsewhere: the manuscript, and each document's folder and main file."""
-    return Confined(config.src, tuple(path for doc in docs for path in (doc.src, doc.main)))
-
-
 def followed_branch(config: RunConfig) -> Followed:
     """The branch the remote watch fast-forwards: the one a home's own checkout follows, else main."""
     branch = None if config.home is None else config.home.pull_branch
@@ -562,6 +561,10 @@ def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) ->
     environment = app.environment
     wait = not documents and environment.C.home is None
     environment.docs[:] = documents or [single_document(environment.C)]
+    if environment.C.home is not None:  # before anything of the manuscript is read
+        hold_root(environment.C.src)
+        places = tuple(path for doc in environment.docs for path in (doc.src, doc.main))
+        environment.confined = confine(environment.C.src, places)
     # Before any build can start: the locks each document's writers hold fence the state folder when the run stops
     # (RuntimeResources.stop), even when a later step of this startup fails.
     environment.RT.write_fences.extend(fence for doc in environment.docs for fence in doc.write_fences())

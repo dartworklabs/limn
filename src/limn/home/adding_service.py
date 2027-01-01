@@ -232,7 +232,7 @@ class PaperDesk:
     def _titled(self, paper: Paper) -> Paper:
         """paper with the title its source has now, and the repositories its folder is a clone of."""
         folder = self.folders.manuscript(paper)
-        found = None if led_away(folder) else manuscript_at(folder, paper.main)
+        found = manuscript_at(folder, paper.main)
         title = (None if found is None else found.title) or paper.title
         clones = self.readers.clones_of(paper)
         if title == paper.title and clones == paper.clones:
@@ -449,7 +449,7 @@ class PaperDesk:
         if first and self._became_hidden(paper, source):
             shutil.rmtree(fresh, ignore_errors=True)
             return MISSING
-        found = None if led_away(fresh / paper.inside) else manuscript_at(fresh / paper.inside, paper.main)
+        found = manuscript_at(fresh / paper.inside, paper.main)
         if found is None:
             away = led_away(fresh / paper.inside, paper.main)
             shutil.rmtree(fresh, ignore_errors=True)

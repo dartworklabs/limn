@@ -65,6 +65,7 @@ def test_a_file_address_is_read_as_git_reads_it(tmp_path: Path) -> None:
     by_path = repositories_at(clone(tmp_path / "two", "%s/my%%20paper" % tmp_path))
     assert by_address is not None and "example/heat" in by_address and "example/other" not in by_address
     assert by_path is not None and "example/other" in by_path and "example/heat" not in by_path
+    assert repositories_at(clone(tmp_path / "three", "file://%s/my%%00paper" % tmp_path)) is None
 
 
 def test_more_clones_than_are_followed_and_links_in_a_circle_are_told_from_none(tmp_path: Path) -> None:

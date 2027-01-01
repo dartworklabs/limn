@@ -102,6 +102,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "assemble_revisions",
         "MAIN",
         "Confined",
+        "confine",
         "Followed",
         "PullShare",
         "SyncContext",

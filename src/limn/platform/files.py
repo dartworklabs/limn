@@ -513,12 +513,25 @@ class TreeBounds:
         raise TypeError("use tree_bounds to obtain a tree's bounds")
 
 
+_held_roots: set[Path] = set()  # manuscript folders that are to stay where they are (hold_root)
+
+
+def hold_root(root: Path) -> None:
+    """Settle for the life of this process that the manuscript folder root, named without links, is there and nowhere
+    else: once a link leads it elsewhere no file belongs to its tree (tree_bounds). A home's server calls it for its
+    paper, before anything is read: whoever can push to the paper's repository can put a link there, and this account
+    can read the other papers."""
+    _held_roots.add(root)
+
+
 def tree_bounds(root: Path, state: Path) -> TreeBounds | None:
     """The bounds of the manuscript tree `root` whose state folder is `state`, both resolved now, or None when
-    either cannot be resolved - then no path belongs to the tree (tree_part answers None for every path). Reads
-    file metadata only."""
+    either cannot be resolved or root is not where it was settled to be (hold_root) - then no path belongs to the tree
+    (tree_part answers None for every path). Reads file metadata only."""
     try:
         base, held = root.resolve(), state.resolve()
+        if root in _held_roots and base != root:
+            return None
         left_out = LeftOut(base, held, _standing_at(held))
     except (ValueError, OSError, RuntimeError):
         return None
@@ -528,22 +541,6 @@ def tree_bounds(root: Path, state: Path) -> TreeBounds | None:
     object.__setattr__(bounds, "held", held)
     object.__setattr__(bounds, "left_out", left_out)
     return bounds
-
-
-def unlinked_prefix(folder: Path) -> Path:
-    """The deepest folder on the way from the file system root down to folder (absolute) that is reached without
-    passing a symlink: folder itself while each of its folders is a directory and none is a link, else the last folder
-    before the first one that is a link, is missing or is not a directory. Reads metadata only (lstat)."""
-    at = Path(folder.anchor)
-    for part in folder.relative_to(folder.anchor).parts:
-        step = at / part
-        try:
-            if not stat.S_ISDIR(os.lstat(step).st_mode):  # lstat: a symlink is a link here, never what it points at
-                break
-        except OSError:
-            break
-        at = step
-    return at
 
 
 def listed_path(base: Path, rel: Path) -> Path:

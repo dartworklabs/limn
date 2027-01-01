@@ -16,6 +16,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
 
+from limn import server
+from limn.platform import files
 from limn.runtime import home_start, startup
 from limn.runtime.args import ServeOptions
 from limn.runtime.home_launch import HomeLaunch
@@ -141,7 +143,7 @@ class Started(unittest.TestCase):
         """Start the server over a one-file manuscript, nothing built."""
         held = tempfile.TemporaryDirectory()
         cls.addClassCleanup(held.cleanup)
-        cls.folder = Path(held.name)
+        cls.folder = Path(held.name).resolve()
         for name in ("run", "access", "m", "state"):
             (cls.folder / name).mkdir(mode=0o700)
         (cls.folder / "m" / "paper.typ").write_text("= Heat pumps\n\nText.\n", encoding="utf-8")
@@ -396,6 +398,41 @@ class PaperServer(Started):
     def test_the_socket_is_this_accounts_alone(self) -> None:
         """Nobody else on the machine can state a person to it."""
         self.assertEqual(stat.S_IMODE(self.launch.socket.stat().st_mode), 0o600)
+
+
+class WhereThePaperIs(Started):
+    """A server of a home settles at its start where the manuscript is, and reads no other place."""
+
+    def test_a_manuscript_that_is_a_link_by_now_starts_no_server(self) -> None:
+        """The home looked before it started the server. What came in between is not followed."""
+        other = self.folder / "other"
+        (self.folder / "m").rename(other)
+        (self.folder / "m").symlink_to(other)
+        self.stop()
+        with self.assertRaisesRegex(AssertionError, "leads elsewhere"):
+            self.start()
+
+    def test_the_place_is_settled_before_anything_is_read(self) -> None:
+        """For the readings and for the pulls; a server of its own settles nothing."""
+        (self.folder / "r" / ".git").mkdir(parents=True)
+        root = self.folder / "r" / "paper"
+        root.mkdir()
+        document = mock.Mock(src=root, main=root / "paper.typ", write_fences=lambda: [])
+        for home in (None, self.launch):
+            app = mock.Mock(environment=mock.Mock(C=mock.Mock(home=home, src=root), docs=[], confined=None))
+            with (
+                mock.patch.object(files, "_held_roots", set()) as held,
+                mock.patch.object(startup, "drop_unfinished_writes", side_effect=InterruptedError),
+                self.assertRaises(InterruptedError),
+            ):
+                server.prepare(app, [document], True)
+            confined = app.environment.confined
+            if home is None:
+                self.assertEqual((held, confined), (set(), None))
+            else:
+                self.assertEqual(held, {root})
+                self.assertEqual((confined.repository, confined.manuscript), (self.folder / "r", root))
+                self.assertEqual(confined.within, (root, root / "paper.typ"))
 
 
 class TheHomesEnd(Started):

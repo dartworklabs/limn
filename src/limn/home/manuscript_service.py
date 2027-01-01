@@ -39,12 +39,13 @@ def _text(path: Path) -> str | None:
 
 
 def _inside(folder: Path, name: str) -> Path | None:
-    """The file name below folder, links followed, or None when that leaves it."""
+    """The file name below folder, links followed, or None when that leaves it. folder is named without links: one that
+    has become a link since holds nothing."""
     try:
         real = (folder / name).resolve(strict=True)
     except (OSError, RuntimeError):
         return None
-    return real if real.is_file() and _holds(folder.resolve(), real) else None
+    return real if _holds(folder, real) and real.is_file() else None
 
 
 def _holds(top: Path, real: Path) -> bool:
@@ -87,12 +88,17 @@ def _sources(folder: Path, main: MainFile) -> Iterator[tuple[str, str]]:
 
 
 def manuscript_at(folder: Path, main: MainFile) -> Manuscript | None:
-    """The manuscript main of folder; None when there is no such file, or it lies outside the folder."""
-    path = _inside(folder, main)
+    """The manuscript main of folder; None when there is no such file, when it lies outside the folder, and when links
+    lead the folder out of its repository (led_away)."""
+    try:
+        here = folder.resolve()  # before the look: should a link come after it, nothing is found here
+    except (OSError, RuntimeError):
+        return None
+    path = None if led_away(folder) else _inside(here, main)
     text = None if path is None else _text(path)
     if text is None:
         return None
-    return Manuscript(folder, main, title_in(main, text), build_root_of(main, list(_sources(folder, main))))
+    return Manuscript(folder, main, title_in(main, text), build_root_of(main, list(_sources(here, main))))
 
 
 def _touches(folder: Path, kept: Sequence[Path]) -> bool:

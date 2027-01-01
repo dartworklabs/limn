@@ -177,7 +177,9 @@ class SyncService:
 
         def ahead() -> bool:
             """The long fetch, in the repository that the pulls are for."""
-            here = c.manuscript if c.confined is None else c.confined.start()
-            return run.fetch_ahead(here, c.git_until, stop)
+            if c.confined is None:
+                return run.fetch_ahead(c.manuscript, c.git_until, stop)
+            held = c.confined.repository
+            return (held / ".git").exists() and c.confined.is_at(str(held)) and run.fetch_ahead(held, c.git_until, stop)
 
         c.watch.watch(stop, run.SYNC_EVERY_S, self.once, c.stamp, ahead)

@@ -4,6 +4,7 @@ registered them, never where a symlink leads now."""
 
 import os
 import re
+import stat
 import subprocess
 import unicodedata
 from collections.abc import Sequence
@@ -11,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
-from limn.platform.files import NO_STATE_NAMES, StateNames, state_names, unlinked_prefix
+from limn.platform.files import NO_STATE_NAMES, StateNames, state_names
 from limn.platform.git import GIT_TIMEOUT, git, run_git
 from limn.platform.text import same_name
 from limn.revisions.git_service import read_git
@@ -281,16 +282,32 @@ def _files_scope(
     return repo, files_pathspec(rels) + left_out
 
 
+def _unlinked_prefix(folder: Path) -> Path:
+    """The deepest folder on the way from the file system root down to folder (absolute) that is reached without
+    passing a symlink: folder itself while each of its folders is a directory and none is a link, else the last folder
+    before the first one that is a link, is missing or is not a directory. Reads metadata only (lstat)."""
+    at = Path(folder.anchor)
+    for part in folder.relative_to(folder.anchor).parts:
+        step = at / part
+        try:
+            if not stat.S_ISDIR(os.lstat(step).st_mode):  # lstat: a symlink is a link here, never what it points at
+                break
+        except OSError:
+            break
+        at = step
+    return at
+
+
 def registered_repo(folder: Path) -> Path | None:
     """The top level of the Git repository holding folder - a document's folder as it was registered
     (Doc.registered_src, or its main file's folder) - resolved, as git answers it; None outside Git.
 
-    git is asked from the deepest part of folder reached without passing a symlink (unlinked_prefix). A registered
+    git is asked from the deepest part of folder reached without passing a symlink (_unlinked_prefix). A registered
     folder has no symlink in it (it was resolved at startup), so this is the folder itself until one of its folders is
     replaced by a link; then git is asked from the folder above that link, and the document's files keep the
     repository-relative paths they were registered with, whatever the link points at - a dot-named folder of the same
     repository, or another repository."""
-    start = unlinked_prefix(folder)
+    start = _unlinked_prefix(folder)
     rc, top, _ = git(["-C", str(start), "rev-parse", "--show-toplevel"], start)
     if rc != 0 or not top.strip():
         return None
@@ -303,7 +320,7 @@ def unopened_repo(folder: Path) -> RepositoryUnreadable | None:
     """What it means that git names no repository for folder (registered_repo): None when git looked and found none, a
     .git it does not take for a repository included; RepositoryUnreadable when it found one and did not open it. A git
     that does not run at all has found none only where the disk holds no .git."""
-    start = unlinked_prefix(folder)
+    start = _unlinked_prefix(folder)
     try:
         # In the C locale git ends with these words for one reason only; ": <path>" in place of the bracket is a linked
         # worktree or a submodule whose repository is gone.
