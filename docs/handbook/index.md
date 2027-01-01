@@ -32,6 +32,7 @@ Limn을 처음 쓴다면 [사용 안내서](../README.ko.md)에서 [첫 핀 남�
 |  | [api.md](api.md) | 에이전트 계약: HTTP API 전체, 요청 경계, 핀 레코드 스키마, pins.md 형식, 그림 문서의 pick·핀, 그림 요소 지도 형식, Markdown·텍스트 문서의 핀, `pins.md` 의 숨은 문자 줄, 판정 핀과 판정 낱말 파일 형식 | 에이전트 연동을 만들거나 요청 처리를 고치기 전 / 경로·필드·상태·pins.md 형식이 바뀔 때 |
 |  | [operations.md](operations.md) | 서버 하나 실행: 요구 환경, 실행 인자, 포트, 보안 제약, tailscale serve, systemd, 상태 파일 | 서버를 띄우거나 운영 문제를 볼 때 / 실행 인자·상태 파일·보안 제약이 바뀔 때 |
 |  | [instances.md](instances.md) | 원고별 인스턴스 관리자: limn 명령, 설정 키, 문서 탭, 업데이트·되돌리기, 포트, 환경 변수 | 인스턴스를 추가·업데이트·제거할 때 / limn 명령·설정 키·유닛 템플릿이 바뀔 때 |
+|  | [home.md](home.md) | 서버 하나에서 여러 논문을 여는 `limn home`: 신원과 명단, 논문 추가와 수명, 전달, 빌드 격리, 백업, 가져오기, 에이전트 연결 | 홈을 켜거나 고치기 전 / 홈의 명령·경로·저장 형식·보안 경계가 바뀔 때 |
 | verification | [verification.md](verification.md) | 게이트별 측정 대상·적용 조건·실행·합격 기준·보장 범위, 없는 게이트 | PR 전과 리뷰할 때 / 테스트·CI 단계·합격 기준이 바뀔 때 |
 |  | [workflow.md](workflow.md) | 설계에서 릴리스까지의 변경 흐름, 예외 경로, PR·CLA, 릴리스 | 작업을 시작하거나 PR·릴리스를 할 때 / 절차나 기여 조건이 바뀔 때 |
 |  | [code-style-roadmap.md](code-style-roadmap.md) | 팀 코딩 스킬의 Limn 적용 경계와 현재 검증 범위 | 코드를 쓰거나 리뷰하기 전 / 적용 경계나 검증 범위가 바뀔 때 |
