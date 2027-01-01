@@ -16,6 +16,7 @@ import pytest
 
 from limn.home import adding_service, credential_run
 from limn.home.github_store import add_token
+from limn.home.values import InstanceName, Origin, PinsSeen
 
 from helpers_fake_github import TOKEN, FakeGithub, fake_github, git
 from helpers_papers_home import ALICE, BOB, CAROL, Bench, bench, until
@@ -266,7 +267,8 @@ def test_a_paper_is_not_started_beside_another_server_of_it(home: Bench) -> None
     line = home.line(paper)
     assert (line["reason"], "heat-old" in line["error"]) == ("claimed_elsewhere", True)
     assert home.get("/p/%s/api/pins" % paper).status == 503
-    home.home.desk._put(paper, lambda held: replace(held, instance="heat-old"))
+    origin = Origin(InstanceName("heat-old"), home.papers / "none", PinsSeen(""))
+    home.home.desk._put(paper, lambda held: replace(held, origin=origin))
     assert home.post("/api/papers/%s/restart" % paper).status == 200
     until(lambda: home.line(paper)["answering"])
 
@@ -285,6 +287,26 @@ def test_a_fault_while_fetching_is_told_and_can_be_tried_again(home: Bench, monk
     line = settled(home, paper)
     assert (line["state"], line["reason"], line["can"]["retry"]) == ("failed", "disk_full", True)
     assert any("No space left" in said for said in home.said)
+    monkeypatch.setattr(home.home.desk, "cloner", cloner)
+    assert home.post("/api/papers/%s/remove" % paper).status == 200
+    assert add(home)["paper"]["id"] == paper  # a new try, not the old failure
+    until(lambda: home.line(paper)["answering"])
+
+
+def test_a_fault_of_this_machine_is_told_without_its_folders(home: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Everybody reads the list; the log is the administrator's."""
+    listed(home)
+    cloner = home.home.desk.cloner
+
+    def denied(*_args: object) -> object:
+        """A folder that cannot be written."""
+        raise PermissionError(errno.EACCES, "Permission denied", str(home.data))
+
+    monkeypatch.setattr(home.home.desk, "cloner", SimpleNamespace(clone=denied))
+    paper = add(home)["paper"]["id"]
+    line = settled(home, paper)
+    assert (line["reason"], str(home.data) in line["error"]) == ("clone_failed", False)
+    assert any(str(home.data) in said for said in home.said)
     monkeypatch.setattr(home.home.desk, "cloner", cloner)
     assert home.post("/api/papers/%s/retry" % paper).status == 200
     until(lambda: home.line(paper)["answering"])

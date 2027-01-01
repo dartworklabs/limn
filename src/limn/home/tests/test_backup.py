@@ -13,11 +13,13 @@ from pathlib import Path
 import pytest
 
 from limn.home import restore_service
+from limn.home.adding_service import Added
 from limn.home.archive_store import ArchiveUnusable, unpack
 from limn.home.backup_service import last_turn, made_at, newest_of, outdated
 from limn.home.control_application import HomeNotRunning, ask_home
 from limn.home.settings_parse import BackupPlan
 from limn.home.state_service import put_state
+from limn.home.values import PaperId
 
 from helpers_papers_home import ALICE, BOB, Bench, bench, until
 
@@ -255,7 +257,7 @@ def test_a_paper_that_was_taken_off_or_lost_comes_back_with_its_pins(home: Bench
     paper, lost = with_pins(home, "heat", 1), with_pins(home, "lost", 4)
     path = backed_up(home)
     assert home.post("/api/papers/%s/remove" % paper).status == 200
-    home.home.desk.forget(lost)
+    home.home.desk.forget(Added(home.home.desk.paper(PaperId(lost))))
     answer = ask_home(home.data, {"do": "restore", "archive": str(path)})
     assert {one["id"] for one in answer["papers"]} == {paper, lost}
     assert [one["id"] for one in home.get("/api/papers").json["papers"]] == [lost]
@@ -288,7 +290,9 @@ def test_a_number_that_cannot_be_read_stops_a_restore_before_it_begins(home: Ben
     """Of the last paper as of the first."""
     papers = [with_pins(home, name, 1) for name in ("heat", "other")]
     path = backed_up(home)
-    (state_of(home, papers[1]) / "pins.seq").write_text("?")
+    count = state_of(home, papers[1]) / "pins.seq"
+    count.unlink()
+    count.mkdir()
     assert ask_home(home.data, {"do": "restore", "archive": str(path)})["reason"] == "restore_failed"
     for paper in papers:
         assert not list((home.data / "papers" / paper).glob("state.before-*"))

@@ -181,6 +181,12 @@ function foldersAbove(path) {
   return [...names.map((_, n) => names.slice(0, names.length - n).join('/')), '.'];
 }
 
+/** The end of a folder's path, which tells it from the others. @param {string} folder */
+function endOf(folder) {
+  const names = folder.split('/').filter(Boolean);
+  return names.length > 3 ? '…/' + names.slice(-2).join('/') : folder;
+}
+
 /** One line of the list. */
 class Paper {
   /** @param {Record<string, unknown>} entry */
@@ -630,7 +636,12 @@ function drawLine(paper) {
       make(
         'div',
         { class: 'meta', translate: 'no' },
-        make('span', {}, icon(paper.local ? 'folder' : 'git-branch'), make('span', {}, paper.place)),
+        make(
+          'span',
+          { title: paper.local && paper.place },
+          icon(paper.local ? 'folder' : 'git-branch'),
+          make('span', {}, paper.local ? endOf(paper.place) : paper.place),
+        ),
         when ? make('time', { title: paper.updated }, when) : null,
       ),
       ...newsOf(paper),

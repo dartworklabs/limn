@@ -151,8 +151,8 @@ cmd_home_config() {
     say "ports  local 127.0.0.1:$port · tailnet :$ts (the config file is the reservation)"
 }
 
-# not_in_a_home <manuscript> <action> <ignore 0|1> — refuses an instance of a folder that is a paper of one of this account's homes:
-# two servers of one manuscript would split its pins. --ignore-claims goes on, for another manuscript of the same folder.
+# not_in_a_home <manuscript> <action> <ignore 0|1> <name> — refuses an instance that became a paper of one of this account's homes, or whose
+# folder is one: two servers of one manuscript would split its pins. --ignore-claims goes on, for another manuscript of the same folder.
 not_in_a_home() {
     local o data found
     [[ "$3" == 0 ]] || return 0
@@ -163,11 +163,15 @@ not_in_a_home() {
 with open(sys.argv[1] + "/papers.json", encoding="utf-8") as file:
     papers = json.load(file)["papers"]
 for paper in papers:
+    if paper["state"] == "removed":
+        continue
     folder = paper["source"].get("folder")
-    if paper["state"] != "removed" and folder and os.path.realpath(folder) == os.path.realpath(sys.argv[2]):
+    if (paper.get("instance") or {}).get("name") == sys.argv[3] or (
+        folder and os.path.realpath(folder) == os.path.realpath(sys.argv[2])
+    ):
         print(paper["id"])
-        break' "$data" "$1" 2> /dev/null) || continue
-        [[ -z "$found" ]] || die "refusing to $2: its folder is the paper '$found' of the home '$o', where its pins are now — to go back: limn home remove $found --home $o (--ignore-claims for another manuscript of that folder)"
+        break' "$data" "$1" "$4" 2> /dev/null) || continue
+        [[ -z "$found" ]] || die "refusing to $2: its manuscript is the paper '$found' of the home '$o', where its pins are now — to go back: limn home remove $found --home $o (--ignore-claims for another manuscript of that folder)"
     done
 }
 

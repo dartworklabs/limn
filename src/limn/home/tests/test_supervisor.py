@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from limn.home import supervisor_service
-from limn.home.contracts import CannotLaunch, Launched, Listening, Stopped
+from limn.home.contracts import CannotLaunch, Launched, Listening, Starting, Stopped
 from limn.home.rules import RestartAfter, Seconds
 from limn.home.supervisor_service import Supervisor
 from limn.home.values import (
@@ -160,6 +160,26 @@ def test_a_stopped_server_is_gone_when_stop_returns(bench: Bench) -> None:
     bench.supervisor.stop(PaperId("a"))
     assert gone(process)
     assert bench.supervisor.condition(PaperId("a")) == Stopped(Words(""))
+
+
+def test_a_server_that_is_started_anew_is_never_said_to_have_stopped(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody has to do anything about it."""
+    bench.supervisor.start(paper("a"))
+    until(lambda: bench.listening("a"))
+    seen: list[object] = []
+    end = bench.supervisor._end
+
+    def ended(kept: object) -> None:
+        """The moment between the two servers."""
+        end(kept)
+        seen.append(bench.supervisor.condition(PaperId("a")))
+
+    monkeypatch.setattr(bench.supervisor, "_end", ended)
+    bench.supervisor.restart(paper("a"))
+    assert seen == [Starting()]
+    until(lambda: bench.listening("a"))
 
 
 def test_a_paper_that_may_not_be_served_says_why(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:

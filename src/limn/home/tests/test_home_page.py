@@ -232,6 +232,22 @@ class TheList(HomeTestCase):
                 self.expect(page.locator("#backup")).to_contain_text(text)
 
 
+class LongPlaces(HomeTestCase):
+    """Where a manuscript is, when that is far down in a folder of the server."""
+
+    def test_a_deep_folder_is_named_by_its_end(self):
+        self.stub.papers = [
+            paper("deep", source="folder", repository=None, folder="/srv/data/group/papers/heat-pump"),
+            paper("flat", source="folder", repository=None, folder="/srv/papers/dust"),
+        ]
+        page = self.open()
+        self.expect(self.row(page, "deep").get_by_text("…/papers/heat-pump", exact=True)).to_be_visible()
+        self.expect(self.row(page, "deep").get_by_title("/srv/data/group/papers/heat-pump")).to_be_visible()
+        self.expect(self.row(page, "flat").get_by_text("/srv/papers/dust", exact=True)).to_be_visible()
+        page.locator("#find").fill("data/group")
+        self.expect(page.locator("[data-paper]")).to_have_count(1)
+
+
 class AnotherZone(HomeTestCase):
     """A reader in another time zone than the server's."""
 

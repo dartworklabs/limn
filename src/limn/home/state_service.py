@@ -1,5 +1,7 @@
 """A paper's state folder copied while nobody writes it, and another put in its place (docs/handbook/home.md, §백업)."""
 
+import hashlib
+import json
 import shutil
 import time
 from collections.abc import Callable
@@ -9,14 +11,18 @@ from pathlib import Path
 from limn.home.contracts import CannotDo, Condition, Listening, Starting, Stopped
 from limn.home.launch_service import Folders
 from limn.home.summary_service import PaperDidNot, ask_paper
-from limn.home.values import PaperId, ReasonCode, Words
+from limn.home.values import Origin, PaperId, PinsSeen, ReasonCode, Words
 from limn.platform.files import FolderHold, HeldElsewhere, atomic_write, hold_exclusively
+from limn.platform.json_parse import is_object
+from limn.platform.values import is_int
 from limn.runtime.paths import SERVE_LOCK_FILE, PinFiles
 from limn.runtime.state_copy import copy_state
 
 BEFORE = "state.before-"  # what was in the place of one that was put back
 STAMP_LONG = len("20270101-090000")
 OLD_CHECKOUT = "checkout.old"  # the repository that is being replaced
+NO_PINS = PinsSeen(hashlib.sha256().hexdigest())
+_loads: Callable[[str], object] = json.loads
 PATIENCE = 1200.0  # seconds: a server that starts holds its folder until its first build has ended
 
 
@@ -66,16 +72,60 @@ class Copier:
 
 
 def last_number(state: Path) -> int:
-    """The number of the last pin that was ever given out there; 0 for a folder that is not there."""
+    """The number of the last pin that was ever given out there; 0 for a folder that is not there. Where the file that
+    counts them is missing or holds no number it is the highest one a pin there has, as the paper's own server has it."""
+    files = PinFiles(state)
     try:
-        return int(PinFiles(state).seq.read_text(encoding="utf-8").strip() or "0")
+        return int(files.seq.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return max((*_numbers(files.pins_jsonl), *_numbers(files.dropped)), default=0)
+
+
+def _numbers(pins: Path) -> list[int]:
+    """The numbers of the pins in a file of them, which need not be there. A line that is no pin has none."""
+    found: list[int] = []
+    try:
+        lines = pins.read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
-        return 0
+        return found
+    for line in lines:
+        try:
+            pin = _loads(line)
+        except ValueError:
+            continue
+        number = pin.get("id") if is_object(pin) else None
+        if is_int(number):
+            found.append(number)
+    return found
+
+
+def pins_seen(state: Path) -> PinsSeen:
+    """What tells the pins of a state folder from others: the same answer means the same pins."""
+    try:
+        return PinsSeen(hashlib.sha256(PinFiles(state).pins_jsonl.read_bytes()).hexdigest())
+    except FileNotFoundError:
+        return NO_PINS
+
+
+def as_it_was(origin: Origin) -> bool:
+    """Whether the instance a paper came from has nothing the paper lacks: it does not run, and its pins are those that
+    came. An instance whose state folder is gone has nothing."""
+    if not origin.state.is_dir():
+        return True
+    try:
+        match hold_exclusively(origin.state / SERVE_LOCK_FILE):
+            case HeldElsewhere():
+                return False
+            case FolderHold() as hold:
+                hold.release()
+        return pins_seen(origin.state) == origin.pins
+    except OSError:
+        return False
 
 
 def highest_number(folders: Folders, paper: PaperId, fresh: Path) -> int:
     """The highest pin number given out in the folder fresh, in paper's state or in one that was in its place before.
-    ValueError or OSError when one of them cannot be read."""
+    OSError when one of them cannot be read."""
     return max(map(last_number, [fresh, folders.state(paper), *_before(folders, paper)]))
 
 
@@ -116,7 +166,7 @@ def replace_checkout(folders: Folders, paper: PaperId, fresh: Path) -> None:
 def put_state(folders: Folders, paper: PaperId, fresh: Path, stamp: str) -> Path | None:
     """Put the folder fresh in the place of paper's state, whose server does not run. What was there keeps its files
     under another name, which is the answer. Numbers go on from the highest one anybody has seen: a pin number in a
-    message never means another pin. ValueError or OSError, with nothing changed, when that number cannot be read."""
+    message never means another pin. OSError, with nothing changed, when that number cannot be read."""
     state = folders.state(paper)
     number = highest_number(folders, paper, fresh)
     if number:
@@ -135,3 +185,10 @@ def put_state(folders: Folders, paper: PaperId, fresh: Path, stamp: str) -> Path
         kept.rename(state)
         raise
     return kept
+
+
+def put_back(folders: Folders, paper: PaperId, kept: Path) -> None:
+    """Undo put_state: what it answered takes its place again, and what was put there goes. No server of paper runs."""
+    state = folders.state(paper)
+    shutil.rmtree(state, ignore_errors=True)
+    kept.rename(state)

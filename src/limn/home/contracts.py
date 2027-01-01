@@ -80,10 +80,20 @@ class BackupStanding:
 @dataclass(frozen=True)
 class Arrival:
     """An instance that wants to come: as a paper, with its name, its state folder, and how many pins its own files say
-    there are, and how many of them are open."""
+    there are, and how many of them are open. replace is set when its pins may take the place of others that the home
+    has of the paper."""
 
     paper: Paper
     instance: InstanceName
     state: Path
     pins: PinCount
     open: PinCount
+    replace: bool = False
+
+
+@dataclass(frozen=True)
+class Arrived:
+    """The paper an instance became; kept is the folder with the pins that were in the place of its own."""
+
+    paper: Paper
+    kept: Path | None = None

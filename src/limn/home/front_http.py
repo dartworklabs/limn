@@ -170,7 +170,7 @@ class HomeHandler(GuardedHandler):
     def _guard(self) -> Principal | None:
         """Admit who asks. Who may not come in is told so before the body is read, and the connection ends: a body that
         comes slowly would hold it."""
-        if self.headers.get("Content-Length") is not None:
+        if any(self.headers.get(name) is not None for name in ("Content-Length", "Transfer-Encoding")):
             self._unread = self._turned_away = True
             try:
                 self._check_origin()

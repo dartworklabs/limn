@@ -135,7 +135,9 @@ def _import(held: _Object) -> Asked | None:
         return None
     match paper_in(held.get("paper")):
         case Paper() as paper:
-            return AskImport(Arrival(paper, InstanceName(name), state, PinCount(pins), PinCount(opened)))
+            return AskImport(
+                Arrival(paper, InstanceName(name), state, PinCount(pins), PinCount(opened), held.get("replace") is True)
+            )
         case NotPapers():
             return None
 

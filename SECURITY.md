@@ -255,8 +255,9 @@ server of one manuscript:
 - **Agents** get a token for a code that holds ten minutes and works once. `POST /api/agents/redeem` is the one path that
   needs no identity; wrong codes are limited by address, and its body is small. A token ends for good when whoever made
   it leaves the list or may only look: it does not work again when they come back.
-- **Who is nobody waits outside.** Connections that may not state an identity have 32 places for each account or address,
-  and hear no before their body is read, so none of them can hold the home's connections. A source that is read for its
+- **Who is nobody waits outside.** Connections that may not state an identity have 32 places for each account or address.
+  Whoever is not let in, also through the proxy, hears so before their body is read, and the connection ends within
+  seconds. A source that is read for its
   title is read in bounded time, whatever is in it, and Git LFS filters never run.
 - **Backups** hold the pins, the list of people and the hashes of tokens, in a `0600` file. Putting pins back never puts
   people or tokens back, which would let in who was sent away.

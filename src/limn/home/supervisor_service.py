@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
@@ -70,6 +70,7 @@ class Supervisor:
         self._say: Callable[[str], None] = say
         self._lock: threading.Lock = threading.Lock()
         self._kept: dict[PaperId, _Kept] = {}
+        self._renewed: set[PaperId] = set()
         self._turns: threading.BoundedSemaphore = threading.BoundedSemaphore(AT_ONCE)
         self._closing: bool = False
 
@@ -94,8 +95,21 @@ class Supervisor:
 
     def restart(self, paper: Paper) -> None:
         """Start the server of paper anew."""
-        self.stop(paper.id)
-        self.start(paper)
+        with self.renewing(paper.id):
+            self.start(paper)
+
+    @contextlib.contextmanager
+    def renewing(self, paper: PaperId) -> Generator[None, None, None]:
+        """End the server of paper, which whoever asks starts again before the end: until then it is starting, and nobody
+        is told that it stopped."""
+        with self._lock:
+            self._renewed.add(paper)
+        try:
+            self.stop(paper)
+            yield
+        finally:
+            with self._lock:
+                self._renewed.discard(paper)
 
     def close(self) -> None:
         """End every server, all at the same time."""
@@ -110,8 +124,10 @@ class Supervisor:
     def condition(self, paper: PaperId) -> Condition:
         """How the server of paper is doing."""
         with self._lock:
-            kept = self._kept.get(paper)
-        return Stopped(Words("")) if kept is None else kept.condition
+            kept, renewed = self._kept.get(paper), paper in self._renewed
+        if kept is None:
+            return Starting() if renewed else Stopped(Words(""))
+        return kept.condition
 
     @staticmethod
     def _let_go(kept: _Kept) -> None:

@@ -74,6 +74,7 @@ class ImportOptions(argparse.Namespace):
     instance: str = ""
     with_people: bool = False
     clone: bool = False
+    replace: bool = False
     yes: bool = False
 
 
@@ -237,6 +238,11 @@ def cmd_home_import(argv: Sequence[str], tools: HomeTools) -> int:
     ap.add_argument("--home", metavar="NAME", help="the home, when this account has several")
     ap.add_argument("--with-people", action="store_true", help="add its people to the home's list; an owner as editor")
     ap.add_argument("--clone", action="store_true", help="fetch the repository anew instead of using the folder")
+    ap.add_argument(
+        "--replace",
+        action="store_true",
+        help="let its pins take the place of those the home has of the paper; the others stay in a folder beside them",
+    )
     ap.add_argument("--yes", action="store_true", help="do not ask")
     options = ap.parse_args(argv, ImportOptions())
     home, data = chosen_home(options.home)
@@ -266,7 +272,13 @@ def cmd_home_import(argv: Sequence[str], tools: HomeTools) -> int:
         return status
     tally = tools.tally(one.state)  # nobody adds a pin any more
     print("bringing it in - its first build there may take some minutes", flush=True)
-    question = {"do": "import", "paper": paper, "instance": one.name, "state": str(one.state)}
+    question = {
+        "do": "import",
+        "paper": paper,
+        "instance": one.name,
+        "state": str(one.state),
+        "replace": options.replace,
+    }
     try:
         taken = tools.ask(data, {**question, "pins": tally["pins"], "open": tally["open"]})
     except ConnectionError as lost:
@@ -279,6 +291,8 @@ def cmd_home_import(argv: Sequence[str], tools: HomeTools) -> int:
             tools.manage(["start", one.name, "--no-serve"])
         raise CliError("%s\n      '%s' %s" % (why, one.name, "runs again" if ran else "is as it was")) from why
     _arrived(one, home, options.with_people, data, taken["paper"], tokens, people, tools)
+    if is_text(kept := taken.get("kept")):
+        print("  the pins the home had of it before are kept in %s" % kept)
     return 0
 
 

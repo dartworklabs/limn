@@ -13,7 +13,7 @@ from typing import TypeAlias
 from limn.home.adding_service import Added, PaperDesk
 from limn.home.backup_service import Backups
 from limn.home.catalogue_service import Catalogue
-from limn.home.contracts import CannotDo, Listening
+from limn.home.contracts import Arrived, CannotDo, Listening
 from limn.home.control_parse import (
     AskAdd,
     AskBackup,
@@ -72,7 +72,7 @@ class Control:
             case AskPapers():
                 return {"papers": [self._line(paper) for paper in self.desk.listed()]}
             case AskAdd(paper=paper):
-                return self._added(self.desk.put(paper, None, lambda _id: None))
+                return self._added(self.desk.put(paper, lambda _id, _before: None))
             case AskMain(folder=folder, main=main):
                 found = manuscript_at(folder, main)
                 if found is None:
@@ -99,8 +99,8 @@ class Control:
                 match self.move(arrival):
                     case CannotDo() as why:
                         return _refused(why)
-                    case Paper() as paper:
-                        return {"paper": self._line(paper)}
+                    case Arrived(paper=paper, kept=kept):
+                        return {"paper": self._line(paper), "kept": None if kept is None else str(kept)}
             case AskRepository(name=name):
                 return self._repository(name)
 

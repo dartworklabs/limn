@@ -121,12 +121,13 @@ def test_who_may_not_come_in_hears_so_before_their_body(home: Bench) -> None:
     """A body that comes slowly would hold the connection."""
     head = (
         "POST /api/papers/add HTTP/1.1\nHost: limn.example.ts.net\nX-Forwarded-For: %s\n%s"
-        "Content-Type: application/json\nContent-Length: 50000\n\n"
+        "Content-Type: application/json\n%s\n\n"
     )
-    for identity, status in (("", 401), ("Tailscale-User-Login: %s\n" % DAVE, 403)):
-        began = time.monotonic()
-        assert said_to(home, head % (ELSEWHERE, identity))[0] == status
-        assert time.monotonic() - began < 5
+    for length in ("Content-Length: 50000", "Transfer-Encoding: chunked"):
+        for identity, status in (("", 401), ("Tailscale-User-Login: %s\n" % DAVE, 403)):
+            began = time.monotonic()
+            assert said_to(home, head % (ELSEWHERE, identity, length))[0] == status
+            assert time.monotonic() - began < 5
 
 
 def test_a_request_with_a_code_is_small(home: Bench) -> None:

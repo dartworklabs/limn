@@ -210,7 +210,8 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         if (words := claimed(paper)) is not None:
             return CannotDo(ReasonCode("claimed_elsewhere"), Words(words))
         name = other(paper)
-        return None if name is None or name == paper.instance else served_by(name)
+        origin = None if paper.origin is None else paper.origin.name
+        return None if name is None or name == origin else served_by(name)
 
     def other(paper: Paper) -> str | None:
         """The instance of this account that serves it."""

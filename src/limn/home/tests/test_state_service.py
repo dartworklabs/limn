@@ -69,13 +69,15 @@ def test_what_cannot_take_the_place_leaves_it_as_it_was(folders: Folders, monkey
 
 
 def test_the_highest_number_counts_every_folder(folders: Folders) -> None:
-    """One that cannot be read is an error, not a zero: a number would be given twice."""
+    """A file that holds no number is no zero, or a number would be given twice: the pins there tell it."""
     filled(folders.state(HEAT), "5")
     aside = filled(folders.paper(HEAT) / "state.before-20270101-090000", "9")
     assert highest_number(folders, HEAT, folders.data / "none") == 9
-    (aside / "pins.seq").write_text("nine")
-    with pytest.raises(ValueError, match="nine"):
-        highest_number(folders, HEAT, folders.data / "none")
+    for lost in ("nine", "", "\udcff"):
+        (aside / "pins.seq").write_text(lost, errors="surrogateescape")
+        (aside / "pins.jsonl").write_text('{"id": 3}\nno pin\n{"id": 11}\n')
+        (aside / "pins.dropped.jsonl").write_text('{"id": 12}\n{"id": "x"}\n')
+        assert highest_number(folders, HEAT, folders.data / "none") == 12
 
 
 def test_a_copy_that_was_begun_is_begun_anew(folders: Folders) -> None:

@@ -21,6 +21,7 @@ Branch = NewType("Branch", str)
 ServeArg = NewType("ServeArg", str)  # one argument of `limn serve` that an imported instance had
 Url = NewType("Url", str)
 InstanceName = NewType("InstanceName", str)  # as limn start takes it
+PinsSeen = NewType("PinsSeen", str)  # a hash of the pins of a state folder
 PinCount = NewType("PinCount", int)
 Port = NewType("Port", int)
 ReasonCode = NewType("ReasonCode", str)
@@ -83,10 +84,20 @@ class Former:
 
 
 @dataclass(frozen=True)
+class Origin:
+    """The instance a paper came from: its name, its state folder, which stays where it is, and the pins that were in it
+    when the paper came. Other pins there now were made after somebody went back to it."""
+
+    name: InstanceName
+    state: Path
+    pins: PinsSeen
+
+
+@dataclass(frozen=True)
 class Paper:
     """One paper. serve_args is what an imported instance served besides its main file (documents, pairs, label), and
-    inside the folder of the repository that was its manuscript folder, which its pins count paths from. instance is the
-    one it came from, whose own config goes on naming the same manuscript."""
+    inside the folder of the repository that was its manuscript folder, which its pins count paths from. origin is the
+    instance it came from, whose own config goes on naming the same manuscript."""
 
     id: PaperId
     standing: Standing
@@ -99,7 +110,7 @@ class Paper:
     serve_args: tuple[ServeArg, ...] = ()
     former: Former | None = None
     inside: Inside = field(default_factory=lambda: Inside("."))
-    instance: InstanceName | None = None
+    origin: Origin | None = None
     unknown: Unknown = field(default_factory=lambda: Unknown({}))
 
 

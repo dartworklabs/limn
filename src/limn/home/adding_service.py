@@ -21,7 +21,7 @@ from limn.home.manuscript_service import allowed, manuscript_at
 from limn.home.papers_store import Registry
 from limn.home.rules import counts_from_elsewhere, free_id, listed_no_more, main_below_root, paper_id, paper_of
 from limn.home.settings_parse import HomeSettings
-from limn.home.state_service import mend, replace_checkout
+from limn.home.state_service import as_it_was, mend, replace_checkout
 from limn.home.supervisor_service import Supervisor
 from limn.home.values import (
     BuildRoot,
@@ -29,8 +29,6 @@ from limn.home.values import (
     Failed,
     FolderSource,
     GithubSource,
-    Inside,
-    InstanceName,
     Login,
     MainFile,
     Moment,
@@ -58,10 +56,15 @@ BUSY = CannotDo(ReasonCode("busy"), Words("이미 진행하고 있습니다. 끝
 
 @dataclass(frozen=True)
 class Added:
-    """The paper on the list; restored when it was there before and came back with its pins."""
+    """The paper on the list; before is the same one as it was taken off the list, whose pins are there still."""
 
     paper: Paper
-    restored: bool
+    before: Paper | None = None
+
+    @property
+    def restored(self) -> bool:
+        """Whether it was there before and came back."""
+        return self.before is not None
 
 
 @dataclass(frozen=True)
@@ -69,11 +72,10 @@ class _Like:
     """A paper that is put on the list as it is (PaperDesk.put)."""
 
     paper: Paper
-    instance: InstanceName | None
-    settle: Callable[[PaperId], None]
+    settle: Callable[[PaperId, Paper | None], None]
 
 
-class _Refused(Exception):
+class Refused(Exception):
     """A change of the list that is not made."""
 
     def __init__(self, why: CannotDo) -> None:
@@ -249,10 +251,10 @@ class PaperDesk:
         if (paper := self.paper(wanted)) is not None:
             self.supervisor.start(paper)
 
-    def put(self, paper: Paper, instance: InstanceName | None, settle: Callable[[PaperId], None]) -> Added | CannotDo:
+    def put(self, paper: Paper, settle: Callable[[PaperId, Paper | None], None]) -> Added | CannotDo:
         """Put a paper on the list as it is, for an import or an administrator: under its id, or the next free one, or
-        as the one that was taken off the list before. instance is the one it comes from, whose manuscript it is. settle
-        puts its pins in their place, before the list says that it is there."""
+        as the one that was taken off the list before. settle puts its pins in their place, before the list says that it
+        is there; it is given the id, and the paper as it was taken off, and may refuse (Refused)."""
         return self._add(
             paper.source,
             paper.main,
@@ -260,7 +262,7 @@ class PaperDesk:
             paper.added_by,
             paper.standing,
             paper.title,
-            _Like(paper, instance, settle),
+            _Like(paper, settle),
         )
 
     def begin(self, wanted: PaperId) -> None:
@@ -285,12 +287,18 @@ class PaperDesk:
             self.supervisor.stop(wanted)
             yield
 
-    def forget(self, wanted: PaperId) -> None:
-        """Undo put: the paper is off the list as if it had never come, and everything the home kept of it is gone."""
-        self.registry.change(lambda papers: papers.without(wanted))
+    def forget(self, added: Added, undo: Callable[[], None] = lambda: None) -> None:
+        """Undo put: a paper that had never been here is gone with everything the home kept of it, and one that was taken
+        off the list before is off it as it was. undo puts that one's pins back."""
+        wanted, before = added.paper.id, added.before
+        self.registry.change(lambda papers: papers.without(wanted) if before is None else papers.with_paper(before))
         self.moved()
         with self.apart(wanted):
-            shutil.rmtree(self.folders.paper(wanted), ignore_errors=True)
+            if before is None:
+                shutil.rmtree(self.folders.paper(wanted), ignore_errors=True)
+                return
+            undo()
+            self._without_repository(wanted)
 
     def _add(
         self,
@@ -304,56 +312,42 @@ class PaperDesk:
     ) -> Added | CannotDo:
         """The paper of this manuscript on the list: the one that was taken off it, with its pins, or a new one. Nobody
         else's addition comes between the look and the writing."""
-        restored: list[bool] = []
-        placed: list[Paper] = []
+        placed: list[Added] = []
 
         def step(papers: Papers) -> Papers:
             """Add the paper, or refuse."""
             before = paper_of(papers, source, main if like is None else main_below_root(like.paper))
             if before is not None and not listed_no_more(before):
-                raise _Refused(
+                raise Refused(
                     CannotDo(ReasonCode("already_added"), Words("이미 목록에 있는 원고입니다: %s" % before.title))
                 )
             named = paper_id(source) if like is None else like.paper.id
             wanted = before.id if before is not None else free_id(named, self._taken(papers))
-            kept = like.paper if like is not None else before
-            # Its pins count paths from that folder, so it stays the manuscript's. An import brings pins of its own.
-            moved = before if before is not None and counts_from_elsewhere(before, source) else None
-            if moved is not None and like is not None:
-                if like.instance is None:
-                    raise _Refused(_counted_from(moved))
-                moved = None
-            paper = Paper(
-                id=wanted,
-                standing=standing,
-                source=source if moved is None or type(source) is GithubSource else moved.source,
-                main=main if moved is None else moved.main,
-                build_root=build_root if moved is None else moved.build_root,
-                title=title or (kept.title if kept is not None else Title(paper_id(source))),
-                added_by=login,
-                added_at=self.now(),
-                serve_args=kept.serve_args if kept is not None else (),
-                former=like.paper.former if like is not None else None,
-                inside=kept.inside if kept is not None else Inside("."),
-                instance=like.instance if like is not None else kept.instance if kept is not None else None,
-            )
-            if (name := self.other(paper)) is not None and (like is None or name != like.instance):
-                raise _Refused(served_by(name))
-            if type(standing) is Ready and (claimed := self.claimed(paper)) is not None:
-                raise _Refused(CannotDo(ReasonCode("claimed_elsewhere"), Words(claimed)))
             if like is not None:
-                like.settle(wanted)
-            restored.append(before is not None)
-            placed.append(paper)
+                paper = replace(like.paper, id=wanted, added_at=self.now())
+            else:
+                called = title or (Title(paper_id(source)) if before is None else before.title)
+                paper = Paper(wanted, standing, source, main, build_root, called, login, self.now())
+            if before is not None:
+                paper = _with_what_it_had(paper, before, like is not None)
+            if (name := self.other(paper)) is not None and not _came_from(paper, name, like):
+                raise Refused(served_by(name))
+            if type(standing) is Ready and (claimed := self.claimed(paper)) is not None:
+                raise Refused(CannotDo(ReasonCode("claimed_elsewhere"), Words(claimed)))
+            if like is not None:
+                like.settle(wanted, before)
+            placed.append(Added(paper, before))
             return papers.with_paper(paper)
 
         try:
             self.registry.change(step)
-        except _Refused as refused:
+        except Refused as refused:
             return refused.why
-        if not restored[0]:
-            self._new.add(placed[0].id)
-        return Added(placed[0], restored[0])
+        added = placed[0]
+        self._broken.pop(added.paper.id, None)  # what went wrong before it was taken off the list
+        if not added.restored:
+            self._new.add(added.paper.id)
+        return added
 
     # ------------------------------------------------------------ fetching
 
@@ -524,13 +518,13 @@ class PaperDesk:
 
     def _taken_in(self, wanted: PaperId, ready: Paper) -> None:
         """Put what was fetched in the place of what the paper's server has open."""
-        self.supervisor.stop(wanted)
-        try:
-            replace_checkout(self.folders, wanted, self._fresh(wanted))
-            self._put(wanted, lambda held: _fetched_into(held, ready))
-        finally:
-            if (paper := self.paper(wanted)) is not None:
-                self.supervisor.start(paper)
+        with self.supervisor.renewing(wanted):
+            try:
+                replace_checkout(self.folders, wanted, self._fresh(wanted))
+                self._put(wanted, lambda held: _fetched_into(held, ready))
+            finally:
+                if (paper := self.paper(wanted)) is not None:
+                    self.supervisor.start(paper)
 
     def _note(self, wanted: PaperId, why: CannotDo) -> None:
         """Have the list say for a while why a fetching anew came to nothing."""
@@ -543,16 +537,16 @@ class PaperDesk:
             """Mark it, if it is still on the list."""
             held = papers.named(wanted)
             if held is None or listed_no_more(held):
-                raise _Refused(GONE)
+                raise Refused(GONE)
             if not allow(held):
-                raise _Refused(
+                raise Refused(
                     CannotDo(ReasonCode("has_pins"), Words("핀이 있는 논문은 소유자만 목록에서 뺄 수 있습니다."))
                 )
             return papers.with_paper(replace(held, standing=Removed(), former=None))
 
         try:
             self.registry.change(step)
-        except _Refused as refused:
+        except Refused as refused:
             return refused.why
         self._notes.pop(wanted, None)
         self.moved()
@@ -564,6 +558,10 @@ class PaperDesk:
         if self.paper(wanted) is not None:
             return
         self.supervisor.stop(wanted)
+        self._without_repository(wanted)
+
+    def _without_repository(self, wanted: PaperId) -> None:
+        """Delete the repository the home fetched for a paper."""
         for folder in (self.folders.checkout(wanted), self._fresh(wanted)):
             shutil.rmtree(folder, ignore_errors=True)
 
@@ -632,18 +630,47 @@ class PaperDesk:
             self._broken[wanted] = Failed(why.reason, why.words)
 
 
+def _with_what_it_had(paper: Paper, before: Paper, as_it_is: bool) -> Paper:
+    """A paper that comes back, with what the list knew of it: its pins are there still, and count their paths from the
+    folder that was the manuscript's. So that one stays, whichever was chosen; where paper is put on the list as it is,
+    another folder is refused, unless it comes with pins of its own."""
+    if as_it_is:
+        if paper.origin is None and counts_from_elsewhere(before, paper.source):
+            raise Refused(_counted_from(before))
+    else:
+        paper = replace(paper, inside=before.inside)
+        if counts_from_elsewhere(before, paper.source):
+            source = paper.source if type(paper.source) is GithubSource else before.source
+            paper = replace(paper, source=source, main=before.main, build_root=before.build_root)
+    args, origin = paper.serve_args or before.serve_args, paper.origin or before.origin
+    return replace(paper, serve_args=args, origin=origin)
+
+
+def _came_from(paper: Paper, name: str, like: _Like | None) -> bool:
+    """Whether name is the instance the paper comes from, or came from: one that arrives is held by who brings it, and one
+    that was left behind has no pins of its own."""
+    origin = paper.origin
+    if origin is None or origin.name != name:
+        return False
+    return (like is not None and like.paper.origin is origin) or as_it_was(origin)
+
+
 def _fetched_into(held: Paper, ready: Paper) -> Paper:
     """held with what fetching its repository told: somebody may have changed the rest meanwhile."""
     return replace(held, source=ready.source, title=ready.title)
 
 
 def _not_fetched(error: Exception) -> CannotDo:
-    """A fetching that ended in a fault of this machine."""
+    """A fetching that ended in a fault of this machine. What the system says of it names folders, so the log has it and
+    the list does not."""
     match error:
         case OSError(errno=errno.ENOSPC):
             return CannotDo(ReasonCode("disk_full"), Words("디스크에 남은 자리가 없습니다."))
         case Exception():
-            return CannotDo(ReasonCode("clone_failed"), Words("저장소를 받지 못했습니다: %s" % error))
+            return CannotDo(
+                ReasonCode("clone_failed"),
+                Words("저장소를 둘 자리에 쓰지 못했습니다. 관리자가 서버의 기록을 확인해야 합니다."),
+            )
 
 
 def _counted_from(paper: Paper) -> CannotDo:

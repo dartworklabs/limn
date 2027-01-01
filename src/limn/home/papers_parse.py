@@ -19,9 +19,11 @@ from limn.home.values import (
     Login,
     MainFile,
     Moment,
+    Origin,
     Paper,
     PaperId,
     Papers,
+    PinsSeen,
     Port,
     Ready,
     ReasonCode,
@@ -139,6 +141,18 @@ def _former(held: object) -> Former | None:
     return Former(None if url is None else Url(url), Port(port))
 
 
+def _origin(held: object) -> Origin | None:
+    """The instance a paper came from."""
+    if held is None:
+        return None
+    if not is_object(held):
+        raise _Unusable("instance is no object")
+    state = Path(_text(held, "state"))
+    if not state.is_absolute():
+        raise _Unusable("the instance's state is not an absolute path")
+    return Origin(InstanceName(_text(held, "name")), state, PinsSeen(_text(held, "pins")))
+
+
 def _paper(held: object) -> Paper:
     """One entry of the list."""
     if not is_object(held):
@@ -165,7 +179,7 @@ def _paper(held: object) -> Paper:
             tuple(ServeArg(arg) for arg in kept),
             _former(held.get("former")),
             Inside(_path(held, "inside") if "inside" in held else "."),
-            InstanceName(_text(held, "instance")) if "instance" in held else None,
+            _origin(held.get("instance")),
             Unknown({key: value for key, value in held.items() if key not in _PAPER_FIELDS}),
         )
     except _Unusable as wrong:
@@ -218,6 +232,13 @@ def _standing_fields(standing: Standing) -> dict[str, object]:
             return {"state": "removed"}
 
 
+def _origin_fields(origin: Origin | None) -> dict[str, object]:
+    """Where a paper came from, as it is stored."""
+    if origin is None:
+        return {}
+    return {"instance": {"name": origin.name, "state": str(origin.state), "pins": origin.pins}}
+
+
 def paper_fields(paper: Paper) -> dict[str, object]:
     """A paper as it is stored."""
     return {
@@ -232,7 +253,7 @@ def paper_fields(paper: Paper) -> dict[str, object]:
         **({"serve_args": list(paper.serve_args)} if paper.serve_args else {}),
         **({"former": {"url": paper.former.url, "port": paper.former.port}} if paper.former is not None else {}),
         **({"inside": paper.inside} if paper.inside != "." else {}),
-        **({"instance": paper.instance} if paper.instance is not None else {}),
+        **_origin_fields(paper.origin),
         **paper.unknown,
     }
 
