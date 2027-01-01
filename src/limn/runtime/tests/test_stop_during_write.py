@@ -4,7 +4,6 @@ the answer that tells who asked for it.
 Run: uv run pytest -q src/limn/runtime/tests/test_stop_during_write.py
 """
 
-import contextlib
 import http.client
 import json
 import os
@@ -63,12 +62,14 @@ server.main()
 
 class Stopped(NamedTuple):
     """What a run told to stop in the middle of a deletion left: the state folder, the answer's status and body (None when
-    the connection ended without a whole one), the seconds it took to end and its exit status."""
+    the connection ended without a whole one), the seconds it took to end and its exit status. heard tells a failed check why
+    there is no answer: how the connection ended and what the server printed meanwhile."""
 
     state: Path
     answer: tuple[int, object] | None
     took: float
     status: int
+    heard: str
 
 
 def stopped_while_deleting(tmp_path: Path, name: str, **settings: str) -> Stopped:
@@ -97,16 +98,18 @@ def stopped_while_deleting(tmp_path: Path, name: str, **settings: str) -> Stoppe
             assert any(said == "writing\n" for said in run.stdout)
             asked = time.monotonic()
             run.send_signal(getattr(signal, name))
-            run.communicate(timeout=20)
+            printed, _ = run.communicate(timeout=20)
             took = time.monotonic() - asked
-            answer = None
-            with contextlib.suppress(http.client.HTTPException, OSError):
+            answer, ended = None, "answered"
+            try:
                 got = line.getresponse()
                 answer = got.status, json.loads(got.read())
+            except (http.client.HTTPException, OSError) as error:
+                ended = repr(error)
         finally:
             run.kill()
             line.close()
-    return Stopped(state, answer, took, run.returncode)
+    return Stopped(state, answer, took, run.returncode, "%s; the server printed: %s" % (ended, printed))
 
 
 @pytest.mark.parametrize(
@@ -131,6 +134,6 @@ def test_a_stop_during_a_write_sends_its_answer(tmp_path, name):
     reply has no key by which the server knows it. A deletion's answer, held back half a second here, comes whole."""
     left = stopped_while_deleting(tmp_path, name, LIMN_TEST_SLOW_ANSWER="1")
     assert (left.state / "pins.jsonl").read_text(encoding="utf-8") == ""
-    assert left.answer is not None
+    assert left.answer is not None, left.heard
     assert left.answer[0] == 200
     assert left.took < 5
