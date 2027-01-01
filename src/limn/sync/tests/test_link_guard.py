@@ -9,7 +9,7 @@ import pytest
 
 from limn.platform.git import git
 from limn.sync import run
-from limn.sync.link_service import leads_outside
+from limn.sync.link_service import Confined, lands_at, leads_astray
 from limn.sync.rules import Pulled, PullSkipped
 
 PAPER = Path("a/paper")
@@ -50,7 +50,12 @@ def relink(origin: Path, links: dict[str, str]) -> str:
     return in_git(origin, "rev-parse", "HEAD")
 
 
-OUTSIDE = [
+def paper_of(checkout: Path) -> Confined:
+    """The paper of checkout as the server of a home registered it."""
+    return Confined(checkout / PAPER, (checkout / PAPER, checkout / PAPER / "main.tex"))
+
+
+ASTRAY = [
     {"a": "../.."},
     {"a": "/etc"},
     {"a/paper": "../../secret"},
@@ -60,43 +65,86 @@ OUTSIDE = [
     {"a": ".git"},
     {"a": ".GIT"},
     {"a": "b/../../x", "b/keep": "y"},
+    {"a/paper": "../build/../../secret"},  # through a folder that only this disk has
+    {"a/paper/main.tex": "../build/../paper/other.tex", "a/paper/other.tex": "x"},  # or a link of it, leading anywhere
+    {"a/paper": "../v2", "a/v2/main.tex": "x"},  # within the repository, but the server opens what it registered
+    {"a/paper/main.tex": "../shared.tex", "a/shared.tex": "x"},
 ]
 
 
-@pytest.mark.parametrize("links", OUTSIDE)
+@pytest.mark.parametrize("links", ASTRAY)
 def test_a_commit_that_leads_the_manuscript_away_is_not_taken(
     origin: Path, tmp_path: Path, links: dict[str, str]
 ) -> None:
     """The checkout stays as it was. A server of its own takes it as before."""
     checkout = tmp_path / "checkout"
-    confined = (checkout, checkout / PAPER, checkout / PAPER / "main.tex")
-    relink(origin, links)
-    refused = run.pull(checkout, main_only=True, git=git, confined=confined)
+    (checkout / "a" / "build").mkdir()
+    commit = relink(origin, links)
+    assert "a/paper/main.tex" in links or leads_astray(git, str(origin), commit, Confined(origin / PAPER))
+    refused = run.pull(checkout, main_only=True, git=git, confined=paper_of(checkout))
     assert type(refused) is PullSkipped and refused.reason == "leads_outside"
     assert (checkout / PAPER / "main.tex").read_text(encoding="utf-8") == "one\n"
     assert not (checkout / "a").is_symlink()
+    (checkout / "a" / "build").rmdir()
     assert type(run.pull(checkout, main_only=True, git=git)) is Pulled
 
 
 @pytest.mark.parametrize(
     "links",
-    [{"a": "b", "b/paper/main.tex": "../../c/main.tex", "c/main.tex": "x"}, {"elsewhere": "/etc"}, {"a/figs": "../b"}],
+    [{"elsewhere": "/etc"}, {"a/figs": "../b"}, {"a/paper/main.tex": "body/../body.tex", "a/paper/body/x": "y"}],
 )
-def test_links_inside_the_repository_and_beside_the_manuscript_are_taken(
-    origin: Path, tmp_path: Path, links: dict[str, str]
-) -> None:
+def test_links_beside_and_within_the_manuscript_are_taken(origin: Path, tmp_path: Path, links: dict[str, str]) -> None:
     """Only where the manuscript itself leads matters here; a build leaves the other links out."""
-    checkout = tmp_path / "checkout"
     relink(origin, links)
-    taken = run.pull(checkout, main_only=True, git=git, confined=(checkout / PAPER, checkout / PAPER / "main.tex"))
-    assert type(taken) is Pulled
+    checkout = tmp_path / "checkout"
+    assert type(run.pull(checkout, main_only=True, git=git, confined=paper_of(checkout))) is Pulled
 
 
-def test_what_git_cannot_say_counts_as_outside(origin: Path) -> None:
-    """A commit that is not there, and a link whose name is no UTF-8."""
-    assert leads_outside(git, str(origin), "0" * 40, PAPER)
+def test_a_paper_that_is_the_whole_repository_may_move_its_folders(origin: Path, tmp_path: Path) -> None:
+    """The document's folder is found in another place of the same manuscript."""
+    checkout = tmp_path / "checkout"
+    relink(origin, {"a": "b", "b/paper/main.tex": "../../c/main.tex", "c/main.tex": "x"})
+    whole = Confined(checkout, paper_of(checkout).within)
+    assert type(run.pull(checkout, main_only=True, git=git, confined=whole)) is Pulled
+
+
+def test_a_paper_whose_manuscript_is_gone_is_pulled(origin: Path, tmp_path: Path) -> None:
+    """A folder that a commit does not have leads nowhere else."""
+    shutil.rmtree(origin / "a")
+    relink(origin, {"kept": "x"})
+    checkout = tmp_path / "checkout"
+    assert type(run.pull(checkout, main_only=True, git=git, confined=paper_of(checkout))) is Pulled
+
+
+def test_a_paper_that_was_led_away_is_pulled_in_its_own_repository(origin: Path, tmp_path: Path) -> None:
+    """Somebody pulled the link by hand. The other paper's repository stays where it is, and the commit that takes the
+    link away comes in."""
+    checkout, other = tmp_path / "checkout", tmp_path / "other"
+    in_git(tmp_path, "clone", "-q", str(origin), "elsewhere")
+    in_git(tmp_path, "clone", "-q", str(tmp_path / "elsewhere"), "other")
+    (tmp_path / "elsewhere" / "new.tex").write_text("new", encoding="utf-8")
+    in_git(tmp_path / "elsewhere", "add", ".")
+    in_git(tmp_path / "elsewhere", "commit", "-q", "-m", "new")
+    relink(origin, {"a/paper": "../../other/a/paper"})
+    in_git(checkout, "pull", "-q", "--ff-only")
+    before = in_git(other, "rev-parse", "HEAD")
+    (origin / PAPER).unlink()
+    (origin / PAPER).mkdir()
+    (origin / PAPER / "main.tex").write_text("two\n", encoding="utf-8")
+    in_git(origin, "add", "-A")
+    in_git(origin, "commit", "-q", "-m", "fixed")
+    assert type(run.pull(checkout / PAPER, main_only=True, git=git, confined=paper_of(checkout))) is Pulled
+    assert in_git(other, "rev-parse", "HEAD") == before
+    assert (checkout / PAPER / "main.tex").read_text(encoding="utf-8") == "two\n"
+
+
+def test_what_git_cannot_say_counts_as_astray(origin: Path) -> None:
+    """A commit that is not there, a link whose name is no UTF-8, and a manuscript of another repository."""
+    assert lands_at(git, str(origin), "0" * 40, PAPER) is None
+    assert lands_at(git, str(origin), "HEAD", PAPER) == PAPER.parts
+    assert leads_astray(git, str(origin), "HEAD", Confined(origin.parent / "checkout" / PAPER))
     shutil.rmtree(origin / "a")
     os.symlink(b"\xff", bytes(origin / "a"))
     in_git(origin, "add", "-A")
     in_git(origin, "commit", "-q", "-m", "bytes")
-    assert leads_outside(git, str(origin), "HEAD", PAPER)
+    assert lands_at(git, str(origin), "HEAD", PAPER) is None

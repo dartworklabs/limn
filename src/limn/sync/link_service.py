@@ -1,8 +1,12 @@
 """Where a path of a commit leads before it is checked out (docs/handbook/build-sync.md §pull 단계)."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+
+from limn.platform.files import unlinked_prefix
+from limn.platform.text import same_name
 
 LINK = "120000"  # the mode git gives a symbolic link
 LINKS_MOST = 40  # followed for one path, as many as the system follows
@@ -16,10 +20,24 @@ class Git(Protocol):
         ...
 
 
-def leads_outside(git: Git, root: str, commit: str, path: Path) -> bool:
-    """Whether path, below the repository at root, would lead out of it or into its .git once commit is checked out. The
-    links of the commit are followed as the system will follow them. What git cannot say counts as outside; a path that
-    the commit does not have leads nowhere."""
+@dataclass(frozen=True)
+class Confined:
+    """What a pull may not lead elsewhere: the folder of a manuscript, as it was registered, without links, and the
+    places within it that are read and built."""
+
+    manuscript: Path
+    within: Sequence[Path] = ()
+
+    def start(self) -> Path:
+        """The folder to ask git from: the manuscript, or the last folder before a link that has taken its place."""
+        return unlinked_prefix(self.manuscript)
+
+
+def lands_at(git: Git, root: str, commit: str, path: Path) -> tuple[str, ...] | None:
+    """Where path, below the repository at root, leads once commit is checked out, below root too: the links of the
+    commit are followed as the system will follow them. None when that is out of the repository or into its .git, when
+    git cannot say, and when a link goes on upwards from a folder that the commit does not have: one may stand on this
+    disk. Any other path that the commit does not have stays where it is."""
     waiting, at, links = list(reversed(path.parts)), list[str](), 0
     while waiting:
         part = waiting.pop()
@@ -27,17 +45,15 @@ def leads_outside(git: Git, root: str, commit: str, path: Path) -> bool:
             continue
         if part == "..":
             if not at:
-                return True
+                return None
             at.pop()
             continue
         if part.casefold() == ".git":
-            return True
+            return None
         name = "/".join((*at, part))
         rc, listed, _ = git(["-C", root, "--literal-pathspecs", "ls-tree", "-z", commit, "--", name], root)
-        if rc != 0:
-            return True
-        if not listed:
-            return False
+        if rc != 0 or (not listed and ".." in waiting):
+            return None
         if listed.partition(" ")[0] != LINK:
             at.append(part)
             continue
@@ -45,12 +61,24 @@ def leads_outside(git: Git, root: str, commit: str, path: Path) -> bool:
         rc, target, _ = git(["-C", root, "cat-file", "blob", "%s:%s" % (commit, name)], root)
         # git's words are read as UTF-8: a name that is not cannot be followed
         if rc != 0 or links > LINKS_MOST or target.startswith("/") or "\ufffd" in target:
-            return True
+            return None
         waiting += reversed(target.split("/"))
+    return tuple(at)
+
+
+def leads_astray(git: Git, root: str, commit: str, confined: Confined) -> bool:
+    """Whether commit, checked out in the repository at root, would make of the manuscript's folder a link to another
+    place, or lead one of the places within it out of it: what the paper's server would then no longer open
+    (limn.runtime.documents.Doc.strays). So does a manuscript that is not in this repository at all."""
+    above = (confined.manuscript, *confined.manuscript.parents)
+    top = next((at for at in above if same_name(str(at), root)), None)  # git on macOS spells the path composed
+    if top is None:
+        return True
+    own = confined.manuscript.relative_to(top)
+    if lands_at(git, root, commit, own) != own.parts:
+        return True
+    for path in confined.within:
+        place = lands_at(git, root, commit, path.relative_to(top)) if path.is_relative_to(top) else None
+        if place is None or place[: len(own.parts)] != own.parts:
+            return True
     return False
-
-
-def any_leads_outside(git: Git, root: str, commit: str, paths: Iterable[Path]) -> bool:
-    """Whether one of these paths of the machine does (leads_outside); one outside the repository is not the commit's to
-    move."""
-    return any(leads_outside(git, root, commit, path.relative_to(root)) for path in paths if path.is_relative_to(root))

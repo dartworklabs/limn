@@ -44,6 +44,8 @@ class PinMaintenance:
     # One more reason for watch to run a pass with no file changed: work before_lock held back is due now (the lag list
     # a pair computes at most every 15 seconds, limn.pins.pairing.service.PairService.lag_due).
     due: Callable[[], bool] = lambda: False
+    # While this says so no pass is run: the pins stay as they are, and the next check after it ends runs one.
+    held_back: Callable[[], bool] = lambda: False
     _running: threading.Lock = field(default_factory=threading.Lock)
     _observed: dict[Path, tuple[int, int, int] | None] = field(default_factory=dict)
     _completed: float = 0.0
@@ -61,7 +63,7 @@ class PinMaintenance:
         The JSONL stamp discovers pins added by POST without reading that file on idle ticks.
         """
         require_writer()
-        if not self._running.acquire(blocking=False):
+        if self.held_back() or not self._running.acquire(blocking=False):
             return
         try:
             early = {path: signature(path) for path in {*self._observed, *self.before_lock_files()}}

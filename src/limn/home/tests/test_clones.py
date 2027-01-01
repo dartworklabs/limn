@@ -57,6 +57,16 @@ def test_an_address_without_its_ending_is_found(tmp_path: Path) -> None:
     assert found is not None and "example/heat" in found
 
 
+def test_a_file_address_is_read_as_git_reads_it(tmp_path: Path) -> None:
+    """With its signs written as numbers; a plain path is taken as it stands."""
+    clone(tmp_path / "my paper", "https://github.com/example/heat")
+    clone(tmp_path / "my%20paper", "https://github.com/example/other")
+    by_address = repositories_at(clone(tmp_path / "one", "file://%s/my%%20paper" % tmp_path))
+    by_path = repositories_at(clone(tmp_path / "two", "%s/my%%20paper" % tmp_path))
+    assert by_address is not None and "example/heat" in by_address and "example/other" not in by_address
+    assert by_path is not None and "example/other" in by_path and "example/heat" not in by_path
+
+
 def test_more_clones_than_are_followed_and_links_in_a_circle_are_told_from_none(tmp_path: Path) -> None:
     """Whose files they are is then not known."""
     last = clone(tmp_path / "0", "https://github.com/example/heat")

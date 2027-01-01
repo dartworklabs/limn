@@ -329,6 +329,20 @@ class WhatIsRememberedIsNotPermission(unittest.TestCase):
         self.swap_for_a_link_out()
         self.assertIsNone(Locations(self.root, self.state).file(str(self.main), None, None))
 
+    def test_a_root_that_is_not_where_it_was_registered_holds_no_file(self):
+        """A home's manuscript whose folder became a link: what it leads to is another paper's."""
+        there = self.root.resolve()
+        self.assertIsNotNone(Locations(self.root, self.state, there).file(str(self.main), None, None))
+        aside = self.root.with_name("aside")
+        self.root.rename(aside)
+        try:
+            self.root.symlink_to(aside)
+            self.assertIsNone(Locations(self.root, self.state, there).file(str(self.main), None, None))
+            self.assertIsNotNone(Locations(self.root, self.state).file(str(self.main), None, None))
+        finally:
+            self.root.unlink()
+            aside.rename(self.root)
+
     def test_a_remembered_location_reads_nothing_through_a_link_put_in_its_place(self):
         """Within one computation the place is remembered, but the read is checked at the read: after the file is
         replaced by a link out of the tree, the remembered location's handle gives no line of the outside file."""

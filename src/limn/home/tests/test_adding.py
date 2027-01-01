@@ -265,6 +265,21 @@ def test_a_repository_that_was_renamed_into_a_hidden_one_is_not_fetched(home: Be
     assert settled(home, add(home, "notes/main.tex", ALICE)["paper"]["id"])["state"] == "ready"
 
 
+def test_a_first_fetching_waits_for_github_to_say_the_name(home: Bench, github: FakeGithub) -> None:
+    """git still follows an old name. Nobody gets the files by it, so that the answer tells nobody of a hidden paper; a
+    paper that is there already is fetched anew by the name it has."""
+    listed(home)
+    there = connected(home)
+    github.down = 502
+    home.post("/api/papers/%s/refetch" % there)
+    until(lambda: not home.home.desk.busy())
+    assert home.line(there)["sync"] is None and home.line(there)["answering"]
+    for login in (ALICE, BOB):
+        failed = settled(home, add(home, "notes/main.tex", login)["paper"]["id"])
+        assert (failed["state"], failed["reason"]) == ("failed", "github_unreachable"), login
+        home.home.desk.forget(Added(next(one for one in home.home.desk.listed() if one.id == failed["id"]), None))
+
+
 @pytest.mark.parametrize("place", ["paper", "paper/main.tex", ".git"])
 def test_a_repository_whose_manuscript_is_a_link_out_of_it_is_not_opened(
     home: Bench, github: FakeGithub, place: str

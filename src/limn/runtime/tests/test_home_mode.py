@@ -314,6 +314,29 @@ class PaperServer(Started):
                 (self.folder / "was").rename(place)
         self.assertEqual(self.call("GET", "/api/meta", home_headers(ALICE))[0], 200)
 
+    def test_the_pins_of_a_manuscript_that_was_led_away_stay_as_they_are(self) -> None:
+        """The upkeep looks for a pin's words by itself, with nobody asking. What it finds in another paper would be kept
+        in the pin and shown once the link is gone."""
+        whole, secret = self.folder / "m", self.folder / "secret2"
+        secret.mkdir()
+        (secret / "paper.typ").write_text("= Heat pumps\n\nNew first line.\n\nText of a secret.\n", encoding="utf-8")
+        pin = {"file": "paper.typ", "lo": 3, "hi": 3, "page": 1, "note": "stay"}
+        self.assertEqual(self.call("POST", "/api/pin", home_headers(ALICE), pin)[0], 200)
+        time.sleep(2.5)  # the upkeep has looked at the pin once
+        pins, listing = self.folder / "state" / "pins.jsonl", self.folder / "state" / "pins.md"
+        before = pins.read_text(encoding="utf-8")
+        whole.rename(self.folder / "was")
+        whole.symlink_to(secret)
+        try:
+            time.sleep(5)
+            self.assertEqual(pins.read_text(encoding="utf-8"), before)
+            self.assertNotIn("secret", listing.read_text(encoding="utf-8"))
+        finally:
+            whole.unlink()
+            (self.folder / "was").rename(whole)
+        self.assertEqual(self.call("GET", "/api/pins", home_headers(ALICE))[0], 200)
+        self.assertNotIn("secret", pins.read_text(encoding="utf-8"))
+
     def test_an_agent_is_named_by_its_person_and_its_machine(self) -> None:
         """A pin made with a connected person's token says whose agent made it."""
         pin = {"file": "paper.typ", "lo": 1, "hi": 1, "page": 1, "note": "n"}

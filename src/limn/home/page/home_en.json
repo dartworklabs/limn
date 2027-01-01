@@ -211,7 +211,7 @@
   "reason:folder_not_allowed": "That folder is not one this server allows.",
   "reason:claimed_elsewhere": "Another Limn server already looks after this manuscript.",
   "reason:build_failed": "The PDF didn't build. Check the manuscript and try again.",
-  "reason:leads_outside": "A link in the repository leads the manuscript folder out of it. Fix the link in the repository.",
+  "reason:leads_outside": "A link in the repository leads the manuscript folder elsewhere. Fix the link in the repository. For a folder of the server, then run git pull in it and start the paper again.",
   "reason:diverged": "The repository's history was rewritten, so new commits can't be taken. Fetch it again.",
   "reason:crashed": "This paper's server has stopped.",
   "reason:cannot_start": "This paper's server can't be started. Tell the administrator.",

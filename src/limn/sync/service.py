@@ -11,6 +11,7 @@ from typing import Literal
 
 from limn.runtime.documents import Doc
 from limn.sync import run
+from limn.sync.link_service import Confined
 from limn.sync.rules import MAIN, Followed, Status, deferred
 
 # The most a close waits for its document's files before it is written (refresh_watched): the pull, a round in flight
@@ -51,7 +52,7 @@ class SyncContext:
     build_timeout: float = 0.0
     command_due: Callable[[Doc], bool] = lambda doc: False
     worth_building: Callable[[Doc], bool] = lambda doc: True
-    confined: Sequence[Path] = ()  # the paths that no pull may lead out of the repository (run.pull)
+    confined: Confined | None = None  # what no pull may lead elsewhere (run.pull)
     followed: Followed = MAIN  # the branch the watch and a close fast-forward
 
 
@@ -173,6 +174,10 @@ class SyncService:
         """Keep checking remote main until this run stops, with a long fetch after a round that had no time for its own
         (run.fetch_ahead)."""
         c = self.context()
-        c.watch.watch(
-            stop, run.SYNC_EVERY_S, self.once, c.stamp, lambda: run.fetch_ahead(c.manuscript, c.git_until, stop)
-        )
+
+        def ahead() -> bool:
+            """The long fetch, in the repository that the pulls are for."""
+            here = c.manuscript if c.confined is None else c.confined.start()
+            return run.fetch_ahead(here, c.git_until, stop)
+
+        c.watch.watch(stop, run.SYNC_EVERY_S, self.once, c.stamp, ahead)

@@ -190,7 +190,7 @@
 - **토큰이 볼 수 있는 저장소가 곧 `editor`가 연결할 수 있는 범위다.** 제한한 논문의 저장소는 그 논문을 볼 수 없는 `editor`에게 나오지 않는다. 그래서 넣을 때 그 목록을 30개까지 보이고 확인을 받는다. 토큰을 표준 입력으로 넘기면 물을 수 없으므로 `--yes`가 있어야 넣는다. 범위는 GitHub에서 토큰을 만들 때 좁힌다.
 - 값은 물어보거나 표준 입력으로만 받는다. 홈의 데이터 폴더에 `0600`(`github.json`)으로 두고 인자·Git 설정·로그·응답·백업에 내지 않는다.
 - Git에는 도우미로 건넨다. 계정에 설정된 다른 도우미를 모두 비우고 Limn의 도우미만 부르며, 그 도우미는 `https://github.com`에만 답한다.
-- 저장소 이름이 바뀌어도 번호로 알아본다.
+- 저장소 이름이 바뀌어도 번호로 알아본다. 처음 받을 때 GitHub이 지금 이름을 답하지 않으면 받지 않는다(`github_unreachable`). 제한한 논문과 같은 저장소인지를 그 이름으로 알기 때문이고, 답이 사람마다 다르면 숨긴 논문이 드러나므로 누구에게나 같다.
 - 홈은 GitHub에 쓰지 않는다. 서브모듈과 Git LFS 파일은 받지 않는다. LFS 필터는 이 계정에 설정되어 있어도 돌지 않는다.
 
 ## 빌드 격리
@@ -199,7 +199,7 @@
 
 - LaTeX 빌드와 PDF 도구와 HWP·Word 도구는 **컨테이너에서만** 돈다. 네트워크와 홈 폴더가 없고 빌드 사본만 본다. 컨테이너를 쓸 수 없으면 격리 없이 빌드하지 않고 거절한다.
 - 빌드 사본에는 `.git`이 없고, 빌드 폴더 밖을 가리키는 링크도 없다.
-- **원고 폴더 자체가 링크로 바뀌어도 따라가지 않는다.** 저장소에 올릴 수 있는 사람은 원고 폴더, 빌드 폴더, 주 파일의 자리에 링크를 넣을 수 있고, 홈의 계정은 그 링크로 다른 논문과 토큰까지 읽을 수 있다. 그래서 새 커밋은 당기기 전에 그 자리들이 저장소 안에 남는지 커밋만 보고 확인하고(`leads_outside`, [build-sync.md](build-sync.md) §pull 단계), 빌드는 사본을 만들기 직전에, 논문 서버는 요청마다 지금 자리가 등록한 원고 안인지 본다(`Doc.strays`, `503` `manuscript_strays`). 처음 받은 저장소와 서버를 켤 때의 폴더도 홈이 같은 눈으로 본다(`manuscript_service.led_away`). 저장소 안의 다른 자리를 가리키는 링크는 괜찮다. 저장소의 `.git`은 원고로 치지 않는다.
+- **원고 폴더 자체가 링크로 바뀌어도 따라가지 않는다.** 저장소에 올릴 수 있는 사람은 원고 폴더, 빌드 폴더, 주 파일의 자리에 링크를 넣을 수 있고, 홈의 계정은 그 링크로 다른 논문과 토큰까지 읽을 수 있다. 그래서 새 커밋은 당기기 전에 원고 폴더가 제자리에, 나머지가 그 안에 남는지 커밋만 보고 확인하고(`leads_outside`, [build-sync.md](build-sync.md) §pull 단계), 빌드는 사본을 만들기 직전에, 논문 서버는 요청마다 지금 자리가 등록한 원고 안인지 본다(`Doc.strays`, `503` `manuscript_strays`). 요청 없이 도는 핀 정리도 그동안 쉰다(`PinCommands.led_astray`). 링크가 가리키는 파일에서 핀의 문장을 찾으면 그 글이 핀에 남기 때문이다. 처음 받은 저장소와 서버를 켤 때의 폴더도 홈이 같은 눈으로 본다(`manuscript_service.led_away`). 저장소 안의 다른 자리를 가리키는 원고 폴더는 추가할 때와 서버를 켤 때만 받는다. 켠 뒤에 그렇게 바뀌면 등록한 자리가 아니므로 당기지 않는다. 저장소에서 링크가 사라지면 켜져 있는 논문은 스스로 당겨 다시 열린다. 멈춘 논문은 서버 폴더에서 `git pull`을 한 뒤 다시 시작한다. 저장소의 `.git`은 원고로 치지 않는다.
 - Typst는 전용 컴파일러가 사본의 파일만 읽는다.
 - 비교 PDF는 단독 서버처럼 `bwrap` 안에서 만든다. `bwrap`이 없으면 그 기능만 쉰다.
 - 서버에 따로 깐 글꼴과 `.sty`는 보이지 않는다. 그런 원고는 필요한 파일을 저장소에 넣는다.
@@ -369,7 +369,7 @@ limn url papers                                   # 사람들이 여는 주소
 | 요청 | `400` `bad_field`, `404` `no_such_paper`(없거나 볼 수 없는 논문)·`not_found`(그 밖의 없는 것), `409` `busy`, `413` `body_too_large`, `500` `internal`. 그 밖의 요청 경계 코드는 [api.md](api.md) §오류 응답과 같다 |
 | 추가 | `404` `repository_not_found`·`main_not_found`, `403` `folder_not_allowed`, `409` `already_added`·`claimed_elsewhere`·`another_folder`, `507` `disk_full` |
 | GitHub | `502` `github_unreachable`, `token_missing`·`token_expired`·`clone_failed`·`clone_timeout` |
-| 새 커밋 | `diverged`·`sync_blocked`·`leads_outside`(링크가 원고 폴더를 저장소 밖으로 돌린다. 추가할 때와 서버를 켤 때도 쓴다) |
+| 새 커밋 | `diverged`·`sync_blocked`·`leads_outside`(링크가 원고 폴더를 다른 곳으로 돌린다. 추가할 때와 서버를 켤 때도 쓴다) |
 | 논문 서버 | `503` `starting`·`crashed`·`cannot_start`, `build_failed`. 다른 서버가 맡은 원고면 여기서도 `claimed_elsewhere`이고 `503`이다 |
 | 빼기 | `403` `has_pins` |
 | 사람·그룹 | `400` `bad_login`·`role_not_settable`, `409` `already_member`·`not_a_member`·`last_owner`·`people_unreadable`·`name_taken` |

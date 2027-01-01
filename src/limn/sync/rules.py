@@ -50,7 +50,7 @@ class UpToDate:
 class PullSkipped:
     """The pull stopped before changing anything, for a reason of the checkout: not a repository, no upstream (or one the
     remote no longer has), not on a main that follows a remote's main (not_main, the watch only), a dirty tree, a
-    history that cannot fast-forward, or a new commit whose link leads the manuscript out of its repository
+    history that cannot fast-forward, or a new commit whose link leads the manuscript elsewhere
     (leads_outside, a home's papers only). head is HEAD as it stays (None for not_git, or when HEAD is unreadable). said is what git said about it (git_words), for the server's log alone."""
 
     reason: SkipReason

@@ -310,6 +310,7 @@ def assemble_pins(
         before_lock=before_lock,
         before_lock_files=commands.pairs.watched,
         due=commands.pairs.lag_due,
+        held_back=commands.led_astray,
     )
     startup = PinStartup(commands.init_seq, render, maintenance.run, maintenance.watch, learn_record_folders)
     counts = PinCountQueries(

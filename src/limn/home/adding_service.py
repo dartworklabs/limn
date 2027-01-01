@@ -430,9 +430,13 @@ class PaperDesk:
                 return paper
             case GithubSource() as source:
                 pass
-        repository = self._current(source)
-        if repository is not None:
-            source = replace(source, name=repository.name, branch=repository.branch)
+        first = not self.folders.checkout(paper.id).exists() and paper.origin is None
+        match self._current(source):
+            case GithubSource() as now:
+                source = now
+            case CannotDo() as why:
+                if first:  # whose files it holds goes by its name, which may be an old one
+                    return why
         fresh = self._fresh(paper.id)
         with self._slots:
             if self._ending.is_set():
@@ -442,7 +446,7 @@ class PaperDesk:
                     return self._why_not(source, why)
                 case Cloned():
                     pass
-        if self._became_hidden(paper, source):
+        if first and self._became_hidden(paper, source):
             shutil.rmtree(fresh, ignore_errors=True)
             return MISSING
         found = None if led_away(fresh / paper.inside) else manuscript_at(fresh / paper.inside, paper.main)
@@ -462,14 +466,13 @@ class PaperDesk:
 
     def _became_hidden(self, paper: Paper, source: GithubSource) -> bool:
         """Whether the repository, by the name that GitHub has only now told, holds the files of another paper that who
-        added this one may not see. It was added by an older name, which said nothing of that."""
+        added this one may not see. It was added by an older name, which said nothing of that. One fetched before is not
+        asked about: they have read it already, or its administrator brought it."""
         match paper.source:
             case GithubSource(name=name) if name.lower() != source.name.lower():
                 pass
             case GithubSource() | FolderSource():
                 return False
-        if self.folders.checkout(paper.id).exists() or paper.origin is not None:
-            return False  # they have read it already, or its administrator brought it
         return self.readers.closed(self.registry.now().without(paper.id), source, self.sight_of(paper.added_by))
 
     def claimed_in(self, paper: Paper, checkout: Path) -> str | None:
@@ -477,14 +480,14 @@ class PaperDesk:
         before it takes its place."""
         return self.claimed(replace(paper, source=FolderSource(checkout, False)))
 
-    def _current(self, source: GithubSource) -> GithubSource | None:
-        """The repository as GitHub names it now: it may have been renamed."""
+    def _current(self, source: GithubSource) -> GithubSource | CannotDo:
+        """The repository as GitHub names it now: it may have been renamed. Or why GitHub does not say."""
         token = self.catalogue.token_for(source)
         if token is None:
-            return None
+            return MISSING
         match self.catalogue.github.repository(token, source.number):
-            case CannotDo():
-                return None
+            case CannotDo() as why:
+                return why
             case Repository() as repository:
                 return GithubSource(repository.number, repository.name, repository.branch)
 

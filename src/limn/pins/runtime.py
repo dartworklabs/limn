@@ -502,8 +502,8 @@ class PinCommands:
         """A fresh view of where the pins' files are, over this instance's manuscript root and state folder read now,
         for one computation: every answer taken from the returned value judges each file once (PinPlaces). The caller
         drops it when that computation ends - a listing, a rendering, a re-sync, a maintenance pass - so the next
-        one judges the tree as it is then."""
-        at = Locations(self.C.src, self.C.state)
+        one judges the tree as it is then. A home's paper whose manuscript leads elsewhere now has no pin anywhere."""
+        at = Locations(self.C.src, self.C.state, None if self.C.home is None else self.docs[0].registered_manuscript)
         return PinPlaces(
             at, self.pin_doc_key, self.doc_by_key, self.doc_est_context, self.missing, self.moved, self.build_view
         )
@@ -539,6 +539,11 @@ class PinCommands:
         recall((at for pin, file in files if (at := places.matched_pin(pin, file)) is not None), self.RT.pin_copies)
         self.missing.look(file for _, file in files)
         self.moved.look(text for pin, file in files if (text := places.pinned_text(pin, file)) is not None)
+
+    def led_astray(self) -> bool:
+        """Whether this is a home's paper and one of its documents leads elsewhere now than it did at startup
+        (limn.runtime.documents.Doc.strays): another paper's files may be there."""
+        return self.C.home is not None and any(doc.strays() for doc in self.docs)
 
     def maintenance_files(self) -> set[Path]:
         """Find sources of pins in served documents and their main files using metadata only.

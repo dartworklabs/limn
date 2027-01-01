@@ -671,7 +671,7 @@
  "로 결과를 봅니다. 보던 쪽과 쓰던 메모는 그대로 남습니다.": " to see the result. The page you were viewing and the note you were writing stay as they were.",
  "로 바꿨습니다": "changed to",
  "로컬 main과 원격 main이 갈라졌습니다": "Local main and remote main have diverged",
- "새 커밋의 링크가 원고 폴더를 저장소 밖으로 돌려놓습니다": "A link in the new commits leads the manuscript folder out of the repository",
+ "새 커밋의 링크가 원고 폴더를 다른 곳으로 돌려놓습니다": "A link in the new commits leads the manuscript folder elsewhere",
  "로컬 수정 상태를 읽지 못했습니다": "Couldn't read the local edit status",
  "로컬/에이전트": "Local/agent",
  "로컬에 커밋되지 않은 수정이 있습니다": "There are uncommitted local edits",

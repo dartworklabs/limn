@@ -15,7 +15,7 @@ Json = dict[str, object]
 NOT_FOLLOWED: Mapping[str, tuple[str, str]] = {
     "leads_outside": (
         "leads_outside",
-        "새 커밋의 링크가 원고 폴더를 저장소 밖으로 돌려놓아 가져오지 않았습니다. 저장소의 링크를 고치세요.",
+        "새 커밋의 링크가 원고 폴더를 다른 곳으로 돌려놓아 가져오지 않았습니다. 저장소의 링크를 고치세요.",
     ),
     "diverged": ("diverged", "저장소의 이력이 바뀌어 새 내용을 가져올 수 없습니다. 다시 받으세요."),
     "fetch_failed": ("github_unreachable", "GitHub에서 새 내용을 확인하지 못하고 있습니다."),

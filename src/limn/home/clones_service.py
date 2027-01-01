@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 from limn.platform.git import read_git
 
@@ -64,7 +65,7 @@ def _here(addresses: tuple[str, ...], top: Path) -> Iterator[Path]:
     """The folders of this machine among the addresses; top is the clone's own. git finds /srv/paper.git by /srv/paper
     too."""
     for address in addresses:
-        path = address.removeprefix("file://")
+        path = unquote(address.removeprefix("file://")) if address.startswith("file://") else address
         if path.startswith(("/", "./", "../")):
             place = (top / path).resolve()
             yield place if place.exists() else place.with_name(place.name + ".git")

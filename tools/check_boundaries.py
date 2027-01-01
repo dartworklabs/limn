@@ -101,6 +101,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "ScopeCache",
         "assemble_revisions",
         "MAIN",
+        "Confined",
         "Followed",
         "PullShare",
         "SyncContext",

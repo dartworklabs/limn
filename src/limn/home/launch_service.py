@@ -18,7 +18,11 @@ SOCKET_PATH_MAX = 100  # what every system takes of a unix socket's address (104
 BODY = "본문"  # a single document's name, as a server of its own calls it
 
 LED_AWAY = CannotDo(
-    ReasonCode("leads_outside"), Words("원고 폴더가 저장소 밖을 가리키는 링크입니다. 저장소의 링크를 고치세요.")
+    ReasonCode("leads_outside"),
+    Words(
+        "원고 폴더가 저장소 밖을 가리키는 링크입니다. 저장소의 링크를 고치세요."
+        " 서버 폴더의 논문은 고친 뒤 그 폴더에서 git pull을 하고 다시 시작하세요."
+    ),
 )
 
 Command = Callable[..., tuple[str, ...]]

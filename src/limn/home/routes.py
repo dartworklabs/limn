@@ -275,7 +275,8 @@ class HomeAnswers:
         nobody ever looked through."""
         number = accepted(asked_repository(asked.query))
         source = self._repository(number)
-        there = self.parts.catalogue.known(number) is not None and not self._closed(source, asked)
+        closed = self._closed(source, asked)  # asked of any number: the time it takes tells nobody which one is there
+        there = self.parts.catalogue.known(number) is not None and not closed
         searched = self.parts.catalogue.searched(number) if there else Searched()
         found = searched.found
         return json_reply(

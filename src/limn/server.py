@@ -107,7 +107,7 @@ from limn.security.access import (
 from limn.security.application import SecurityApplication
 from limn.security.audit import audit_action
 from limn.security.http import AccessFacts, AccessWiring, TailnetDirectoryView, tailnet_rows
-from limn.sync import MAIN, Followed, PullShare, SyncContext, SyncSubsystem, SyncWatch, assemble_sync
+from limn.sync import MAIN, Confined, Followed, PullShare, SyncContext, SyncSubsystem, SyncWatch, assemble_sync
 from limn.viewer import (
     ServedViewer,
     assemble_viewer,
@@ -415,7 +415,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
             writing=resources().writing_checkout,
             build_timeout=settings().timeout,
             followed=followed_branch(settings()),
-            confined=() if settings().home is None else confined_paths(settings(), docs),
+            confined=None if settings().home is None else confined(settings(), docs),
         )
     )
     documents_subsystem = assemble_documents(
@@ -534,9 +534,9 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
     return ServerAssembly(environment, pins, builds, collaboration, documents_subsystem, revisions, sync, security, web)
 
 
-def confined_paths(config: RunConfig, docs: Sequence[Doc]) -> tuple[Path, ...]:
+def confined(config: RunConfig, docs: Sequence[Doc]) -> Confined:
     """What a pull of a home's paper may not lead elsewhere: the manuscript, and each document's folder and main file."""
-    return (config.src, *(path for doc in docs for path in (doc.src, doc.main)))
+    return Confined(config.src, tuple(path for doc in docs for path in (doc.src, doc.main)))
 
 
 def followed_branch(config: RunConfig) -> Followed:

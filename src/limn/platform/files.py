@@ -530,6 +530,22 @@ def tree_bounds(root: Path, state: Path) -> TreeBounds | None:
     return bounds
 
 
+def unlinked_prefix(folder: Path) -> Path:
+    """The deepest folder on the way from the file system root down to folder (absolute) that is reached without
+    passing a symlink: folder itself while each of its folders is a directory and none is a link, else the last folder
+    before the first one that is a link, is missing or is not a directory. Reads metadata only (lstat)."""
+    at = Path(folder.anchor)
+    for part in folder.relative_to(folder.anchor).parts:
+        step = at / part
+        try:
+            if not stat.S_ISDIR(os.lstat(step).st_mode):  # lstat: a symlink is a link here, never what it points at
+                break
+        except OSError:
+            break
+        at = step
+    return at
+
+
 def listed_path(base: Path, rel: Path) -> Path:
     """rel, a path below the folder base, with each part spelled as its folder lists it: a name typed composed (NFC)
     names the file a disk holds taken apart (NFD), and the other way round. A part its folder lists just so is kept, so
