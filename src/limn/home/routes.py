@@ -52,6 +52,10 @@ CRASHED = Words("")
 NO_BACKUP = "핀을 백업하지 못했습니다. 이 서버의 소유자에게 알리세요."
 
 
+# Named by its source: the package called limn on PyPI is another program.
+_CONNECT = "uvx --from git+https://github.com/dartworklabs/limn@v%s limn connect %s --code %s"
+
+
 @dataclass(frozen=True)
 class HomeParts:
     """What the routes answer from. settings is read anew each time; backup says how the last one went; address gives the
@@ -315,13 +319,14 @@ class HomeAnswers:
     # ------------------------------------------------------------ agents
 
     def code(self, asked: HomeRequest) -> Reply | CannotDo:
-        """POST /api/agents/code."""
+        """POST /api/agents/code. The command needs no limn on the computer it is for: uvx runs this home's version of it,
+        which then offers to install itself."""
         match self.parts.agents.codes.new(_login(asked.principal)):
             case CannotDo() as why:
                 return why
             case str() as code:
                 address = self.parts.address(asked.host)
-                command = "limn connect %s --code %s" % (address, code)
+                command = _CONNECT % (self.parts.version["version"], address, code)
                 return json_reply({"code": code, "expires_in": GOOD_FOR, "address": address, "command": command})
 
     def agents(self, asked: HomeRequest) -> Reply:

@@ -98,6 +98,15 @@ def connect(home: Bench, login: str, device: str = "laptop") -> dict:
     return answer.json
 
 
+def test_the_command_works_on_a_computer_without_limn(home: Bench) -> None:
+    """It runs this home's own version, from limn's repository: the package called limn on PyPI is another program."""
+    made = home.post("/api/agents/code", login=BOB).json
+    version = home.get("/api/version", login=BOB).json["version"]
+    source = "git+https://github.com/dartworklabs/limn@v%s" % version
+    words = ["uvx", "--from", source, "limn", "connect", "https://limn.example.ts.net", "--code", made["code"]]
+    assert made["command"].split(" ") == words
+
+
 def test_a_computer_gets_a_token_for_every_paper_and_no_right_of_a_person(home: Bench) -> None:
     """What it was told, what is stored, and what it may do."""
     made = connect(home, BOB)

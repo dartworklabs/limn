@@ -104,10 +104,11 @@
 
 <dialog id="connect" class="card" aria-labelledby="connect-title">
 <div class="card-head"><h2 id="connect-title" tabindex="-1">에이전트 연결</h2><button id="connect-close" class="square" aria-label="닫기"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-<p>에이전트를 쓰는 컴퓨터에서 한 번만 실행하세요. 그다음부터는 어느 폴더에서든 핀을 읽고 답할 수 있습니다.</p>
+<p>에이전트를 쓰는 컴퓨터에서 한 번만 실행하세요. 모든 폴더에서 쓸지 그 프로젝트에서만 쓸지는 그때 묻습니다.</p>
 <div class="seg" id="connect-how" role="group" aria-label="연결 방법"><button data-how="skill" aria-pressed="true">스킬</button><button data-how="mcp" aria-pressed="false">MCP</button></div>
 <div class="code"><code id="connect-command" translate="no" tabindex="0" aria-label="연결 명령"></code><button id="connect-copy" disabled><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span>복사</span></button></div>
 <div class="line"><span id="connect-left" class="hint num"></span><button id="connect-new">새 코드</button></div>
+<p id="connect-uv" class="hint"><span>uvx를 찾을 수 없다고 나오면 uv를 먼저 설치하세요.</span> <a href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noopener noreferrer">설치 방법</a></p>
 <p id="connect-trouble" class="trouble" role="alert"></p>
 <div id="connect-agents"></div>
 <p class="unseen" id="connect-state" role="status"></p><p class="toast" role="status"></p>
