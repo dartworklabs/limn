@@ -358,6 +358,23 @@ def test_the_folder_of_a_settled_paper_swapped_for_a_link_while_it_is_copied_bri
     assert desk.holds() == PAPER
 
 
+def test_a_folder_of_a_settled_paper_that_moved_within_it_is_copied_from_there(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+):
+    """An author may move the build folder and leave a link. One into the repository's own folder leads to keys."""
+    monkeypatch.setattr(files, "_held_roots", {desk.src})
+    desk.write(".git/config", SECRET)
+    (desk.src / "tex").symlink_to("parts")
+    copy_manuscript(desk.src / "tex", desk.dest, desk.state, sealed=True)
+    assert desk.holds() == {"one.tex"}
+    for target in (".git", "../two", "tex"):
+        (desk.src / "tex").unlink()
+        (desk.src / "tex").symlink_to(target)
+        with pytest.raises(ManuscriptCopyError):
+            copy_manuscript(desk.src / "tex", desk.dest, desk.state, sealed=True)
+        assert SECRET not in desk.reaches()
+
+
 def test_a_file_saved_while_it_is_copied_is_copied_as_it_was_saved(desk: Desk, monkeypatch: pytest.MonkeyPatch):
     """An editor puts a new file in the place of the listed one: the copy is made again and has it."""
     real, passes = sealed.sealed_copy, []

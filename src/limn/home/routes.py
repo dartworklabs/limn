@@ -5,6 +5,7 @@ are refused or answered by its server."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from shlex import quote
 
 from limn.home.adding_service import Added, PaperDesk
 from limn.home.agents_service import GOOD_FOR, Agents, NewAgent
@@ -326,7 +327,7 @@ class HomeAnswers:
                 return why
             case str() as code:
                 address = self.parts.address(asked.host)
-                command = _CONNECT % (self.parts.version["version"], address, code)
+                command = _CONNECT % (self.parts.version["version"], quote(address), code)
                 return json_reply({"code": code, "expires_in": GOOD_FOR, "address": address, "command": command})
 
     def agents(self, asked: HomeRequest) -> Reply:

@@ -1,6 +1,7 @@
 """Agents connected with a code: a code works once, for a while, for whom it was made, and its token ends with a press."""
 
 import json
+import shlex
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -105,6 +106,17 @@ def test_the_command_works_on_a_computer_without_limn(home: Bench) -> None:
     source = "git+https://github.com/dartworklabs/limn@v%s" % version
     words = ["uvx", "--from", source, "limn", "connect", "https://limn.example.ts.net", "--code", made["code"]]
     assert made["command"].split(" ") == words
+
+
+def test_the_address_of_an_odd_host_is_one_word_of_the_command(tmp_path: Path) -> None:
+    """A home that was not told its address takes it from the request. A browser sends no such host, but a command is
+    pasted into a shell."""
+    with tempfile.TemporaryDirectory(prefix="lh") as run, bench(tmp_path, Path(run), address=None) as home:
+        for host in ("a;id;.ts.net", "$(id).ts.net", "a'b.ts.net"):
+            made = home.post("/api/agents/code", login=BOB, headers={"Host": host}).json
+            words = shlex.split(made["command"], comments=True)
+            assert words == ["uvx", "--from", words[2], "limn", "connect", made["address"], "--code", made["code"]]
+            assert host in made["address"]
 
 
 def test_a_computer_gets_a_token_for_every_paper_and_no_right_of_a_person(home: Bench) -> None:

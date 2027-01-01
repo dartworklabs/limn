@@ -215,13 +215,15 @@ def configure_run(
     the manuscript tree and that state folder), the translation pairs (--pair, judged against the documents), build
     settings, the port, access lists, the label and accent. Under a home (docs/handbook/home.md) the claims are not asked
     again, since the home judged them for its own address, and the port is the home's. The manuscript is then named
-    without links, and refused when it has one. The rules are limn.runtime.startup's and
+    without links, settled there for the life of the process (hold_root), and refused when it has a link. The rules are limn.runtime.startup's and
     limn.administration.serve_documents'; this applies their answers and makes the --doc documents once the paths are
     known.
     """
     src = Path(a.manuscript).expanduser().resolve()
     if home is not None and src != Path(a.manuscript):  # a link came after the home had looked
         return StartupRefused("the manuscript folder %s leads elsewhere: %s" % (a.manuscript, src))
+    if home is not None:  # before anything of the manuscript is read
+        hold_root(src)
     picked = pick_documents(src, a.doc, a.main, a.doc_build)
     if isinstance(picked, StartupRefused):
         return picked
@@ -557,12 +559,16 @@ def prepare(app: ServerAssembly, documents: list[Doc] | None, no_build: bool) ->
     the pin sequence, before the first thread starts and long before the server listens
     (limn.pins.location.lookup.recorded_folders). A figure document with a build command whose map is not there yet
     (a fresh clone) gets a note under its startup line (doc_awaiting_map_line). The single document's first build is
-    waited for, and refuses the start when it fails, except under a home: its list shows the build, and the reason."""
+    waited for, and refuses the start when it fails, except under a home: its list shows the build, and the reason. Under
+    a home a document that was registered elsewhere than in the settled manuscript refuses the start, before anything of
+    it is read."""
     environment = app.environment
     wait = not documents and environment.C.home is None
     environment.docs[:] = documents or [single_document(environment.C)]
-    if environment.C.home is not None:  # before anything of the manuscript is read
-        hold_root(environment.C.src)
+    if environment.C.home is not None:
+        # A link may have come after the folder was settled, and be gone by now: what was registered meanwhile tells.
+        if not all(doc.registered_in(environment.C.src) for doc in environment.docs):
+            return StartupRefused("the manuscript folder %s led elsewhere during the start" % environment.C.src)
         places = tuple(path for doc in environment.docs for path in (doc.src, doc.main))
         environment.confined = confine(environment.C.src, places)
     # Before any build can start: the locks each document's writers hold fence the state folder when the run stops

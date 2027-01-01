@@ -594,6 +594,12 @@ class Doc:
         (limn.revisions.pathspec_service.dot_named_document)."""
         return self._registered_manuscript
 
+    def registered_in(self, root: Path) -> bool:
+        """Whether the document was made of places in root, a manuscript named without links: no link led one of them
+        elsewhere at the moment it was looked at."""
+        places = (self.src, self.main, self.registered_src, self.registered_main)
+        return self.registered_manuscript == root and all(place.is_relative_to(root) for place in places)
+
     def strays(self) -> bool:
         """Whether the manuscript, or the document's folder or main file, leads elsewhere now than into the manuscript that
         was registered, which held them all at startup. Whoever can push to a repository can put a link in the place of a

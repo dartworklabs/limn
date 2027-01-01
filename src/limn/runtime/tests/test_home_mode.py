@@ -1,6 +1,7 @@
 """`limn serve --home`: a paper server as its home starts it. The launch file decides where it listens and who people are;
 nothing else may, and the server ends with its home."""
 
+import contextlib
 import http.client
 import json
 import os
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -24,7 +25,7 @@ from limn.runtime.home_launch import HomeLaunch
 from limn.security.access import home_headers, token_hash
 from limn.security.access_store import access_text
 
-from helpers import ROOT
+from helpers import DEFAULT_ACCESS, ROOT
 from helpers_docker import fake_docker
 
 KEY = "k" * 43
@@ -412,25 +413,78 @@ class WhereThePaperIs(Started):
         with self.assertRaisesRegex(AssertionError, "leads elsewhere"):
             self.start()
 
-    def test_the_place_is_settled_before_anything_is_read(self) -> None:
-        """For the readings and for the pulls; a server of its own settles nothing."""
+    def started(self, *steps: str, documents: Sequence[str] = ()) -> tuple[bool, set[Path]]:
+        """Whether the start goes on to the first writing when a link to another paper is there during the named steps and
+        gone after each, and the folders that were settled."""
+        place, other = self.folder / "own", self.folder / "another"
+        for folder in (place, other):
+            (folder / "sub").mkdir(parents=True, exist_ok=True)
+            for name in ("main.tex", "sub/notes.md"):
+                (folder / name).write_text("\\documentclass{article}\n", encoding="utf-8")
+
+        def led(step: str) -> Callable[..., object]:
+            """The step, with the link there while it runs."""
+            real: Callable[..., object] = getattr(server, step)
+
+            def run(*args: object) -> object:
+                """Put the link, take the step, and put the folder back."""
+                place.rename(self.folder / "aside")
+                place.symlink_to(other)
+                try:
+                    return real(*args)
+                finally:
+                    place.unlink()
+                    (self.folder / "aside").rename(place)
+
+            return run
+
+        argv = ["--manuscript", str(place), "--state-dir", str(self.folder / "state"), *documents]
+        options = server.build_arg_parser().parse_args(argv, ServeOptions("figure"))
+        with contextlib.ExitStack() as patches:
+            held: set[Path] = patches.enter_context(mock.patch.object(files, "_held_roots", set[Path]()))
+            for step in steps:
+                patches.enter_context(mock.patch.object(server, step, led(step)))
+            run = server.configure_run(options, DEFAULT_ACCESS, self.launch)
+            if isinstance(run, startup.StartupRefused):
+                return False, held
+            app = mock.Mock(environment=mock.Mock(C=run.config, docs=[], confined=None))
+            patches.enter_context(mock.patch.object(startup, "drop_unfinished_writes", side_effect=InterruptedError))
+            try:
+                refused = server.prepare(app, run.docs, True)
+            except InterruptedError:
+                return True, held
+            self.assertIn("led elsewhere", str(refused))
+            return False, held
+
+    def test_a_link_that_stands_only_while_the_server_starts_starts_none(self) -> None:
+        """Whoever may start the paper again can wait for a pull that brings the link. Before the documents are looked for,
+        or when they are made, the other paper would be registered as this one."""
+        several = ["--doc", "main=A:.::main.tex", "--doc", "b=B:sub/notes.md"]
+        for documents, steps in (([], ["single_document"]), (several, ["pick_documents", "docs_of"])):
+            self.assertEqual(self.started(documents=documents), (True, {self.folder / "own"}))
+            for step in steps:
+                with self.subTest(step=step):
+                    self.assertFalse(self.started(step, documents=documents)[0])
+
+    def test_the_repository_of_the_place_is_settled_before_anything_is_read(self) -> None:
+        """For the pulls; a server of its own settles nothing."""
         (self.folder / "r" / ".git").mkdir(parents=True)
         root = self.folder / "r" / "paper"
         root.mkdir()
-        document = mock.Mock(src=root, main=root / "paper.typ", write_fences=lambda: [])
+        document = mock.Mock(
+            src=root, main=root / "paper.typ", write_fences=lambda: [], registered_in=lambda _root: True
+        )
         for home in (None, self.launch):
             app = mock.Mock(environment=mock.Mock(C=mock.Mock(home=home, src=root), docs=[], confined=None))
             with (
-                mock.patch.object(files, "_held_roots", set()) as held,
                 mock.patch.object(startup, "drop_unfinished_writes", side_effect=InterruptedError),
                 self.assertRaises(InterruptedError),
             ):
                 server.prepare(app, [document], True)
             confined = app.environment.confined
             if home is None:
-                self.assertEqual((held, confined), (set(), None))
+                self.assertIsNone(confined)
             else:
-                self.assertEqual(held, {root})
                 self.assertEqual((confined.repository, confined.manuscript), (self.folder / "r", root))
                 self.assertEqual(confined.within, (root, root / "paper.typ"))
 

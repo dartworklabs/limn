@@ -529,13 +529,28 @@ def _held(folder: Path) -> bool:
     return any(folder.is_relative_to(root) for root in _held_roots)
 
 
-def led_elsewhere(folder: Path) -> bool:
-    """Whether a link stands now on the way to folder, in a manuscript that is to stay where it is (hold_root). A program
-    that was given such a folder by name asks this after it ran: what it read may be another paper's."""
+def _place_held(folder: Path) -> Path:
+    """Where folder, in a manuscript that is to stay where it is, is now, the links on the way followed. OSError when that
+    is out of the manuscript or in what git keeps of it; a folder of it may have moved within it and left a link."""
     try:
-        return _held(folder) and folder.resolve() != folder
-    except (OSError, RuntimeError):
-        return True
+        real = folder.resolve()
+    except RuntimeError as error:  # a circle of links, before Python 3.13
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(folder)) from error
+    below = [real.relative_to(root).parts for root in _held_roots if real.is_relative_to(root)]
+    if not below or any(".git" in map(str.casefold, parts) for parts in below):
+        raise OSError(errno.ENOTDIR, "a link leads out of the manuscript", str(folder))
+    return real
+
+
+def led_elsewhere(folder: Path) -> bool:
+    """Whether a link leads folder, in a manuscript that is to stay where it is (hold_root), out of it now. A program that
+    was given such a folder by name asks this after it ran: what it read may be another paper's."""
+    if _held(folder):
+        try:
+            _place_held(folder)
+        except OSError:
+            return True
+    return False
 
 
 def tree_bounds(root: Path, state: Path) -> TreeBounds | None:
@@ -1076,11 +1091,12 @@ def replace_files(replacements: Mapping[Path, str | bytes]) -> None:
 
 
 def _open_root(root: Path) -> int:
-    """A descriptor of the folder root, which the caller closes. In a manuscript that is to stay where it is (hold_root) no
-    part of its path may be a link, not even one that came a moment ago; any other root is opened as its path says."""
+    """A descriptor of the folder root, which the caller closes. In a manuscript that is to stay where it is (hold_root) it
+    is the folder in that manuscript that root leads to (_place_held), and no link that came a moment ago is followed on
+    the way there; any other root is opened as its path says."""
     if not _held(root):
         return os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    with _folder_of(root / "it") as folder:
+    with _folder_of(_place_held(root) / "it") as folder:
         return os.dup(folder)
 
 
