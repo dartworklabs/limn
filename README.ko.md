@@ -23,7 +23,8 @@
   브라우저에서 첫 핀을 남깁니다. Limn은 설치하지 않아도 됩니다.
 - **[내 원고를 검토받으려면](#설치)**
 
-  Limn을 설치해 원고를 열고 공저자와 공유합니다.
+  Limn을 설치해 원고를 열고 공저자와 공유합니다. 논문이 여럿이면
+  [한 주소에서 열 수 있습니다](#한-주소에서-여러-논문-열기).
 - **[AI 에이전트에게 맡기려면](#에이전트에게-수정-맡기기)**
 
   에이전트가 핀을 읽고 원고를 고치면 결과를 확인합니다.
@@ -428,6 +429,45 @@ systemd와 Tailscale을 쓰는 Linux에서는 원고마다 이름을 붙여 **�
 재빌드하기 전에 업스트림 브랜치에서 머지된 변경을 받아 옵니다.
 자동으로 변경을 받으려면 로컬 `main`이 원격 `*/main`을 추적해야 합니다.
 수동 재빌드는 다른 브랜치에서도 현재 브랜치의 업스트림에서 변경을 가져오려고 시도합니다.
+
+## 한 주소에서 여러 논문 열기
+
+**홈**은 연구실의 모든 논문을 여는 서버 하나입니다. 한 번 설치하면 사람들은 주소 하나를 열어 브라우저에서 논문을 더하고
+골라서 검토하고, 에이전트도 같은 주소로 일합니다. 핀은 논문마다 따로 보관합니다. 홈은 논문을 컨테이너에서만 빌드하므로
+[Docker](https://docs.docker.com/get-started/get-docker/)가 필요합니다. 명단은 모든 논문에 하나이고, 명단에 있는 사람은
+모든 논문을 봅니다.
+
+```bash
+limn home init papers --owner alice@example.com
+limn home github add example
+limn url papers
+```
+
+1. `init`은 본인을 소유자로 명단에 올리고, 실패하면 다시 켜지는 사용자 서비스로 서버를 켭니다. 이메일 주소를 본인의
+   Tailscale 로그인으로 바꿉니다. 혼자 쓰는 컴퓨터라면 `--auth local`을 더합니다. 그러면 다른 사람은 열 수 없습니다.
+2. `github add`는 그 사용자나 조직의 [fine-grained 토큰](https://github.com/settings/personal-access-tokens/new)을 묻고,
+   토큰으로 열 수 있는 저장소를 보여 줍니다. 권한은 **Contents**와 **Metadata** 읽기입니다. 편집자는 그 저장소를 모두
+   연결할 수 있으므로, 토큰을 만들 때 저장소를 고르세요.
+3. 주소를 열어 **논문 추가**를 누르고 저장소와 원고 파일을 고릅니다. Limn이 저장소를 받아 PDF를 만들고, 1분마다 새 커밋을
+   확인합니다. 계산 코드와 원고가 한 저장소에 있어도 됩니다.
+4. 아무 논문에서나 **설정** → **접근 관리**를 열어 사람을 들입니다. `limn member add papers bob@example.com --role editor`로도
+   됩니다.
+
+| 할 일 | 명령 |
+| --- | --- |
+| 쓰던 인스턴스를 핀과 함께 가져오기 | `limn home import paper2`. 옛 주소는 `limn home settle paper2`를 실행할 때까지 그대로 열립니다 |
+| 이 서버의 폴더에 있는 원고를 고를 수 있게 하기 | `limn home roots add /srv/papers` |
+| 논문 목록 보기, 목록에서 빼기 | `limn home papers`, `limn home remove <논문>`. 핀은 남습니다 |
+| 다른 디스크에 백업하기 | `limn home backup --to /mnt/backup`. 매일 하나를 만들고 14일 동안 둡니다 |
+| 핀 되살리기 | `limn home restore <파일>` |
+| 켜기, 끄기, 업데이트 | `limn start papers`, `limn stop papers`, `limn update` |
+
+에이전트를 연결하려면 홈 화면에서 **에이전트 연결**을 누르고, 나온 명령을 에이전트를 쓰는 컴퓨터에서 실행합니다. 스킬을
+설치하고 그 컴퓨터에 토큰을 둡니다. `--mcp`를 더하면 [MCP](https://modelcontextprotocol.io) 서버를 등록하는 명령도 보여
+줍니다. systemd가 없는 Linux에서는 `limn home run`을 씁니다. macOS에서는 `--auth local`이나 회사의 로그인 페이지
+뒤(`--auth trusted-proxy`)에서 씁니다.
+
+자세한 내용은 [핸드북의 홈 장](docs/handbook/home.md)에 있습니다.
 
 ## 에이전트에게 수정 맡기기
 

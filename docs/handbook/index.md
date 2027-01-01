@@ -10,6 +10,7 @@ Limn을 처음 쓴다면 [사용 안내서](../README.ko.md)에서 [첫 핀 남�
 이 Handbook은 Limn의 동작과 설계 근거를 설명한다. 하려는 일에 맞춰 필요한 절부터 읽을 수 있다.
 
 - **원고 검토** — [기기별 조작법](viewer.md#조작-한눈에) · [핀 찾기](viewer.md#목록-구획) · [변경 보기](viewer.md#변경-보기)
+- **여러 논문을 한 주소에서** — [홈 켜기](home.md#설치와-수명) · [논문 추가](home.md#논문-추가) · [쓰던 인스턴스 옮기기](home.md#쓰던-인스턴스-옮기기) · [백업](home.md#백업)
 - **서버 운영** — [서버 실행](operations.md#실행-인자) · [테일넷에서 공유](operations.md#tailscale-serve-뒤에서) · [새 원고 추가](instances.md#새-원고-추가)
 - **에이전트 연동** — [핀 처리 절차](../../skills/limn/SKILL.md) · [HTTP API와 `pins.md` 형식](api.md)
 
@@ -59,6 +60,7 @@ Limn을 처음 쓴다면 [사용 안내서](../README.ko.md)에서 [첫 핀 남�
 | `src/limn/revisions/**` | Git 이력(그림 문서는 빌드가 답한 파일 목록의 범위)·핀 닫힘 참조 해석·변경 후보 선택·diff 파싱·핀 범위 귀속·격리 비교 PDF·캐시·실패 응답, 브라우저가 그리는 문서 파일의 두 쪽 읽기(`source_service.py`, `GET /api/revision-source`: 등록한 경로, 1 MiB, `git_line_starts`), HWP·Word 문서의 문단 비교(`paragraph_compare.py`)와 읽지 못한 쪽의 까닭(`paragraph_service.py`) | 비교 실행·범위·응답·캐시·두 쪽 읽기 변경 | api.md, architecture.md, verification.md |
 | `src/limn/sync/**` | 원격 main 감시·pull 순서·빌드 소유자가 답한 발행 커밋에 따른 재빌드 선택·정착 판단 | 동기화 거절·감시·재빌드 변경 | build-sync.md, api.md |
 | `src/limn/administration/**` | 토큰·멤버·문서 인자·이관·인스턴스 셸·systemd 템플릿·계정별 자동 업데이트와 복구 | 명령·설정 키·유닛·업데이트 흐름 변경 | instances.md, operations.md, api.md |
+| `src/limn/home/**`, `src/limn/home_server.py`, `src/limn/runtime/home_*.py`, `src/limn/web/unix_listener.py`, `src/limn/administration/home_*.py`, `src/limn/administration/instance_home.sh` | 홈: 신원과 명단, 논문 목록과 수명, 전달, 저장소 받기, 백업, 가져오기, 관리자 명령, 홈 화면 | 홈의 경로·필드·명령·저장 형식·보안 경계·화면 변경 | home.md, architecture.md, SECURITY.md, README, skills/limn/** |
 | `src/limn/connect/**` | 사용자 컴퓨터의 `limn connect`(홈 연결, 토큰 파일, 스킬 설치 안내)와 `limn mcp`(MCP 메시지·도구·홈 호출) | 연결 명령, 토큰 파일 자리, MCP 판이나 도구, 홈 API의 모양 변경 | instances.md, api.md, home.md |
 | `src/limn/administration/tailnet_helper_service.py` | 관리자가 root 소유로 설치하는 `limn-tailnet`. 운영자가 아닌 계정이 자기 서버의 테일넷 항목을 열고 내리게 하며, 무엇을 거절하는지도 여기서 정한다. 표준 라이브러리만 쓴다 | 여는 대역, 소유 판정, 거절 조건, 설치 위치 변경 | instances.md, operations.md |
 | `src/limn/administration/document_claims_*.py` | 저장소 뿌리의 문서 담당 선언 `.limn/claims.json`(`limn-claims/1`): 저장소 뿌리 찾기와 검사된 읽기(`service`), 순수 파서와 출처 비교(`parse`), 문서마다의 담당 판단(`rules`), 서버 기동의 거절·경고(`startup_claims`)와 인스턴스 셸의 `check`·`status`·`entry`·`hint` | 선언 형식·문서 식별·주소 비교·거절과 경고 문구 변경(형식은 더하기만 한다) | instances.md, operations.md, api.md, architecture.md, skills/limn/** |

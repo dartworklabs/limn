@@ -23,7 +23,8 @@ and keeps them with your note as a **pin**, so a co-author or an AI agent edits 
   Leave your first pin in the browser. There is no Limn to install.
 - **[I want my manuscript reviewed](#install)**
 
-  Install Limn and open the manuscript, then share it with your co-authors.
+  Install Limn and open the manuscript, then share it with your co-authors. For several papers,
+  [serve them from one address](#serve-many-papers-from-one-address).
 - **[I want an AI agent to make the edits](#work-with-an-agent)**
 
   The agent reads the pins and edits the source. You check the result.
@@ -436,6 +437,44 @@ Enable `--git-pull` only if you trust everyone who can push to the upstream bran
 pulls merged changes from the upstream branch before each rebuild. Automatic pulls require local
 `main` tracking `*/main`. A manual rebuild tries to pull from the current branch's upstream even on
 other branches.
+
+## Serve many papers from one address
+
+A **home** is one server for all the papers of a lab. You set it up once. After that people open one address, add a
+paper in the browser, choose one and review it, and their agents work at the same address. Each paper keeps its own
+pins. It needs [Docker](https://docs.docker.com/get-started/get-docker/), since a home builds papers only in containers,
+and one list of people for all papers: whoever is on it sees every paper.
+
+```bash
+limn home init papers --owner alice@example.com
+limn home github add example
+limn url papers
+```
+
+1. `init` puts you on the list as the owner, and starts the server as a user service that restarts after a failure.
+   Use your own Tailscale login. On a computer of your own, add `--auth local` and nobody else can open it.
+2. `github add` asks for a [fine-grained token](https://github.com/settings/personal-access-tokens/new) of that user or
+   organization with read access to **Contents** and **Metadata**, and shows the repositories it opens. Editors can
+   connect every one of them, so choose the repositories when you make the token.
+3. Open the address, choose **Add paper**, then a repository and its main file. Limn fetches it, makes the PDF and
+   looks for new commits every minute. Code and manuscript may be in one repository.
+4. Let people in under **Settings** → **Access** of any paper, or with `limn member add papers bob@example.com --role editor`.
+
+| Task | Command |
+| --- | --- |
+| Bring an instance in with its pins | `limn home import paper2`. Its old address keeps working until `limn home settle paper2` |
+| Offer manuscripts that are folders of this machine | `limn home roots add /srv/papers` |
+| See the papers, take one off the list | `limn home papers`, `limn home remove <paper>`. Pins are kept |
+| Keep backups on another disk | `limn home backup --to /mnt/backup`. One is made every day and kept for 14 days |
+| Put pins back | `limn home restore <file>` |
+| Start, stop, update | `limn start papers`, `limn stop papers`, `limn update` |
+
+To connect an agent, choose **Connect agent** on the page of the home and run the command it shows on the computer where
+the agent works. It installs the skill and keeps a token there; with `--mcp` it also prints how to register the
+[MCP](https://modelcontextprotocol.io) server. On Linux without systemd run `limn home run`. On macOS a home runs with
+`--auth local` or behind your own login page (`--auth trusted-proxy`).
+
+The handbook has [everything about homes](docs/handbook/home.md) (in Korean).
 
 ## Work with an agent
 

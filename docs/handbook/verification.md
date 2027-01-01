@@ -538,3 +538,21 @@ Markdown 문서의 변경 보기는 문서 파일의 두 쪽을 읽기 경로 `G
 ## GET 무쓰기 계약 검사
 
 `tests/contracts/test_get_write_guard.py`는 `security/access.py`의 READ_PATHS와 자원 경로군을 전수 검사한다. owner/editor·viewer·토큰 agent·입장 거절, Fetch Metadata 다섯 상태, GET/HEAD, 오류·304·없는 핀, 이동/옛 anchor·손상 레코드·만료/그림자 휴지통·비교 루트 유무에서 상태와 원고의 bytes·inode·mtime과 디렉터리를 대조한다. 유효한 Git 커밋으로 루트 없는 비교 조회에도 도달한다. 실제 변경 뒤 사람 기록, 유지 수렴·겹침·변경 없음·실패 원복, 긴 번호와 반복 진단 상한도 검사한다. core pytest가 이 검사를 포함한다. HEAD는 현재 501이고 실제 Serve 및 WebKit 실행 환경의 증거는 별도다.
+
+## 홈
+
+홈의 시험은 [`src/limn/home/tests/`](../../src/limn/home/tests/)에 있다. 가짜 GitHub 서버와 지역 저장소, 가짜 논문 서버로 돈다. Docker와 네트워크가 없어도 된다.
+
+| 무엇을 보장하나 | 시험 |
+| --- | --- |
+| 지어낸 신원, 중복 헤더, `/_home/`, 밖으로 나가는 경로가 논문 서버에 닿지 않는다 | `test_front_door.py`·`test_peer.py` |
+| 역할마다 모든 변경 경로의 답이 단독 서버와 같다. 홈을 강제로 끝내도 다시 켜진다 | `test_home_process.py`(실제 프로세스) |
+| 논문을 더하고, 실패하고, 빼고, 되살린다. 토큰이 인자·설정·로그·응답에 없다 | `test_adding.py` |
+| 백업이 맞고, 되살려도 번호가 뒤로 가지 않고 내보낸 사람이 돌아오지 않는다 | `test_backup.py` |
+| 가져온 인스턴스의 핀이 같고 원본이 바뀌지 않는다. 옛 주소와 토큰은 그 논문에서만 통한다 | `test_commands.py`·`test_old_doors.py` |
+| 연결 코드의 만료·한 번·횟수, 사람을 내린 뒤의 거절 | `test_agents.py` |
+| 화면 세 개의 동작 | `test_home_page.py`(브라우저) |
+
+논문이 `/p/<id>/` 밖으로 요청을 보내지 않는지는 `viewer/tests/test_viewer_base_path.py`가, 셸 명령은 `administration/tests/test_instances_homes.sh`가 본다. 봉인한 빌드는 §컨테이너의 TeX 확인이다.
+
+실제 GitHub과 실제 `tailscale serve`는 자동 시험에 없다. 릴리스 전에 손으로 한 번 확인한다.

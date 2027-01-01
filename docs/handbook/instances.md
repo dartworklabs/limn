@@ -1,6 +1,6 @@
 # 인스턴스 — 원고마다 Limn 하나
 
-[`limn serve`](operations.md#실행-인자)는 서버 하나를 포그라운드에서 띄운다. 몇 주씩 다루는 원고는 **인스턴스**로 띄운다. 인스턴스는 systemd 사용자 유닛 `limn@<이름>` 하나다. 저장소가 다른 논문을 동시에 작업할 수 있도록 원고마다 포트·상태 폴더·journal을 따로 둔다. 설치된 `limn` 패키지는 모든 인스턴스가 함께 쓴다.
+[`limn serve`](operations.md#실행-인자)는 서버 하나를 포그라운드에서 띄운다. 몇 주씩 다루는 원고는 **인스턴스**로 띄운다. 원고가 여럿이고 주소 하나로 모으려면 [홈](home.md)을 쓴다. 인스턴스는 systemd 사용자 유닛 `limn@<이름>` 하나다. 저장소가 다른 논문을 동시에 작업할 수 있도록 원고마다 포트·상태 폴더·journal을 따로 둔다. 설치된 `limn` 패키지는 모든 인스턴스가 함께 쓴다.
 
 > **한눈에**
 >
@@ -11,7 +11,7 @@
 
 명령, 설정, 문서 탭, 포트, 접근 토큰과 유닛 동작을 바꿀 때 이 문서를 읽는다.
 
-서버 프로세스 하나의 계약(실행 인자, `--doc` 규칙, Host·Origin 검사, 상태 파일 배치)은 [operations.md](operations.md)가 맡는다. 인스턴스 관리자의 공통 셸 환경·도구·명령 선택은 [`src/limn/administration/instances.sh`](../../src/limn/administration/instances.sh), 설치·되돌리기와 재시작은 [`instance_update.sh`](../../src/limn/administration/instance_update.sh), `doc` 명령과 `add`가 공유하는 문서 검사·자동 탐지는 [`instance_documents.sh`](../../src/limn/administration/instance_documents.sh), 추가·실행·시작·중지·제거는 [`instance_lifecycle.sh`](../../src/limn/administration/instance_lifecycle.sh), 목록·상태·주소·안내 조각은 [`instance_inspection.sh`](../../src/limn/administration/instance_inspection.sh)가 구현한다. `limn` 명령이 셸로 넘기는 부분은 [`src/limn/cli.py`](../../src/limn/cli.py)다. 토큰·멤버 명령과 토큰 파일 보호는 [`administration/`](../../src/limn/administration/tokens.py)이 맡는다.
+서버 프로세스 하나의 계약(실행 인자, `--doc` 규칙, Host·Origin 검사, 상태 파일 배치)은 [operations.md](operations.md)가 맡는다. 인스턴스 관리자의 공통 셸 환경·도구·명령 선택은 [`src/limn/administration/instances.sh`](../../src/limn/administration/instances.sh), 설치·되돌리기와 재시작은 [`instance_update.sh`](../../src/limn/administration/instance_update.sh), `doc` 명령과 `add`가 공유하는 문서 검사·자동 탐지는 [`instance_documents.sh`](../../src/limn/administration/instance_documents.sh), 추가·실행·시작·중지·제거는 [`instance_lifecycle.sh`](../../src/limn/administration/instance_lifecycle.sh), 목록·상태·주소·안내 조각은 [`instance_inspection.sh`](../../src/limn/administration/instance_inspection.sh), 설정이 `KIND=home`인 것은 [`instance_home.sh`](../../src/limn/administration/instance_home.sh)가 구현한다. `limn` 명령이 셸로 넘기는 부분은 [`src/limn/cli.py`](../../src/limn/cli.py)다. 토큰·멤버 명령과 토큰 파일 보호는 [`administration/`](../../src/limn/administration/tokens.py)이 맡는다.
 
 | 무엇 | 어디 |
 | --- | --- |
@@ -60,6 +60,7 @@
 | `limn token create`·`path`·`list`·`revoke <이름> …` | 에이전트 API 토큰을 만들고 보고 폐기한다. `create --save`는 토큰을 이 머신 에이전트의 토큰 파일에 쓴다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn member add`·`list`·`role`·`remove <이름> …` | `people.json`의 멤버와 역할을 고친다. 아래 '접근: 토큰과 멤버' 절 |
 | `limn wait <이름>` · `limn wait --url <주소>` `[--quiet <분>] [--timeout <분>] [--json]` | 에이전트가 맡을 핀이 생기고 사람이 손을 멈출 때까지 기다린다. 아래 '핀 기다리기' 절 |
+| `limn home <명령> …` | 여러 논문을 한 주소에서 여는 홈을 만들고 다룬다. 명령은 [home.md](home.md) §관리자 명령 |
 | `limn connect <주소> --code <코드> [--device <이름>] [--mcp] [--no-skill]` · `limn connect --list` · `limn connect --forget <주소>` | 이 컴퓨터의 에이전트를 홈에 연결하고, 연결한 홈을 보고, 연결을 지운다. 아래 '홈에 연결하기' 절 |
 | `limn mcp` | 연결한 홈의 핀을 MCP 도구로 내주는 서버. 에이전트 프로그램이 표준 입출력으로 띄운다. 아래 '홈에 연결하기' 절 |
 | `limn skill [references/<이름>.md]` | 설치한 판의 에이전트 스킬을 네트워크 없이 출력한다. 인자가 없으면 `SKILL.md`, 그 글이 링크한 참조 파일의 경로를 주면 그 파일이다. `--install <폴더> [--force]`를 주면 스킬 전체(`SKILL.md`와 `references/`)를 그 폴더에 쓴다. 쓰기 전에 모든 파일을 먼저 본다. Limn이 펴낸 적 있는 글이면 이전 판의 파일로 보고 바꾼다. 누가 고친 파일이 하나라도 있으면 `--force` 없이는 아무것도 쓰지 않고, 폴더·`references`·파일 가운데 하나라도 심볼릭 링크면 `--force`로도 쓰지 않고 알린다. 스킬에 없는 파일은 그대로 둔다. 저장소의 `AGENTS.md`나 에이전트 설정은 고치지 않는다. 흔히 쓰는 폴더의 스킬은 서버가 새 판으로 바꾼다(§설치한 스킬은 서버를 따라간다). 0.4.98·0.4.99의 `--lang en\|ko`는 받되 무시한다 |
@@ -342,11 +343,12 @@ limn add paper2 --manuscript ~/papers/paper2        # 같은 결과를 설정에
 
 - **자리.** 원고 저장소 뿌리의 `.limn/claims.json`. 저장소 뿌리는 문서마다, 문서 파일(링크를 푼 것)의 폴더에서 위로 올라가 처음 만나는 `.git`(`HEAD`가 있는 폴더, 또는 `gitdir:`로 시작하는 파일)의 폴더다. 권한이 없어 안을 볼 수 없는 `.git` 폴더와 파일도 저장소로 본다. 그래서 submodule 안의 문서는 원고 폴더가 상위 저장소여도 submodule의 선언을 따르고, 상위 저장소의 선언 파일은 그 문서를 맡지 못한다. git을 부르지 않는다. 다른 계정의 체크아웃에서 git은 소유자 검사로 저장소를 거절하는데, 바로 그 경우를 막으려는 것이기 때문이다. 저장소가 아니거나 파일이 없으면 선언이 없고, 모든 명령이 전과 같다. 선언의 경로와 문서의 이름은 한글·악센트를 합쳐 썼는지 풀어 썼는지를 가리지 않는다([domain.md](domain.md) §파일 이름을 가리는 법).
 - **문서.** 그 문서를 담은 저장소의 뿌리 기준 상대 경로로 가린다. LaTeX는 메인 `.tex`(`root::main`이면 root에 main을 이은 파일), 그림은 `.limnmap.json`, PDF·Markdown·텍스트는 그 파일이다. 빌드 명령이 있어 지도가 아직 없이 뜨는 그림 문서(새 클론)도 그 지도의 경로로 가린다. 링크는 풀고 비교한다.
-- **이 인스턴스.** 주소로 가린다. 인스턴스가 실제로 닿는 주소다. 테일넷에 공개되는 인스턴스(`AUTH`가 비었거나 `tailscale`이어서 `limn`이 `tailscale serve`로 여는 인스턴스)는 `limn url <이름>`의 테일넷 주소이고, 자기 프록시 뒤의 인스턴스(`AUTH=trusted-proxy`)에는 테일넷 주소가 없다. 여기에 설정이 서버에 넘기는 `--public-host`(`PUBLIC_HOSTS` 키와 `EXTRA_ARGS` 안의 `--public-host`)의 `https` 출처가 더해진다. `EXTRA_ARGS`의 `--instance-url`은 테일넷 주소 대신 쓴다. 출처(scheme·host·port)만 비교하고 경로는 보지 않는다.
+- **이 인스턴스.** 주소로 가린다. 인스턴스가 실제로 닿는 주소다. 테일넷에 공개되는 인스턴스(`AUTH`가 비었거나 `tailscale`이어서 `limn`이 `tailscale serve`로 여는 인스턴스)는 `limn url <이름>`의 테일넷 주소이고, 자기 프록시 뒤의 인스턴스(`AUTH=trusted-proxy`)에는 테일넷 주소가 없다. 여기에 설정이 서버에 넘기는 `--public-host`(`PUBLIC_HOSTS` 키와 `EXTRA_ARGS` 안의 `--public-host`)의 `https` 출처가 더해진다. `EXTRA_ARGS`의 `--instance-url`은 테일넷 주소 대신 쓴다. 출처(scheme·host·port)만 비교하고 경로는 보지 않는다. 경로가 `/p/<id>/`인 홈의 주소만 경로까지 비교한다([home.md](home.md) §한 원고는 한 곳에서).
 - **띄울 문서.** 인스턴스 관리자는 `limn run`이 서버에 넘기는 인자 전체(`MANUSCRIPT`, `DOCS`나 `MAIN`, `DOC_BUILDS` 의 `--doc-build`, 접근 키, `EXTRA_ARGS`)를 서버의 인자 파서와 문서 선택 규칙으로 읽는다. 그래서 `EXTRA_ARGS`의 `--doc`·`--public-host`도 서버가 보는 대로 본다. 서버가 거절할 인자이면 띄울 문서가 없으므로 선언도 막지 않는다. `limn status`는 그 이유를 `claims` 줄에 보인다.
 - **막는 자리.** `limn add`(포트를 고른 뒤, 설정을 쓰기 전), `limn doc add`(더한 뒤의 문서 전부, 설정을 쓰기 전. `--build` 로 지도 없이 더하는 그림 문서도), `limn doc build`(명령을 정할 때. 정한 뒤의 문서 전부, 설정을 쓰기 전. `--clear` 는 새로 띄울 문서가 없어 보지 않는다), `limn start`(유닛을 켜기 전), 서버 기동. 다른 주소가 맡은 문서가 하나라도 있으면 멈추고, 그 주소·라벨과 할 일(그 인스턴스에 핀을 꽂거나 그 기기에서 `limn doc add`, 닿지 않으면 소유자에게 묻기, 담당을 옮기려면 PR로 `.limn/claims.json` 고치기)을 알린다. 이 기기의 다른 인스턴스가 맡았으면 그 인스턴스 이름을 대고 `limn start <그 이름>`을 권한다.
 - **우회.** `--ignore-claims`. 막을 문서를 큰 경고로 알리고 계속한다. 서버도 재시작 때 같은 판단을 해야 하므로 설정의 `EXTRA_ARGS`에 `--ignore-claims`를 남긴다. 되돌리려면 설정에서 지우고 다시 시작한다.
 - **못 쓰는 선언 파일.** 형식이 틀렸거나, 64 KiB를 넘거나, 링크이거나 읽을 수 없으면 `limn add`·`doc add`·`start`는 이유를 대고 멈춘다(고치거나 `--ignore-claims`). 명령을 정하는 `limn doc build` 도 같다. 서버는 크게 경고하고 그 파일이 아무것도 맡지 않은 것처럼 뜬다. 오타 하나가 담당 인스턴스 자신을 내리지 않게 하려는 것이다. 그래서 선언이 깨진 동안 `systemctl --user restart limn@<이름>`으로 직접 켠 유닛은 막히지 않는다.
+- **이 계정의 홈.** `limn add`와 `limn start`는 이 계정의 홈에 이미 논문으로 있는 폴더도 거절하고 그 논문을 알린다. 같은 폴더의 다른 원고면 `--ignore-claims`를 준다.
 - **보는 때.** 시작할 때와 `limn doc add`에서만 본다. 돌고 있는 인스턴스는 선언이 바뀌어도 그대로다.
 
 담당을 처음 선언할 때는 담당 인스턴스에서 `limn snippet <이름>`을 돌려 나온 항목(파일이 없으면 파일 전체)을 저장소에 커밋한다. 문서를 담은 저장소가 여럿이면 저장소마다 항목이 나온다. 항목의 주소는 테일넷에 공개되는 인스턴스면 테일넷 주소이고, 아니면(자기 프록시 뒤의 인스턴스, 또는 테일넷 이름을 모르는 인스턴스) 첫 공개 이름(`PUBLIC_HOSTS`나 `EXTRA_ARGS`의 `--public-host`)이다. 서버가 자기 주소로 보는 것과 같은 규칙이다. 선언 파일에 이 인스턴스의 다른 주소로 된 항목이 이미 있으면 그 항목에 더하라고 하고, 주소도 그 항목의 것이다. 같은 출력의 AGENTS.md 조각(뷰어 주소, 다른 기기의 `pins.md` 명령)도 이 주소를 쓴다. 주소가 하나도 없을 때만 `https://<device>.<tailnet>.ts.net:<TS_PORT>/` 자리표시를 쓴다. 둘 다 없으면 주소가 생긴 뒤 다시 돌리라고 한다. `limn add`도 저장소 안이면 커밋하라고 한 줄 알린다. `limn status <이름>`의 `claims` 줄은 문서마다 `claimed by this instance`·`claimed by <주소> (<라벨>)`·`unclaimed`를 보인다.

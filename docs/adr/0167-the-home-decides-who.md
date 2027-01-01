@@ -36,4 +36,4 @@ loopback 포트에 온 신원 헤더는 같은 컴퓨터의 다른 계정도 지
 ## 결과
 
 - 단독 서버의 신원 규칙([ADR-0002](0002-access-control.md))은 바뀌지 않는다.
-- 현재 동작은 [home.md](../handbook/home.md) §누가 들어오나에 있다.
+- 현재 동작은 [home.md](../handbook/home.md) §들어오는 문에 있다.
