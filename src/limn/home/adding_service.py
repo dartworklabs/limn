@@ -230,11 +230,12 @@ class PaperDesk:
         self._ending.set()
 
     def _titled(self, paper: Paper) -> Paper:
-        """paper with the title its source has now, and the repositories its folder is a clone of."""
+        """paper with the title its source has now, and the repositories its folder is a clone of. Both stay as they were
+        while no manuscript is found there: a link may lead to another paper."""
         folder = self.folders.manuscript(paper)
         found = manuscript_at(folder, paper.main)
         title = (None if found is None else found.title) or paper.title
-        clones = self.readers.clones_of(paper)
+        clones = paper.clones if found is None else self.readers.clones_of(paper)
         if title == paper.title and clones == paper.clones:
             return paper
         return self._put(paper.id, lambda held: replace(held, title=title, clones=clones)) or paper

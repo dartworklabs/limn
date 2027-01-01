@@ -60,8 +60,10 @@ def led_away(folder: Path, *names: str) -> bool:
     try:
         here = folder.resolve()
         below = [(folder / name).resolve() for name in names]
+        if any(place.is_symlink() for place in (here, *below)):  # a circle of links, from Python 3.13 on
+            return True
         return not all(_holds(top.resolve(), here) for top in tops) or not all(_holds(here, one) for one in below)
-    except (OSError, RuntimeError):  # a circle of links
+    except (OSError, RuntimeError):  # the same before
         return True
 
 

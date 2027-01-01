@@ -4,6 +4,7 @@ command line."""
 import posixpath
 from collections.abc import Callable
 from dataclasses import dataclass
+from os.path import realpath
 from pathlib import Path
 
 from limn.home.contracts import CannotDo, CannotLaunch, Launched
@@ -82,11 +83,11 @@ class Launcher:
     def __call__(self, paper: Paper) -> Launched | CannotLaunch:
         """The command line, its launch file written; or why the paper's server may not run now."""
         manuscript = self.folders.manuscript(paper)
-        if not manuscript.is_dir():
-            return CannotLaunch(Words("원고 폴더가 없습니다: %s" % manuscript))
-        real = manuscript.resolve()  # the server refuses any other, should a link come in between
-        if led_away(manuscript, paper.main, paper.build_root) or manuscript.resolve() != real:
+        real = Path(realpath(manuscript))  # the server refuses any other, should a link come in between
+        if led_away(manuscript, paper.main, paper.build_root) or Path(realpath(manuscript)) != real:
             return CannotLaunch(LED_AWAY.words, LED_AWAY.reason)
+        if not real.is_dir():  # asked last: the answer does not tell whether there is anything where a link leads
+            return CannotLaunch(Words("원고 폴더가 없습니다: %s" % manuscript))
         match paper.source:
             case GithubSource() as source if not self.settle(source, self.folders.checkout(paper.id)):
                 return CannotLaunch(Words("받은 저장소의 설정을 쓸 수 없습니다: %s" % manuscript))

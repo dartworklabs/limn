@@ -320,9 +320,11 @@ def test_a_folder_that_a_link_leads_out_of_its_repository_is_not_started(home: B
     until(lambda: home.line(added.paper.id)["answering"])
 
 
+@pytest.mark.parametrize("to", ["other", "nothing", "itself"])
 @pytest.mark.parametrize("what", ["paper", "paper/main.tex"])
-def test_a_manuscript_led_away_while_its_server_was_off_says_so(home: Bench, what: str) -> None:
-    """The list names the link, not a server that fell over, and shows no title of the other paper."""
+def test_a_manuscript_led_away_while_its_server_was_off_says_so(home: Bench, what: str, to: str) -> None:
+    """The list names the link, not a server that fell over, whether or not there is anything where it leads. It shows no
+    title of the other paper, and its repository is not taken for this paper's."""
     folder = home.manuscript("clone/paper")
     git(folder.parent, "init", "-q")
     added = home.home.desk.add_folder(folder, MainFile("main.tex"), Adder(Login(ALICE)))
@@ -330,12 +332,17 @@ def test_a_manuscript_led_away_while_its_server_was_off_says_so(home: Bench, wha
     settled(home, added.paper.id)
     other = home.manuscript("other")
     (other / "main.tex").write_text(TEX % "Hidden")
+    git(other, "init", "-q")
+    git(other, "remote", "add", "origin", "https://github.com/example/hidden")
     place = folder.parent / what
     place.rename(home.papers / "was")
-    place.symlink_to(other / "main.tex" if what.endswith("tex") else other)
+    target = other if to == "other" else home.papers / "nothing"
+    place.symlink_to(place if to == "itself" else target / "main.tex" if what.endswith("tex") else target)
+    home.forget_clones()
     home.post("/api/papers/%s/restart" % added.paper.id)
-    until(lambda: home.line(added.paper.id)["reason"] == "leads_outside")
+    until(lambda: home.line(added.paper.id)["reason"] == "leads_outside", within=5)
     assert home.line(added.paper.id)["title"] != "Hidden"
+    assert "hidden" not in (home.data / "papers.json").read_text()
 
 
 def test_a_folder_that_became_a_link_after_the_look_holds_no_manuscript(
@@ -606,7 +613,7 @@ def test_two_homes_do_not_have_one_manuscript(home: Bench, tmp_path: Path) -> No
     assert home.post("/api/papers/%s/restart" % paper).status == 200
     until(lambda: home.line(paper)["answering"])
     running = hold_exclusively(state / SERVE_LOCK_FILE)
-    assert home.post("/api/papers/%s/restart" % paper).status == 200
+    until(lambda: home.post("/api/papers/%s/restart" % paper).status == 200)  # once the first one is done
     until(lambda: home.line(paper)["stopped"])
     running.release()
 
