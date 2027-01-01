@@ -1,4 +1,6 @@
-// A settings check never installs. The one-time approval is kept only in this tab.
+// A settings check never installs. The one-time approval is kept only in this tab. A viewer reached under a base path has
+// none of this (index.html's part without one): several papers then run on one server, which is not one paper's to
+// restart.
 import { api, writingChanges } from '../platform/api.ts';
 import { changesDeferred } from '../platform/notices.ts';
 import { $ } from '../platform/dom.ts';
@@ -16,20 +18,30 @@ const labels = {
   status: '상태 다시 확인',
 };
 
-function displayUpdate(message: string, action: keyof typeof labels | '' = '', notes = false) {
+/** The panel's elements, or null in a viewer that has no update of its own. */
+function updateParts() {
   const panel = $('#update-panel'),
-    check = $('#update-check');
+    check = $('#update-check'),
+    version = $('#update-version'),
+    text = $('#update-message'),
+    cancel = $('#update-cancel'),
+    link = $('#update-notes');
+  return panel && check && version && text && cancel && link ? { panel, check, version, text, cancel, link } : null;
+}
+function displayUpdate(message: string, action: keyof typeof labels | '' = '', notes = false) {
+  const parts = updateParts();
+  if (!parts) return;
+  const { panel, check, version, text, cancel, link } = parts;
   panel.hidden = false;
   check.setAttribute('aria-expanded', 'true');
   check.disabled = busy;
   if ($('#more').dataset.group === 'settings') $('#more-content').scrollTop = 0;
-  $('#update-version').textContent = offer?.latest
+  version.textContent = offer?.latest
     ? offer.latest === offer.current || offer.status === 'current'
       ? 'v' + offer.current
       : 'v' + offer.current + ' → v' + offer.latest
     : '';
-  $('#update-message').textContent = message;
-  const cancel = $('#update-cancel');
+  text.textContent = message;
   nextStep?.remove();
   nextStep = null;
   if (action && offer?.ticket) {
@@ -43,7 +55,6 @@ function displayUpdate(message: string, action: keyof typeof labels | '' = '', n
   }
   cancel.hidden = busy;
   cancel.textContent = translate(action === 'install' ? '취소' : '돌아가기');
-  const link = $('#update-notes');
   link.hidden = !notes || !offer?.latest;
   if (!link.hidden && offer?.latest)
     link.href = 'https://github.com/dartworklabs/limn/releases/tag/v' + encodeURIComponent(offer.latest);
@@ -122,15 +133,16 @@ async function pollInstall() {
 }
 
 async function updateAction(action: string, draft: () => boolean, reload: () => void) {
-  if (busy) return;
+  const parts = updateParts();
+  if (busy || !parts) return;
   if (action === 'update-cancel') {
     if (nextStep?.id === 'update-install') {
       showOffer();
       nextStep?.focus();
     } else {
-      $('#update-panel').hidden = true;
-      $('#update-check').setAttribute('aria-expanded', 'false');
-      $('#update-check').focus();
+      parts.panel.hidden = true;
+      parts.check.setAttribute('aria-expanded', 'false');
+      parts.check.focus();
     }
     return;
   }
@@ -152,7 +164,7 @@ async function updateAction(action: string, draft: () => boolean, reload: () => 
     }
     busy = false;
     showOffer();
-    if ($('#more').open && $('#more').dataset.group === 'settings') $('#update-cancel').focus({ preventScroll: true });
+    if ($('#more').open && $('#more').dataset.group === 'settings') parts.cancel.focus({ preventScroll: true });
     return;
   }
   if (!offer?.ticket || action !== nextStep?.dataset.act) return;
@@ -174,7 +186,7 @@ async function updateAction(action: string, draft: () => boolean, reload: () => 
       }),
       'install',
     );
-    $('#update-cancel').focus();
+    parts.cancel.focus();
     return;
   }
   if (action !== 'update-install' || nextStep?.id !== 'update-install') return;

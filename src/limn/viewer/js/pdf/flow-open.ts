@@ -11,6 +11,7 @@
 // - If pdf.js or the PDF fails to load or render, the canvas is torn down, falling back to the PNG <img>, and the
 //   status chip (#vec-chip) reports it.
 // No text-selection layer is added: dragging selects a region, and a text layer would conflict with it.
+import { at } from '../platform/base.ts';
 import { DOC, META } from '../app/state.ts';
 import { pageMarks, pageSelection } from './state-seams.ts';
 import { translateTemplate } from '../platform/i18n.ts';
@@ -84,10 +85,10 @@ function isPdfLibrary(value: unknown): value is PdfLibrary {
 /** Import the vendored PDF.js module and configure its worker before any pane opens a document. */
 async function importPdfLibrary(): Promise<PdfLibrary> {
   if (VECTOR_PDF.lib) return VECTOR_PDF.lib;
-  const loaded: unknown = await import('/vendor/pdfjs/pdf.min.mjs?v=' + PDFJS_VERSION);
+  const loaded: unknown = await import(at('/vendor/pdfjs/pdf.min.mjs?v=' + PDFJS_VERSION));
   if (!isPdfLibrary(loaded))
     throw new Error('pdf.js did not load as a module with getDocument and GlobalWorkerOptions');
-  loaded.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION;
+  loaded.GlobalWorkerOptions.workerSrc = at('/vendor/pdfjs/pdf.worker.min.mjs?v=' + PDFJS_VERSION);
   return loaded;
 }
 /** The PDF did not arrive: the network, or a server that is starting or stands behind a proxy that says so. */
@@ -127,7 +128,7 @@ async function loadPdfBuild(
   signal?: AbortSignal,
 ) {
   const data = await fetchPdf(
-      withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey),
+      at(withDocQuery('/pdf?build=' + encodeURIComponent(build) + '&v=' + encodeURIComponent(builtAt), documentKey)),
       signal,
     ),
     bytes = data.length; // asked before PDF.js takes the array away to its worker

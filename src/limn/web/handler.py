@@ -506,7 +506,7 @@ class Handler(BaseHTTPRequestHandler):
             lang = page_lang(
                 self.headers, {} if isinstance(query, InputRejected) else query, self.app.settings().ui_lang
             )
-            page = error_page_html(e, lang, self.app.messages())
+            page = error_page_html(e, lang, self.app.messages(), self.app.settings().base)
             return self._send(
                 e.code,
                 page.encode("utf-8"),

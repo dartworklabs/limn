@@ -4,6 +4,7 @@
 // scale, as the page surface sizes them (pdf/view-pages.ts): it opens with its widest page fitted to the pane's width,
 // and [−]/[+] zoom it within the main pane's bounds (widthBounds); the width chosen so is the pane's from then on. Search draws boxes over the
 // images without making them editable or adding a text layer (flow-search.ts).
+import { at } from '../platform/base.ts';
 import { isFigureKind } from '../app/state.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { $, findAll, findMaybe } from '../platform/dom.ts';
@@ -17,11 +18,13 @@ import { sideTopSpot } from './rules.ts';
 // The address of a page's image in meta's build of document doc, as pageSrc() writes the main pane's.
 function sidePageSrc(meta: Meta, page: PageImage, doc: string) {
   const build = meta.pages_build;
-  return withDocQuery(
-    build
-      ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
-      : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
-    doc,
+  return at(
+    withDocQuery(
+      build
+        ? '/pages/' + encodeURIComponent(build) + '/' + encodeURIComponent(page.name)
+        : '/pages/' + encodeURIComponent(page.name) + '?v=' + encodeURIComponent(meta.built_at),
+      doc,
+    ),
   );
 }
 // The width in points each page of meta is drawn from, as the page surface draws them (drawnWidths).

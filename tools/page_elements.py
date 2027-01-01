@@ -3,12 +3,14 @@ src/limn/viewer/index.html (docs/handbook/viewer.md §타입 검사, docs/adr/00
 
 The viewer looks its elements up with $('#id') (js/platform/dom.ts). The page is one static HTML file and the script is
 its body's last child, so every element index.html gives an id exists, with that tag, before any module runs. This
-tool reads those ids and tags and writes three declarations:
+tool reads those ids and tags and writes four declarations:
 
   PageElements  every id index.html gives an element, with the DOM class of its tag ('note': HTMLTextAreaElement)
+  PartElements  the ids inside a part only one kind of viewer has: <!--with-base-->…<!--/with-base--> or
+                <!--without-base-->…<!--/without-base--> (limn.viewer.assemble.at_base leaves one of the two out)
   LiveElements  the ids viewer markup gives an element at run time, present only in some states (LIVE_ELEMENTS below)
-  PageLookup    the type of $: a page element's id gives its class, a live one's its class or null, any other selector
-                Element | null
+  PageLookup    the type of $: a page element's id gives its class, a part's or a live one's its class or null, any other
+                selector Element | null
 
 Nothing checks these at run time. What makes them true is tested: the file equals this tool's output for the page
 (test_viewer_page_elements.GeneratedDeclaration), every $('#id') in the modules names an id of the two tables, every
@@ -140,6 +142,8 @@ PLAIN_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 INERT = frozenset(["template", "noscript"])
 # The foreign roots and the class of an element inside them (the root itself: SVGSVGElement, MathMLElement).
 FOREIGN = {"svg": "SVGElement", "math": "MathMLElement"}
+# The comments that mark a part only one kind of viewer has.
+PARTS = frozenset(["with-base", "without-base"])
 
 
 class PageError(ValueError):
@@ -159,6 +163,8 @@ class _Ids(HTMLParser):
         self.found: list[tuple[str, str, int]] = []
         self.inert = 0  # how many <template>/<noscript> are open
         self.foreign: list[str] = []  # the open tags from an <svg> or <math> root inward
+        self.part = False  # inside a part only one kind of viewer has
+        self.in_part: set[str] = set()  # the ids found in one
 
     def _element_class(self, tag: str) -> str:
         """The DOM class of an element with tag opened where the parser is now."""
@@ -175,6 +181,8 @@ class _Ids(HTMLParser):
         found = [value for name, value in attrs if name == "id"]
         if found and found[0] and not self.inert:
             self.found.append((found[0], self._element_class(tag), self.getpos()[0]))
+            if self.part:
+                self.in_part.add(found[0])
         if closes:
             return
         if tag in INERT:
@@ -190,6 +198,11 @@ class _Ids(HTMLParser):
         """A self-closing tag (`<path/>`): an element with no content."""
         self._open(tag, attrs, closes=True)
 
+    def handle_comment(self, data: str) -> None:
+        """A comment: one of PARTS opens that part and its closing twin ends it; any other says nothing."""
+        if data.removeprefix("/") in PARTS:
+            self.part = not data.startswith("/")
+
     def handle_endtag(self, tag: str) -> None:
         """A closing tag: ends the inert part it opened, or the foreign elements up to it."""
         if tag in INERT and self.inert:
@@ -200,8 +213,18 @@ class _Ids(HTMLParser):
 
 
 def page_elements(page: str) -> dict[str, str]:
-    """Every id the page's markup gives an element of the document, with that element's DOM class. Raises PageError
-    for an id given twice or one a `#id` selector cannot name as written."""
+    """Every id the page's markup gives an element of every viewer's document, with that element's DOM class. Raises
+    PageError for an id given twice or one a `#id` selector cannot name as written."""
+    return _elements(page)[0]
+
+
+def part_elements(page: str) -> dict[str, str]:
+    """Every id inside a part only one kind of viewer has (PARTS), as page_elements gives the others'."""
+    return _elements(page)[1]
+
+
+def _elements(page: str) -> tuple[dict[str, str], dict[str, str]]:
+    """The ids of page outside its parts, and those inside one, each with its element's DOM class."""
     parser = _Ids()
     parser.feed(page)
     parser.close()
@@ -216,7 +239,8 @@ def page_elements(page: str) -> dict[str, str]:
             )
         out[found] = kind
         lines[found] = line
-    return out
+    parts = {key: out.pop(key) for key in parser.in_part}
+    return out, parts
 
 
 def _table(name: str, comment: Sequence[str], entries: Mapping[str, str]) -> list[str]:
@@ -228,10 +252,12 @@ def _table(name: str, comment: Sequence[str], entries: Mapping[str, str]) -> lis
     )
 
 
-def declaration(page: Mapping[str, str], live: Mapping[str, str]) -> str:
-    """The text of types/page.d.ts for the page's ids (page_elements) and the live ones: the same text for the same
-    tables, whatever their order. Raises PageError for an id in both - the page's own would hide the other."""
-    both = sorted(set(page) & set(live))
+def declaration(page: Mapping[str, str], live: Mapping[str, str], parts: Mapping[str, str] | None = None) -> str:
+    """The text of types/page.d.ts for the page's ids (page_elements), the live ones and the parts' (part_elements): the
+    same text for the same tables, whatever their order. Raises PageError for an id in index.html and among the live
+    ones - the page's own would hide the other."""
+    parts = parts or {}
+    both = sorted((set(page) | set(parts)) & set(live))
     if both:
         raise PageError("ids both in index.html and in LIVE_ELEMENTS: %s" % ", ".join(both))
     lines = [
@@ -250,6 +276,15 @@ def declaration(page: Mapping[str, str], live: Mapping[str, str]) -> str:
         ),
         "",
         *_table(
+            "PartElements",
+            [
+                "Elements of a part only one kind of viewer has, by id: one reached under a base path (platform/base.ts), or",
+                "one at its origin's root. The server leaves the other kind's out of the page.",
+            ],
+            parts,
+        ),
+        "",
+        *_table(
             "LiveElements",
             [
                 "Elements viewer markup makes at run time, present only in some states, by id, with the class every",
@@ -258,10 +293,11 @@ def declaration(page: Mapping[str, str], live: Mapping[str, str]) -> str:
             live,
         ),
         "",
-        "// $ of js/platform/dom.ts: a fixed element by its id is its own class and present; a live one may be missing;",
-        "// any other selector may match nothing or an element of any kind.",
+        "// $ of js/platform/dom.ts: a fixed element by its id is its own class and present; a part's or a live one may be",
+        "// missing; any other selector may match nothing or an element of any kind.",
         "interface PageLookup {",
         "  <Id extends keyof PageElements>(selector: `#${Id}`): PageElements[Id];",
+        "  <Id extends keyof PartElements>(selector: `#${Id}`): PartElements[Id] | null;",
         "  <Id extends keyof LiveElements>(selector: `#${Id}`): LiveElements[Id] | null;",
         "  (selector: string): Element | null;",
         "}",
@@ -277,7 +313,8 @@ def main(argv: Sequence[str], index: Path = INDEX, out: Path = DECLARATION) -> i
         print("usage: page_elements.py [--check]", file=sys.stderr)
         return 2
     try:
-        text = declaration(page_elements(index.read_text(encoding="utf-8")), LIVE_ELEMENTS)
+        page = index.read_text(encoding="utf-8")
+        text = declaration(page_elements(page), LIVE_ELEMENTS, part_elements(page))
     except PageError as e:
         print("%s: %s" % (index, e), file=sys.stderr)
         return 1

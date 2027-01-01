@@ -5,7 +5,7 @@ The declaration types $('#id') from index.html with no run-time check: $('#note'
 there. These tests are what makes that true:
 
 - the committed declaration is what tools/page_elements.py writes for the page now (a page change without it fails);
-- every $('#id') in the modules names an id of PageElements or LiveElements (a typo or a removed id fails);
+- every $('#id') in the modules names an id of PageElements, PartElements or LiveElements (a typo or a removed id fails);
 - every id the modules' markup makes is declared, a live one with the class every module that makes it gives it, a
   page one with the tag index.html gives it (a module that draws a page element anew keeps its tag);
 - in the browser, every PageElements id is an element of its class after boot, on each kind of document, after a
@@ -39,6 +39,7 @@ spec.loader.exec_module(tool)
 DECLARATION = VIEWER / "types" / "page.d.ts"
 MODULES = sorted((VIEWER / "js").rglob("*.ts"))
 PAGE = tool.page_elements((VIEWER / "index.html").read_text(encoding="utf-8"))
+PARTS = tool.part_elements((VIEWER / "index.html").read_text(encoding="utf-8"))
 LIVE = dict(tool.LIVE_ELEMENTS)
 
 # An id as a `#id` selector names it, whole.
@@ -116,7 +117,7 @@ class GeneratedDeclaration(unittest.TestCase):
         """A page that gained, lost or retagged an id without `uv run python tools/page_elements.py` fails here."""
         self.assertEqual(
             DECLARATION.read_text(encoding="utf-8"),
-            tool.declaration(PAGE, LIVE),
+            tool.declaration(PAGE, LIVE, PARTS),
             "types/page.d.ts is stale: run uv run python tools/page_elements.py",
         )
 
@@ -128,7 +129,7 @@ class Lookups(unittest.TestCase):
         """An id in neither table would be typed Element | null by the catch-all; it is a typo or a removed element."""
         lookups = id_lookups(module_sources())
         self.assertGreater(len(lookups), 500)  # the scan reads the modules' calls at all
-        missing = sorted({"%s: #%s" % found for found in lookups if found[1] not in PAGE and found[1] not in LIVE})
+        missing = sorted({"%s: #%s" % found for found in lookups if found[1] not in PAGE | PARTS | LIVE})
         self.assertEqual(missing, [])
 
     def test_a_lookup_of_an_undeclared_id_is_found(self):

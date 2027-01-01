@@ -31,6 +31,7 @@
 // stands and a stored answer may serve (offlineMayServe), a document read with a stored answer is answered from it
 // without asking: a visit's first reads are made one after another, and each waiting out its own request would draw the
 // page a read's wait later, every time. The light poll always asks, and its answer - any answer - takes API_OUT down.
+import { at } from './base.ts';
 import { html, lucideIcon, setHtml } from './markup.ts';
 import { errText, translateTemplate, translate } from './i18n.ts';
 import { bannerNote, lineNote, quietNote, sourceOk } from './notices.ts';
@@ -288,7 +289,7 @@ async function requestApi<Endpoint extends ApiEndpoint, Refused extends RefusalS
   } // the caller's signal still ends it
   let response;
   try {
-    response = await fetch(url, init);
+    response = await fetch(at(url), init);
     standing?.came();
   } catch (error) {
     over();

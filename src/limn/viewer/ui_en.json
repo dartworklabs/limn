@@ -2222,5 +2222,12 @@
  "여러 번 조판해도 쪽 번호와 참조가 고정되지 않아 일부 번호가 맞지 않을 수 있습니다.": "Page numbers and references didn't settle after several runs, so some numbers may be wrong.",
  "원고가 정의한 명령 안까지 강조한 비교가 만들어지지 않아, 그 명령 안의 변경은 강조하지 않고 비교했습니다.": "A comparison that marks changes inside the manuscript's own commands didn't build, so changes inside them aren't marked.",
  "비교 PDF에 쓸 글꼴이 서버에 없습니다: {fonts}. 서버에 글꼴을 설치하거나 소스 변경사항을 확인하세요.": "The server lacks fonts for the comparison PDF: {fonts}. Install them on the server, or check the source diff.",
- "이 원고는 LuaLaTeX로만 조판됩니다. 비교 PDF는 pdfLaTeX와 XeLaTeX만 사용합니다. 소스 변경사항을 확인하세요.": "This manuscript only compiles with LuaLaTeX, and the comparison PDF uses only pdfLaTeX and XeLaTeX. Check the source diff."
+ "이 원고는 LuaLaTeX로만 조판됩니다. 비교 PDF는 pdfLaTeX와 XeLaTeX만 사용합니다. 소스 변경사항을 확인하세요.": "This manuscript only compiles with LuaLaTeX, and the comparison PDF uses only pdfLaTeX and XeLaTeX. Check the source diff.",
+ "논문": "Papers",
+ "논문 목록으로": "Back to papers",
+ "이 서버의 논문 목록으로 갑니다": "Goes to this server's list of papers",
+ "이 서버의 모든 논문에 적용됩니다": "Applies to every paper on this server",
+ "에이전트에 부탁": "Ask an agent",
+ "이 핀을 처리해 달라는 말을 이 논문의 주소와 함께 복사합니다. 에이전트와의 채팅창에 붙이세요": "Copies a request to handle this pin, with this paper's address. Paste it into your chat with the agent",
+ "{url} 의 {n}번 핀을 처리해 줘": "Please handle pin #{n} at {url}"
 }

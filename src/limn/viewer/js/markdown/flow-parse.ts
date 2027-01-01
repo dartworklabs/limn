@@ -1,4 +1,5 @@
 /** Manage the document parse worker, validate its replies and expire superseded jobs. */
+import { at } from '../platform/base.ts';
 import { isRecord } from '../platform/tables.ts';
 import { MARKDOWN_LIMIT } from '../app/rules-tables.ts';
 import { MARKDOWN_LIMITS } from './state.ts';
@@ -128,7 +129,7 @@ function parseMarkdown(text: string): Promise<MarkdownParse | null> {
     let worker = MARKDOWN_WORKER;
     try {
       if (!worker) {
-        const started = new Worker('/md-parse.mjs', { type: 'module' });
+        const started = new Worker(at('/md-parse.mjs'), { type: 'module' });
         worker = MARKDOWN_WORKER = started;
         worker.onmessage = (message: MessageEvent<unknown>) => {
           const job = MARKDOWN_JOB;

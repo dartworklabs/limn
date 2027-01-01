@@ -56,9 +56,9 @@ class AccessOptions:
 class RunConfig:
     """The settings of one run, fixed at startup. Every project-specific value passes through here.
 
-    No field has a default but `pairs`, whose empty value is an instance that declares no pair: the startup steps state
-    every other one (server.configure_run), so a setting added later can never fall back silently at a place that did
-    not think about it."""
+    No field has a default but `pairs`, whose empty value is an instance that declares no pair, and `base`, whose empty
+    value is a run at its origin's root: the startup steps state every other one (server.configure_run), so a setting
+    added later can never fall back silently at a place that did not think about it."""
 
     src: Path  # --manuscript: the manuscript tree
     main: Path  # the main .tex (the first LaTeX --doc document's, else --main's or the detected one)
@@ -78,6 +78,7 @@ class RunConfig:
     access: AccessOptions  # --auth, --bind and the other access options
     ui_lang: UiLang | None  # --ui-lang: the viewer's default interface language (None = the browser's decides)
     pairs: tuple[PairDecl, ...] = ()  # --pair: the translation pairs of two documents (none = no pair declared)
+    base: str = ""  # the path the browser reaches this run under behind a front server ("/p/<id>"; "" = the root)
 
     @property
     def paths(self) -> RunPaths:
