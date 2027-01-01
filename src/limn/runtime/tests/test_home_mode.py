@@ -265,12 +265,28 @@ class PaperServer(Started):
                 file.write_text(text, encoding="utf-8")
                 for path in ("/", "/api/meta", "/api/pins", "/pins.md", "/nowhere"):
                     code, body = self.call("GET", path, bob)
-                    self.assertEqual((code, json.loads(body)["reason"]), (404, "not_found"), path)
+                    self.assertEqual((code, json.loads(body)["reason"]), (404, "no_such_paper"), path)
                     self.assertNotIn("Heat pumps", body)
                 asked = {token: {"Authorization": "Bearer " + token} for token in (TOKEN, MADE_BY_ALICE)}
                 self.assertEqual(self.call("GET", "/api/pins", asked[TOKEN])[0], 404)
                 self.assertEqual(self.call("GET", "/api/pins", asked[MADE_BY_ALICE])[0], 200)
                 self.assertNotIn("bob@example.com", self.call("GET", "/api/people", home_headers(ALICE))[1])
+                pin = {
+                    "file": "paper.typ",
+                    "lo": 1,
+                    "hi": 1,
+                    "page": 1,
+                    "note": "@Bob look",
+                    "assignee": "bob@example.com",
+                }
+                code, body = self.call("POST", "/api/pin", home_headers(ALICE), pin)
+                self.assertEqual((code, json.loads(body)["reason"]), (400, "unknown_assignee"))
+                del pin["assignee"]
+                made = json.loads(self.call("POST", "/api/pin", home_headers(ALICE), pin)[1])["id"]
+                answer = {"text": "@Bob here", "mentions": ["bob@example.com"]}
+                self.assertEqual(self.call("POST", "/api/pins/%d/reply" % made, home_headers(ALICE), answer)[0], 200)
+                events = self.folder / "state" / "events.jsonl"
+                self.assertNotIn("bob@example.com", events.read_text("utf-8") if events.exists() else "")
         finally:
             file.unlink()
         self.assertEqual(self.call("GET", "/api/meta", bob)[0], 200)

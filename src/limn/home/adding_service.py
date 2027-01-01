@@ -242,9 +242,11 @@ class PaperDesk:
         repository = self.catalogue.known(number)
         if repository is None or self.catalogue.token_of(repository) is None:
             return MISSING
+        source = GithubSource(repository.number, repository.name, repository.branch)
+        if self.readers.closed(self.registry.now(), source, adder.sight):
+            return MISSING
         if (full := room_for(self.folders.data, repository.size, self.free)) is not None:
             return full
-        source = GithubSource(repository.number, repository.name, repository.branch)
         added = self._add(source, main, build_root or BuildRoot("."), adder, Connecting())
         match added:
             case Added(paper=paper):
@@ -255,11 +257,11 @@ class PaperDesk:
 
     def add_folder(self, folder: Path, main: MainFile, adder: Adder) -> Added | CannotDo:
         """Connect a manuscript of an allowed folder. One with files of a paper that adder may not see is not allowed."""
-        place = allowed(folder, self.settings().roots)
+        place = allowed(folder, self.settings().roots, self.own_places())
         if place is None:
             return NOT_ALLOWED
         source = FolderSource(place, False)
-        if self.readers.closed(self.registry.now(), source, adder.sight):
+        if self.readers.closed(self.registry.now(), source, adder.sight, main):
             return NOT_ALLOWED
         found = manuscript_at(place, main)
         if found is None:
@@ -272,6 +274,11 @@ class PaperDesk:
             case CannotDo():
                 pass
         return added
+
+    def own_places(self) -> tuple[Path, ...]:
+        """The folders where the home keeps what it has of every paper. Nobody connects a manuscript in them."""
+        aside = self.settings().backup.folder
+        return (self.folders.data,) if aside is None else (self.folders.data, aside)
 
     def _start_folder(self, wanted: PaperId) -> None:
         """Start a folder's paper, once an earlier server of it has ended."""
@@ -346,7 +353,7 @@ class PaperDesk:
 
         def step(papers: Papers) -> Papers:
             """Add the paper, or refuse."""
-            if self.readers.closed(papers, source, adder.sight):
+            if self.readers.closed(papers, source, adder.sight, main):
                 raise Refused(MISSING if type(source) is GithubSource else NOT_ALLOWED)
             before = paper_of(papers, source, main if like is None else main_below_root(like.paper))
             if before is not None and not listed_no_more(before):
@@ -362,12 +369,14 @@ class PaperDesk:
                 paper = Paper(wanted, standing, source, main, build_root, called, adder.login, self.now())
             if before is not None:
                 paper = _with_what_it_had(paper, before, like is not None)
+                if self.readers.limits(before.id) and not adder.rules(before):
+                    paper = replace(paper, added_by=before.added_by)  # who chooses its readers
             for other in self.others(paper):
                 if not _came_from(paper, other, like):
                     raise Refused(served_by(other) if like is None or like.paper.origin is None else beside(other))
             if type(standing) is Ready and (claimed := self.claimed(paper)) is not None:
                 raise Refused(CannotDo(ReasonCode("claimed_elsewhere"), Words(claimed)))
-            if (unsaid := self.readers.settle(papers, paper, before is not None, adder)) is not None:
+            if (unsaid := self.readers.settle(papers, paper, before, adder)) is not None:
                 raise Refused(unsaid)
             if like is not None:
                 like.settle(wanted, before)

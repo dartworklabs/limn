@@ -364,6 +364,7 @@ def assemble_application(config: RunConfig, runtime: RunResources) -> ServerAsse
         docs=docs,
         builds=builds.pins,
         known_people=lambda records: collaboration.people.known(records),
+        reachable_people=lambda records: collaboration.people.reachable(records),
         notice_sink=lambda notice: collaboration.notices.make_event(notice),
         emit_events=lambda events: collaboration.notices.emit_events(events),
         recent_events=lambda: [dict(row) for row in collaboration.notices.read()[0]],

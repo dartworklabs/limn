@@ -3099,7 +3099,8 @@ async function requestApi(
   over();
   API_OUT = false;
   const status = response.status;
-  if (status === 401 || status === 403) requestFallback().refused(endpoint, body);
+  const paperGone = status === 404 && isRecord(body) && body.reason === 'no_such_paper';
+  if (status === 401 || status === 403 || paperGone) requestFallback().refused(endpoint, body);
   if (status >= 400 && !isExpected(status, options.expect || [])) {
     if (!options.silent) apiFailed(options, errText(body) || 'HTTP ' + status, false);
     throw apiError(status, body);

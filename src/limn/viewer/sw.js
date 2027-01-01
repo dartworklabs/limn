@@ -235,9 +235,13 @@ function pageRecords() {
 // is another address's, and a server that is broken (5xx) or does not answer says nothing about the person. Neither does
 // one that cannot read its own member files (UNTOLD): it lets nobody in until its owner has mended them.
 const UNTOLD = ['access_unreadable', 'people_unreadable'];
+// Nor does any other 404 than the one of a whole paper: one of several on a server is not there for who may not see it.
+const NO_PAPER = 'no_such_paper';
 function refused(response) {
   return (
-    (response.status === 401 || response.status === 403) &&
+    (response.status === 401 ||
+      response.status === 403 ||
+      (response.status === 404 && response.headers.get('X-Limn-Reason') === NO_PAPER)) &&
     !response.redirected &&
     !UNTOLD.includes(response.headers.get('X-Limn-Reason'))
   );

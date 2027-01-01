@@ -19,7 +19,7 @@ from limn.home.values import PaperId, ReasonCode, Words
 from limn.platform.effects import reading
 from limn.runtime.activity import RequestActivity
 from limn.security.readers_service import Sight
-from limn.security.values import NO_SUCH_PAPER, AuthProvider
+from limn.security.values import NO_PAPER, NO_SUCH_PAPER, AuthProvider
 from limn.web import request_input
 from limn.web.answers import accepted
 from limn.web.app import Actor, Json, Principal
@@ -187,7 +187,7 @@ class HomeHandler(GuardedHandler):
 
     def _guard(self) -> Principal | None:
         """Admit who asks. Who may not come in is told so before the body is read, and the connection ends: a body that
-        comes slowly would hold it."""
+        comes slowly would hold it. So is who names a paper that is not there, as with one they may not see."""
         if any(self.headers.get(name) is not None for name in ("Content-Length", "Transfer-Encoding")):
             self._unread = self._turned_away = True
             try:
@@ -195,6 +195,11 @@ class HomeHandler(GuardedHandler):
                 guards = self._front().guards
                 principal = guards.identify(self.headers, self._peer())
                 guards.admit(principal, self.headers.get("Host"), self.headers)
+                match target_of(self.path, self.only):
+                    case PaperPath(paper=paper) | PaperWithoutSlash(paper=paper):
+                        self._there(paper)
+                    case HomePath() | Nowhere():
+                        pass
             except HTTPError:
                 self.close_connection = True
                 raise
@@ -319,7 +324,7 @@ class HomeHandler(GuardedHandler):
     def _there(self, paper: str, sight: Sight | None = None) -> None:
         """404 for a paper that is not on the list, and in the same words for one that is not in sight."""
         if (sight is not None and not sight.sees(paper)) or type(self.web.reach(PaperId(paper))) is NoPaper:
-            raise HTTPError(404, NO_SUCH_PAPER % paper, reason="not_found")
+            raise HTTPError(404, NO_SUCH_PAPER, reason=NO_PAPER)
 
     def _own(self, work: ExitStack, principal: Principal, path: str, query: str) -> None:
         """Answer one of the home's own paths."""
@@ -367,7 +372,7 @@ class HomeHandler(GuardedHandler):
         """Hand the request to the paper's server."""
         match self.web.reach(asked.paper):
             case NoPaper():
-                raise HTTPError(404, NO_SUCH_PAPER % asked.paper, reason="not_found")
+                raise HTTPError(404, NO_SUCH_PAPER, reason=NO_PAPER)
             case Starting():
                 raise self._not_now()
             case Stopped(words=words, reason=reason):

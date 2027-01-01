@@ -2,7 +2,8 @@
 share."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from dataclasses import replace
 from pathlib import Path
 from typing import TypeVar
 
@@ -26,6 +27,21 @@ def read_readers(path: Path) -> ReaderBook | ReadersUnusable:
     except (OSError, ValueError, RecursionError) as error:
         return ReadersUnusable("cannot read %s: %s" % (path, error))
     return ReadersUnusable("%s is not a Limn readers file" % path) if read is None else read
+
+
+def forget_people(folder: Path, logins: Collection[str]) -> None:
+    """Take people who were just removed from the list out of every group and choice, before anyone can let them in again:
+    they begin anew then. Nothing happens where nobody was ever chosen, and an unusable file stays as it is."""
+    if not logins or not (folder / READERS_FILE).exists():
+        return
+
+    def step(book: ReaderBook) -> tuple[ReaderBook, None]:
+        """The book without them."""
+        groups = tuple(replace(one, people=one.people.difference(logins)) for one in book.groups)
+        papers = {one: replace(held, people=held.people.difference(logins)) for one, held in book.papers.items()}
+        return ReaderBook(groups, papers), None
+
+    change_readers(folder, step)
 
 
 def change_readers(folder: Path, step: Callable[[ReaderBook], tuple[ReaderBook, Said]]) -> Said | ReadersUnusable:

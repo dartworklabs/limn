@@ -37,7 +37,7 @@ body:not(.lay-narrow,.band-phone,.band-short) #nav-papers{display:none}
 #crumb-papers{display:inline-flex;align-items:center;justify-content:center;flex:none;height:var(--tool-width);min-width:var(--tool-width);padding:0 var(--space-1);margin-left:var(--space-1);
   border-radius:var(--radius);color:inherit;text-decoration:none}
 #crumb-papers+.ic{flex:none;width:12px;height:12px;margin-right:var(--space-1);color:var(--subtle-foreground)}
-@media (hover:hover){#crumb-papers:hover{background:var(--accent);color:var(--foreground)}}
+@media (hover:hover){#crumb-papers:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--foreground)}}
 #crumb-papers:active{background:var(--accent);color:var(--foreground)}
 #paper-identity-mark{display:grid;place-items:center;flex:none;width:var(--space-6);height:var(--space-6)}
 /* The Limn logo (docs/handbook/viewer.md §마크와 파비콘): the confirmed icon (the i on its tile) and wordmark, inline SVG from

@@ -301,6 +301,7 @@ class PinCommands:
     docs: list[Doc]
     build_view: BuildAnswers
     known_people: Callable[[Sequence[Json] | None], Mapping[str, Record]]
+    reachable_people: Callable[[Sequence[Json] | None], Mapping[str, Record]]
     notice_sink: Callable[[PinNotice], Json | None]
     emit_events: Callable[[list[Json | None]], None]
     recent_events: Callable[[], Sequence[Json]]
@@ -371,7 +372,7 @@ class PinCommands:
         self.pin_editing = PinEditing(self.pin_context)
         self.editing_requests = EditingRequests(
             self.pin_editing,
-            lambda: self.known_people(None),
+            lambda: self.reachable_people(None),
             self.document_facts,
             EditScope(self.read_pins, lambda: self.docs, self.pin_doc_key, self.has_pages),
             self.public,
@@ -668,9 +669,13 @@ class PinCommands:
             None if pins is None else [actor for pin in pins for actor in people_facts(pin.record)]
         )
 
-    def known_record_people(self, records: Sequence[Record]) -> Mapping[str, Record]:
-        """Return known people with detached record facts for pin-owned policies."""
-        return self.known_people([actor for record in records for actor in people_facts(record)])
+    def reachable_pin_people(self, pins: Sequence[Pin]) -> Mapping[str, Record]:
+        """Return the people a reply can mention, the actors of the supplied pins among them."""
+        return self.reachable_people([actor for pin in pins for actor in people_facts(pin.record)])
+
+    def reachable_record_people(self, records: Sequence[Record]) -> Mapping[str, Record]:
+        """Return the people a note can mention, the actors of detached record facts among them."""
+        return self.reachable_people([actor for record in records for actor in people_facts(record)])
 
     def document_facts(self, doc: Doc) -> DocumentFacts:
         """The parsing facts of document doc (limn.runtime.documents.DocumentFacts) with this instance's manuscript root, state
@@ -803,7 +808,7 @@ class PinCommands:
             emit_events=self.emit_events,
             who=who,
             audit=self.http_audit,
-            known_people=self.known_pin_people,
+            known_people=self.reachable_pin_people,
             note_tags=lambda note, old_note, pins, hints, actor, pid: pin_note_tags(
                 note,
                 old_note,
@@ -811,7 +816,7 @@ class PinCommands:
                 hints,
                 actor,
                 pid,
-                self.known_record_people,
+                self.reachable_record_people,
                 self.recent_events,
                 time.time,
             ),

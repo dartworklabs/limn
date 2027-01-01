@@ -351,7 +351,8 @@ _MEANING = {
     "conflict": "The pin has changed since you read it, and nothing was written. Read it again and decide anew.",
     "full": "The conversation of this pin takes no more entries.",
     "pin_not_found": "The paper has no pin with this number.",
-    "not_found": "There is no such paper at this address; list_papers gives the papers.",
+    "no_such_paper": "There is no such paper at this address; list_papers gives the papers.",
+    "not_found": "There is nothing at this address; list_papers gives the papers.",
     "viewer_only": "The person this computer is connected for may only view here.",
 }
 

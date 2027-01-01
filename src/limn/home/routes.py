@@ -48,6 +48,7 @@ from limn.web.app import Json as Body, Principal
 from limn.web.reply import Reply, json_reply
 
 DONE: Json = {"ok": True}
+NO_NUMBER = RepositoryNumber(0)  # no repository has it: what is answered of one that is not there
 CRASHED = Words("")
 NO_BACKUP = "핀을 백업하지 못했습니다. 이 서버의 소유자에게 알리세요."
 
@@ -215,6 +216,12 @@ class HomeAnswers:
             "limited": paper is not None and self.parts.desk.readers.limits(paper.id),
         }
 
+    def _repository(self, number: RepositoryNumber) -> GithubSource:
+        """The repository of this number as a source, without a name while the home knows none of it."""
+        known = self.parts.catalogue.known(number)
+        name, branch = (RepositoryName(""), Branch("")) if known is None else (known.name, known.branch)
+        return GithubSource(number, name, branch)
+
     def _closed(self, source: Source, asked: HomeRequest) -> bool:
         """Whether source holds files of a paper that whoever asks may not see: to them it is not there."""
         desk = self.parts.desk
@@ -228,7 +235,7 @@ class HomeAnswers:
     def refresh(self, asked: HomeRequest) -> Reply | CannotDo:
         """POST /api/sources/refresh: the one request that asks GitHub."""
         number = accepted(refresh_request(asked.body))
-        if number is not None and self._closed(GithubSource(number, RepositoryName(""), Branch("")), asked):
+        if number is not None and self._closed(self._repository(number), asked):
             return MISSING
         refused = self.parts.catalogue.refresh(number)
         return json_reply(DONE, 202) if refused is None else refused
@@ -268,8 +275,10 @@ class HomeAnswers:
         """GET /api/sources/github/manuscripts. A repository that is not there for whoever asks is answered as one
         nobody ever looked through."""
         number = accepted(asked_repository(asked.query))
-        source = GithubSource(number, RepositoryName(""), Branch(""))
+        source = self._repository(number)
         closed = self._closed(source, asked)
+        if closed:
+            source = GithubSource(NO_NUMBER, RepositoryName(""), Branch(""))
         searched = Searched() if closed else self.parts.catalogue.searched(number)
         found = searched.found
         return json_reply(
@@ -279,7 +288,7 @@ class HomeAnswers:
                 "truncated": found is not None and found.truncated,
                 "error": None if searched.why is None else searched.why.words,
                 "reason": None if searched.why is None else searched.why.reason,
-                "readers": None if closed else self._starts_with(source, asked),
+                "readers": self._starts_with(source, asked),
                 "manuscripts": [
                     {"main": one.main, "title": one.title, **self._placed(source, one.main)}
                     for one in (() if found is None else found.manuscripts)
@@ -289,7 +298,7 @@ class HomeAnswers:
 
     def folders(self, asked: HomeRequest) -> Reply:
         """GET /api/sources/folders."""
-        found = manuscripts_below(self.parts.settings().roots)
+        found = manuscripts_below(self.parts.settings().roots, self.parts.desk.own_places())
         return json_reply(
             {
                 "folders": [

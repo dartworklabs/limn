@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from limn.home.contracts import CannotDo, Everybody
 from limn.home.front_http import HomeRequest, HomeRoute, editors, owners
 from limn.home.papers_answer import Json, Reader, may_choose_readers
-from limn.home.readers_service import PEOPLE_UNUSABLE, UNUSABLE, Adder, PaperReaders, why_not
+from limn.home.readers_service import NOT_YOURS, PEOPLE_UNUSABLE, UNUSABLE, Adder, PaperReaders, why_not
 from limn.home.request_parse import group_request, readers_request
-from limn.home.rules import share_files
-from limn.home.values import GroupId, Login, PaperId, Papers, ReasonCode, Words
+from limn.home.rules import main_below_root
+from limn.home.values import GroupId, Login, PaperId, Papers
 from limn.security.http import MemberDesk
 from limn.security.people_parse import PersonRow
 from limn.security.readers_parse import Group, ReaderBook, Readers, ReadersUnusable
@@ -21,9 +21,6 @@ from limn.web.answers import accepted
 from limn.web.reply import Reply, json_reply
 
 DONE: Json = {"ok": True}
-NOT_YOURS = CannotDo(
-    ReasonCode("not_allowed"), Words("이 논문을 볼 수 있는 사람은 소유자와 이 논문을 추가한 사람만 바꿀 수 있습니다.")
-)
 
 
 @dataclass(frozen=True)
@@ -166,7 +163,9 @@ class PeopleAnswers:
         papers = self.parts.papers()
         paper = papers.named(PaperId(asked.id))
         shared = paper is not None and any(
-            one.id != paper.id and share_files(one.source, paper.source) and asked.sight.sees(one.id)
+            one.id != paper.id
+            and asked.sight.sees(one.id)
+            and self.parts.readers.shares(one, paper.source, main_below_root(paper))
             for one in papers.listed
         )
         return json_reply({"readers": readers_fields(limited.get(asked.id)), "shared": shared})

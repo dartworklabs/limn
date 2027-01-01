@@ -14,6 +14,7 @@ from limn.home.agents_service import Agents, Codes
 from limn.home.backup_service import Backups
 from limn.home.catalogue_service import Catalogue
 from limn.home.clone_service import GITHUB, Cloner
+from limn.home.clones_service import Clones
 from limn.home.contracts import CannotDo, Other, OtherHome
 from limn.home.control_application import Control, ControlDoor
 from limn.home.front_http import HomeHandler, HomeWeb
@@ -278,7 +279,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
     change = Readership(
         run.access_dir, members, lambda action, by, details: security.http_audit(audit_action(action), by, details)
     )
-    readers, tailnet = PaperReaders(security.readers, change, members), DirectoryCache()
+    readers, tailnet = PaperReaders(security.readers, change, members, Clones().at), DirectoryCache()
     cloner = Cloner(data / TOKEN_FILE, options.github)
     catalogue = Catalogue(Github(options.github_api), lambda: read_tokens(data), lambda: Moment(needs.now()))
     hosts, turns = options.access.public_hosts, options.turns

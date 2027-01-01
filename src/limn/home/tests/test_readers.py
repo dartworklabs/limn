@@ -1,19 +1,23 @@
 """Who sees which paper: one that a person may not see is not there for them, by whatever way they ask."""
 
 import json
+import re
+import socket
+import subprocess
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from limn.administration.member_state import member_add, member_remove
 from limn.home.contracts import Chosen, NotSaid
 from limn.home.front_http import anyone, editors, owners, people
 from limn.home.readers_service import Adder
 from limn.home.values import GroupId, Login, MainFile, PaperId
 from limn.security.readers_parse import ReaderBook
 
-from helpers_papers_home import ALICE, BOB, CAROL, DAVE, Answer, Bench, bench, until, write_people
+from helpers_papers_home import ALICE, BOB, CAROL, DAVE, ELSEWHERE, Answer, Bench, bench, until, write_people
 
 EVE, FRED = "eve@example.com", "fred@example.com"  # an editor and a viewer besides the helpers' people
 TEX = "\\documentclass{article}\n\\begin{document}x\\end{document}\n"
@@ -93,6 +97,29 @@ def test_a_paper_one_may_not_see_is_answered_as_one_that_is_not_there(home: Benc
     assert home.asked(hidden) == []
 
 
+@pytest.mark.parametrize("sent", [b"Content-Length: 2000000", b"Transfer-Encoding: chunked", b"Content-Length: 5"])
+def test_a_body_that_is_refused_or_never_comes_tells_no_more(home: Bench, sent: bytes) -> None:
+    """Whether a paper is there is not to be learned from when its body is looked at either."""
+    hidden = home.add("heat")
+    limit(home, hidden)
+
+    def said(paper: str, path: str) -> bytes:
+        """The answer, while the body is still to come."""
+        lines = (
+            b"POST %s HTTP/1.1" % (path % paper).encode(), b"Host: limn.example.ts.net",
+            b"X-Forwarded-For: " + ELSEWHERE.encode(), b"Tailscale-User-Login: " + BOB.encode(),
+            b"Content-Type: application/json", sent,
+        )  # fmt: skip
+        with socket.create_connection(("127.0.0.1", home.port), timeout=5) as link:
+            link.sendall(b"\r\n".join(lines) + b"\r\n\r\n")
+            whole = b"".join(iter(lambda: link.recv(65536), b""))  # the home ends the connection
+        return re.sub(rb"Date: [^\r]+", b"", whole)
+
+    for path in ("/p/%s/api/pin", "/p/%s"):
+        assert said(hidden, path) == said("x" * len(hidden), path)
+        assert said(hidden, path).startswith(b"HTTP/1.1 404"), path
+
+
 def test_an_agent_sees_what_the_person_it_stands_for_sees(home: Bench) -> None:
     """From the next request on, whichever way it changes."""
     paper = home.add("heat")
@@ -163,11 +190,26 @@ def test_who_is_taken_off_the_list_by_a_command_is_forgotten_too(home: Bench) ->
     assert (ids(home, CAROL), ids(home, FRED)) == (set(), {paper})
 
 
-def test_a_list_of_people_that_cannot_be_read_wipes_no_choice(home: Bench) -> None:
+def test_who_is_let_in_again_at_once_begins_anew(home: Bench) -> None:
+    """The command forgets them itself: the home, which looks every few seconds, may see nobody missing."""
+    paper = home.add("heat")
+    team = group(home, "Team", CAROL, FRED)
+    limit(home, paper, CAROL, groups=(team,))
+    access = home.data / "access"
+    assert member_remove(access, CAROL, lambda *_: None) is not None
+    member_add(access, CAROL, "viewer", None, lambda *_: None)
+    assert (ids(home, CAROL), ids(home, FRED)) == (set(), {paper})
+
+
+@pytest.mark.parametrize("people", ["{", None, '{"version": 1, "people": []}'])
+def test_a_list_of_people_that_is_not_whole_wipes_no_choice(home: Bench, people: str | None) -> None:
     """It is nobody's list, not a list of nobody."""
     limit(home, home.add("heat"), CAROL)
     held = (home.data / "access" / "readers.json").read_text()
-    (home.data / "access" / "people.json").write_text("{")
+    place = home.data / "access" / "people.json"
+    place.unlink()
+    if people is not None:
+        place.write_text(people)
     home.home.agents.end_those_of_who_left()
     assert (home.data / "access" / "readers.json").read_text() == held
 
@@ -329,6 +371,57 @@ def test_a_folder_with_a_paper_one_may_not_see_is_not_offered_or_taken(home: Ben
     home.post("/api/papers/heat/remove")
     body = {"source": "folder", "folder": str(hidden), "main": "main.tex"}
     assert home.post("/api/papers/add", body, BOB).status == 403
+
+
+@pytest.mark.parametrize("remote", ["git@work:Example/Heat.git", "https://github.com/example/heat"])
+def test_another_clone_of_a_limited_paper_s_repository_is_not_offered_or_taken(home: Bench, remote: str) -> None:
+    """It would show the same files, wherever it lies on this machine and whatever ssh calls GitHub."""
+    home.add("heat")
+    for name in ("heat", "copy"):
+        folder = home.papers / name
+        folder.mkdir(exist_ok=True)
+        (folder / "main.tex").write_text(TEX)
+        subprocess.run(["git", "init", "-q", folder], check=True)
+        subprocess.run(["git", "-C", folder, "remote", "add", "origin", remote], check=True)
+    limit(home, "heat")
+    assert home.get("/api/sources/folders", BOB).json["folders"] == []
+    body = {"source": "folder", "folder": str(home.papers / "copy"), "main": "main.tex"}
+    refused = home.post("/api/papers/add", body, BOB)
+    assert (refused.status, refused.json["reason"]) == (403, "folder_not_allowed")
+    assert home.get("/api/sources/folders").json["folders"][0]["readers"] == {"people": [], "groups": []}
+
+
+def test_what_the_home_keeps_is_no_manuscript_to_connect(home: Bench) -> None:
+    """An allowed folder that holds the home's own one opens no paper's files, and neither does a hidden folder."""
+    kept, hidden = home.data / "papers" / "heat" / "checkout", home.data.parent / ".cache"
+    aside = home.data.parent / "copies"
+    for folder in (kept, hidden, aside):
+        folder.mkdir(parents=True)
+        (folder / "main.tex").write_text(TEX)
+    home.manuscript("free", TEX)
+    (home.data.parent / "main.tex").write_text(TEX)
+    settings = {"version": 1, "roots": [str(home.data.parent)], "backup": {"folder": str(aside)}}
+    (home.data / "settings.json").write_text(json.dumps(settings))
+    assert home.home.desk.settings().backup.folder == aside
+    offered = [one["folder"] for one in home.get("/api/sources/folders", BOB).json["folders"]]
+    assert offered == [str(home.papers / "free")]
+    for folder in (kept, hidden, aside, home.data.parent, home.data):
+        body = {"source": "folder", "folder": str(folder), "main": "main.tex"}
+        assert home.post("/api/papers/add", body, BOB).json["reason"] == "folder_not_allowed", folder
+
+
+def test_whoever_could_not_choose_its_readers_cannot_by_bringing_a_paper_back(home: Bench) -> None:
+    """A paper of somebody else's stays theirs to open."""
+    paper = home.add("heat")
+    limit(home, paper, BOB)
+    home.post("/api/papers/%s/remove" % paper)
+    (home.papers / "heat" / "main.tex").write_text(TEX)
+    body = {"source": "folder", "folder": str(home.papers / "heat"), "main": "main.tex"}
+    refused = home.post("/api/papers/add", {**body, "readers": {"people": [EVE], "groups": []}}, BOB)
+    assert (refused.status, refused.json["reason"]) == (403, "not_allowed")
+    assert home.post("/api/papers/add", body, BOB).status == 202
+    assert home.post("/api/papers/%s/readers" % paper, {"readers": None}, BOB).status == 403
+    assert (ids(home, BOB), ids(home, EVE)) == ({paper}, set())
 
 
 def test_a_paper_that_comes_back_is_as_limited_as_it_was(home: Bench) -> None:

@@ -84,8 +84,10 @@ class FakeHome:
         if (asked.method, asked.path) == ("GET", "/api/papers"):
             return 200, {"papers": self.papers}
         parts = asked.path.split("/")
-        if len(parts) < 5 or parts[1] != "p" or parts[2] not in self.pins:
+        if len(parts) < 5 or parts[1] != "p":
             return 404, {"error": "없는 경로입니다", "reason": "not_found"}
+        if parts[2] not in self.pins:
+            return 404, {"error": "없는 논문입니다.", "reason": "no_such_paper"}
         return self.pin_api(self.pins[parts[2]], asked, parts[3:])
 
     def redeem(self, body: object) -> Reply:

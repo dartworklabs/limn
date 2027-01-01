@@ -55,7 +55,8 @@ class ModuleBoundary(unittest.TestCase):
     """people.py sits below the server: the state dir, lock, memo, clock and agent rule come in as arguments."""
 
     def test_imports_only_the_standard_library_and_limn_files(self):
-        """No server, HTTP, subprocess or clock import; of limn only the file helpers, the paths, the row parser and leaf modules."""
+        """No server, HTTP, subprocess or clock import; of limn only the file helpers, the paths, the row parser, leaf
+        modules, and the store of the readers of papers, which who is removed goes out of."""
         tree = ast.parse(PEOPLE_PY.read_text(encoding="utf-8"))
         modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         modules |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
@@ -66,6 +67,7 @@ class ModuleBoundary(unittest.TestCase):
                 "limn.platform.text",
                 "limn.runtime.paths",
                 "limn.security.people_parse",
+                "limn.security.readers_store",
                 "limn.security.values",
             },
         )

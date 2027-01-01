@@ -78,23 +78,36 @@ def manuscript_at(folder: Path, main: MainFile) -> Manuscript | None:
     return Manuscript(folder, main, title_in(main, text), build_root_of(main, list(_sources(folder, main))))
 
 
-def allowed(folder: Path, roots: Sequence[Path]) -> Path | None:
-    """The real place of folder when it is one of roots or below one, links followed."""
+def _touches(folder: Path, kept: Sequence[Path]) -> bool:
+    """Whether folder is in one of kept or holds one: what the home keeps of every paper is there."""
+    return any(folder.is_relative_to(one) or one.is_relative_to(folder) for one in kept)
+
+
+def allowed(folder: Path, roots: Sequence[Path], kept: Sequence[Path] = ()) -> Path | None:
+    """The real place of folder when it is one of roots or below one, links followed. One that the list passes over is
+    none: below a folder whose name starts with a dot, or a place of the home's own (kept)."""
     try:
         real = folder.resolve(strict=True)
-        below = any(real.is_relative_to(root.resolve(strict=True)) for root in roots)
+        tops = [root.resolve(strict=True) for root in roots]
     except (OSError, RuntimeError):
         return None
-    return real if below and real.is_dir() else None
+    below = [real.relative_to(top).parts for top in tops if real.is_relative_to(top)]
+    shown = any(not any(part.startswith(".") for part in parts) for parts in below)
+    return real if shown and real.is_dir() and not _touches(real, [one.resolve() for one in kept]) else None
 
 
-def manuscripts_below(roots: Sequence[Path]) -> tuple[Manuscript, ...]:
+def manuscripts_below(roots: Sequence[Path], kept: Sequence[Path] = ()) -> tuple[Manuscript, ...]:
     """The manuscripts in the allowed folders: each folder with a main file in it, a few levels deep. What a main file's
-    folder holds further down is its own."""
+    folder holds further down is its own. The home's own places (kept) are passed over."""
     found: list[Manuscript] = []
+    places = [one.resolve() for one in kept]
     for root in roots:
         for place, folders, files in os.walk(root):
             here = Path(place)
+            if _touches(here.resolve(), places):
+                files.clear()
+                if any(here.resolve().is_relative_to(one) for one in places):
+                    folders.clear()
             folders[:] = sorted(name for name in folders if not name.startswith(".") and is_text(name))
             mains = [
                 Manuscript(here, MainFile(name), title_in(name, text), BuildRoot("."))

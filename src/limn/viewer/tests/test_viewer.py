@@ -2518,7 +2518,8 @@ class FrontendHoverForMouse(unittest.TestCase):
         )
         rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         self.assertIn(".ref-head:active{cursor:grabbing}", rules)
-        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 6)
+        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 7)
+        self.assertIn("#crumb-papers:active{", rules)  # a link, which the wash of the buttons leaves out
         self.assertIn("box-shadow:none;--face-fill:var(--accent)", rules)
         self.assertIn('#bar1 #btn-rebuild.btn-default:active:not(:disabled,[aria-disabled="true"])', rules)
         self.assertIn('button:active:not(:disabled,[aria-disabled="true"])', rules)

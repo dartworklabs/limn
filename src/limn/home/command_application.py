@@ -15,6 +15,7 @@ from pathlib import Path
 
 from limn.home.application import home_messages
 from limn.home.archive_store import ArchiveUnusable, clear, unpack
+from limn.home.clones_service import Clones
 from limn.home.contracts import CannotDo
 from limn.home.control_application import HomeNotRunning, Json, ask_home, put_back_fields
 from limn.home.github_parse import GithubToken
@@ -409,7 +410,8 @@ def _readers_of(data: Path) -> PaperReaders:
         """Write a change beside the others."""
         return append_audit(access, audit_entry(audit_action(action), by, "cli", details, datetime.now().timestamp()))
 
-    return PaperReaders(lambda: read_readers(access / READERS_FILE), Readership(access, members, record), members)
+    change = Readership(access, members, record)
+    return PaperReaders(lambda: read_readers(access / READERS_FILE), change, members, Clones().at)
 
 
 def _restore_stopped(name: str, data: Path, archive: Path, paper: str | None) -> object:

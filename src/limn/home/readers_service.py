@@ -3,10 +3,22 @@ comes onto the list, and who it is that may change it. The rule itself is limn.s
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from limn.home.contracts import CannotDo, Chosen, Everybody, NotSaid, Wanted
-from limn.home.rules import share_files
-from limn.home.values import Login, Paper, PaperId, Papers, ReasonCode, Source, Words
+from limn.home.rules import main_below_root, share_files
+from limn.home.values import (
+    FolderSource,
+    GithubSource,
+    Login,
+    MainFile,
+    Paper,
+    PaperId,
+    Papers,
+    ReasonCode,
+    Source,
+    Words,
+)
 from limn.security.readers_parse import ReaderBook, Readers, ReadersUnusable
 from limn.security.readers_service import (
     NameTaken,
@@ -26,6 +38,9 @@ UNUSABLE = CannotDo(
 PEOPLE_UNUSABLE = CannotDo(
     ReasonCode("people_unreadable"), Words("사람 명단을 읽을 수 없어 바꾸지 못했습니다. 이 서버의 관리자에게 알리세요.")
 )
+NOT_YOURS = CannotDo(
+    ReasonCode("not_allowed"), Words("이 논문을 볼 수 있는 사람은 소유자와 이 논문을 추가한 사람만 바꿀 수 있습니다.")
+)
 NO_GROUP = CannotDo(ReasonCode("no_such_group"), Words("없어진 그룹입니다. 화면을 새로 고친 뒤 다시 고르세요."))
 
 
@@ -37,6 +52,10 @@ class Adder:
     login: Login
     sight: Sight | None = None
     wanted: Wanted = field(default_factory=NotSaid)
+
+    def rules(self, paper: Paper) -> bool:
+        """Whether they may choose who sees a paper that was here before: an owner, or who added it then."""
+        return self.sight is None or self.sight.owns or paper.added_by == self.login
 
     def choice(self) -> Wanted:
         """What they want. Somebody who is no owner would otherwise lose the paper they add to their own choice."""
@@ -65,11 +84,30 @@ def why_not(refused: NotChanged) -> CannotDo:
 @dataclass(frozen=True)
 class PaperReaders:
     """The readers of the home's papers. book is what readers.json says now, change writes it, members are the people of
-    the home with their roles, None while their list cannot be used."""
+    the home with their roles, None while their list cannot be used, and repositories names those a folder of this
+    machine is a clone of."""
 
     book: Callable[[], ReaderBook | ReadersUnusable]
     change: Readership
     members: Callable[[], Mapping[str, Role] | None]
+    repositories: Callable[[Path], frozenset[str]]
+
+    def _named(self, source: Source, main: MainFile | None) -> frozenset[str]:
+        """The repositories the files of source are of, by name. The main file may lie in a clone below the folder."""
+        match source:
+            case GithubSource(name=name):
+                return frozenset[str]((name.lower(),)) if name else frozenset[str]()
+            case FolderSource(folder=folder):
+                below = frozenset[str]() if main is None else self.repositories((folder / main).parent)
+                return self.repositories(folder) | below
+
+    def shares(self, paper: Paper, source: Source, main: MainFile | None = None) -> bool:
+        """Whether paper shows files of source: one repository or one folder, or a folder that is a clone of the other's
+        repository. main is the main file in source, where it is known."""
+        if share_files(paper.source, source):
+            return True
+        named = self._named(source, main)
+        return bool(named) and not named.isdisjoint(self._named(paper.source, main_below_root(paper)))
 
     def limits(self, paper: PaperId) -> bool:
         """Whether somebody the home lets in may not see the paper."""
@@ -89,40 +127,45 @@ class PaperReaders:
             case ReaderBook(papers=papers) as book:
                 return len(owners | (book.chosen(papers[paper]) & members.keys())) if paper in papers else None
 
-    def closed(self, papers: Papers, source: Source, sight: Sight | None) -> bool:
+    def closed(self, papers: Papers, source: Source, sight: Sight | None, main: MainFile | None = None) -> bool:
         """Whether source holds the files of a paper, on the list or taken off it, that whoever asks may not see. Another
         paper of the same files would show them."""
         if sight is None:
             return False
-        return any(share_files(paper.source, source) and not sight.sees(paper.id) for paper in papers.listed)
+        return any(not sight.sees(paper.id) and self.shares(paper, source, main) for paper in papers.listed)
 
-    def settle(self, papers: Papers, paper: Paper, comes_back: bool, adder: Adder) -> CannotDo | None:
-        """Write down who sees a paper that is about to come onto the list.
+    def settle(self, papers: Papers, paper: Paper, before: Paper | None, adder: Adder) -> CannotDo | None:
+        """Write down who sees a paper that is about to come onto the list; before is the same one as it was taken off.
 
-        One that comes back keeps the limit it had, unless other readers are chosen: who adds it again may not know of
-        it. A new one that nobody said anything of is as limited as the papers it shares its files with."""
+        One that comes back keeps the limit it had: who adds it again may not know of it. Other readers are chosen for it
+        by who could have done so while it was there. A new one that nobody said anything of is as limited as the papers
+        it shares its files with."""
         wanted = adder.choice()
-        if comes_back and self.limits(paper.id) and type(wanted) is not Chosen:
-            return None
+        if before is not None and self.limits(paper.id):
+            if type(wanted) is not Chosen:
+                return None
+            if not adder.rules(before):
+                return NOT_YOURS
         match wanted:
             case Everybody():
                 readers = None
             case Chosen(people=people, groups=groups):
                 readers = Readers(frozenset(people), frozenset(groups))
             case NotSaid():
-                readers = self.starts_with(papers, paper.source, adder, paper.id)
+                readers = self.starts_with(papers, paper.source, adder, paper)
         return self._set(paper.id, readers, adder.login)
 
-    def starts_with(self, papers: Papers, source: Source, adder: Adder, but: PaperId | None = None) -> Readers | None:
-        """Who sees a paper of source that nobody said anything of: the readers of the papers, other than but, that share
-        files with it, and only who adds it when those differ. None is everybody."""
+    def starts_with(self, papers: Papers, source: Source, adder: Adder, new: Paper | None = None) -> Readers | None:
+        """Who sees a paper of source that nobody said anything of: the readers of the papers that share files with it,
+        and only who adds it when those differ. None is everybody. new is that paper, once there is one."""
         match self.book():
             case ReadersUnusable():
                 return Readers(frozenset(), frozenset())
             case ReaderBook(papers=limited):
                 pass
-        near = [one.id for one in papers.listed if one.id != but and share_files(one.source, source)]
-        found = {limited[one] for one in near if one in limited}
+        but, main = (None, None) if new is None else (new.id, main_below_root(new))
+        others = (one for one in papers.listed if one.id in limited and one.id != but)
+        found = {limited[one.id] for one in others if self.shares(one, source, main)}
         if not found:
             return None
         alone = frozenset[str]() if adder.sight is None or adder.sight.owns else frozenset[str]((adder.login,))
@@ -159,10 +202,13 @@ class PaperReaders:
                 return self._set(paper, Readers(frozenset(), frozenset()), login)
 
     def forget_who_left(self) -> None:
-        """Take who is no longer on the list of people out of every choice. Nothing is written while nobody left."""
+        """Take who is no longer on the list of people out of every choice. Nothing is written while nobody left, or while
+        the list names no owner: a home always has one, so that list is not whole."""
         members = self.members()
         match self.book():
-            case ReaderBook() as book if members is not None and not _named_in(book) <= frozenset(members):
+            case ReaderBook() as book if (
+                members and "owner" in members.values() and not _named_in(book) <= frozenset(members)
+            ):
                 self.change.forget_who_left()
             case ReaderBook() | ReadersUnusable():
                 pass

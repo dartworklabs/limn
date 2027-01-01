@@ -1747,7 +1747,7 @@ const smallText = (text) => (text ? make('small', {}, text) : null);
 
 /**
  * Draw who sees a paper: everybody, or the ticked groups and people. Owners always do, and whoever chooses without being
- * one cannot leave themselves out.
+ * one cannot leave themselves out. Somebody whom a ticked group lets in says so, whether their own box is ticked or not.
  * @param {HTMLElement} place @param {string} group the name of its two radio buttons @param {People} all
  * @param {Choice} choice @param {() => void} changed
  */
@@ -1781,12 +1781,16 @@ function drawChoice(place, group, all, choice, changed) {
         one.name,
         namesOf(all, one.people) || say('아직 아무도 없습니다'),
         choice.groups.has(one.id),
-        (on) => keep(choice.groups, one.id, on),
+        (on) => {
+          keep(choice.groups, one.id, on);
+          changed();
+        },
       ),
     ),
     ...all.people.map((one) => {
       const own = one.login === home?.login && !owner,
-        always = one.role === 'owner' || own;
+        always = one.role === 'owner' || own,
+        through = all.groups.find((some) => choice.groups.has(some.id) && some.people.has(one.login));
       return tickLine(
         group + '/person/' + one.login,
         faceOf(one.picture, one.name),
@@ -1795,9 +1799,11 @@ function drawChoice(place, group, all, choice, changed) {
           ? say('소유자는 늘 볼 수 있습니다')
           : own
             ? say('나는 뺄 수 없습니다')
-            : one.login === one.name
-              ? ''
-              : one.login,
+            : through
+              ? say('“{name}” 그룹에 있어 볼 수 있습니다', { name: through.name })
+              : one.login === one.name
+                ? ''
+                : one.login,
         always || choice.people.has(one.login),
         always ? null : (on) => keep(choice.people, one.login, on),
       );

@@ -15,9 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 from limn.home import adding_service, credential_run
-from limn.home.contracts import Listening, OtherHome, OtherInstance, Starting, Stopped
+from limn.home.adding_service import Added
+from limn.home.contracts import Chosen, Listening, OtherHome, OtherInstance, Starting, Stopped
 from limn.home.github_store import add_token
-from limn.home.values import InstanceName, Origin, PaperId, PinsSeen
+from limn.home.readers_service import Adder
+from limn.home.values import InstanceName, Login, MainFile, Origin, PaperId, PinsSeen
 from limn.platform.files import hold_exclusively
 from limn.runtime.paths import SERVE_LOCK_FILE
 
@@ -183,6 +185,24 @@ def test_a_repository_one_may_not_see_is_not_there(home: Bench) -> None:
         "shared": True,
     }
     assert home.get("/api/papers", DAVE).json["papers"] == []
+    home.home.desk.free = lambda _folder: 0  # a full disk is no way to tell either
+    assert add(home, "notes/main.tex", DAVE) == other
+    (home.data / "access" / "readers.json").write_text("{")
+    assert home.get(path, DAVE).body == home.get(missing, DAVE).body
+
+
+def test_the_repository_of_a_limited_folder_is_not_there_either(home: Bench) -> None:
+    """A folder of this machine that is a clone of it shows the same files."""
+    folder = home.manuscript("clone")
+    subprocess.run(["git", "init", "-q", folder], check=True)
+    remote = "git@github.com:example/heat_pump.git"
+    subprocess.run(["git", "-C", folder, "remote", "add", "origin", remote], check=True)
+    adder = Adder(Login(ALICE), None, Chosen())
+    assert type(home.home.desk.add_folder(folder, MainFile("main.tex"), adder)) is Added
+    listed(home)
+    assert home.get("/api/sources/github", BOB).json["repositories"] == []
+    assert add(home, "notes/main.tex", BOB)["reason"] == "token_missing"
+    assert searched(home)["readers"] == {"people": [], "groups": []}
 
 
 def test_people_who_add_one_manuscript_at_once_get_one_paper(home: Bench) -> None:

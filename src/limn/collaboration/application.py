@@ -56,6 +56,10 @@ class PeopleView:
         """Return known non-agent people from the file and detached pin facts."""
         return self._directory.known(records)
 
+    def reachable(self, records: Sequence[Mapping[str, object]] | None = None) -> dict[str, people.Candidate]:
+        """Return the known people who may see what this run shows."""
+        return self._directory.reachable(records)
+
     def candidates(self) -> list[people.Candidate]:
         """Return current people candidates with roles."""
         return self._directory.candidates()

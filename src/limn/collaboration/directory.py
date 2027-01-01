@@ -56,8 +56,13 @@ class PeopleDirectory:
         on = records if records is not None else self.participants(False)
         return people.known_people(rows, on, is_agent_actor)
 
+    def reachable(self, records: Sequence[Mapping[str, object]] | None = None) -> dict[str, people.Candidate]:
+        """The known people who may see the paper: whom a pin can be handed to, or a note can mention."""
+        return {login: one for login, one in self.known(records).items() if self.sees(login)}
+
     def candidates(self) -> list[people.Candidate]:
         """Read roles first, then resynchronize pins and order the candidates."""
         roles = self.roles()
-        known = {login: one for login, one in self.known(self.participants(True)).items() if self.sees(login)}
-        return people.candidates(known, lambda login: access.person_role(roles, login))
+        return people.candidates(
+            self.reachable(self.participants(True)), lambda login: access.person_role(roles, login)
+        )
