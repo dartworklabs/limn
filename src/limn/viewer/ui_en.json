@@ -1,4 +1,5 @@
 {
+ "사람": "People",
  "위치 다시 찾기": "Find location again",
  "이 문서가 현재 문서 목록에 없습니다.": "This document is no longer listed.",
  "그림을 찾았지만 선택한 요소가 현재 그림에 없습니다.": "The figure was found, but the selected element is missing.",
@@ -2227,7 +2228,7 @@
  "논문": "Papers",
  "논문 목록으로": "Back to papers",
  "이 서버의 논문 목록으로 갑니다": "Goes to this server's list of papers",
- "이 서버의 모든 논문에 적용됩니다": "Applies to every paper on this server",
+ "이 서버에 들어올 수 있는 사람을 논문 목록에서 정합니다. 소유자만 볼 수 있습니다": "Decide who may enter this server, on the list of papers. Only an owner sees this",
  "에이전트에 부탁": "Ask an agent",
  "이 핀을 처리해 달라는 말을 이 논문의 주소와 함께 복사합니다. 에이전트와의 채팅창에 붙이세요": "Copies a request to handle this pin, with this paper's address. Paste it into your chat with the agent",
  "{url} 의 {n}번 핀을 처리해 줘": "Please handle pin #{n} at {url}"

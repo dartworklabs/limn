@@ -321,6 +321,7 @@ interface PageElements {
 // Elements of a part only one kind of viewer has, by id: one reached under a base path (platform/base.ts), or
 // one at its origin's root. The server leaves the other kind's out of the page.
 interface PartElements {
+  'crumb-papers': HTMLAnchorElement;
   'nav-papers': HTMLAnchorElement;
   'update-cancel': HTMLButtonElement;
   'update-check': HTMLButtonElement;

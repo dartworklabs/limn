@@ -39,7 +39,7 @@ import {
   findAnyPin,
 } from './app/state.ts';
 import { switchLang, takeLanguageMenu, i18nStart, translate, translateTemplate } from './platform/i18n.ts';
-import { accessAction, bootAccess } from './access/flow.ts';
+import { accessAction, loadAccess } from './access/flow.ts';
 import { setTheme, applyTheme, savePrefs, prefs } from './platform/prefs.ts';
 import { copyText, setRequestFallback, api, isApiError } from './platform/api.ts';
 import {
@@ -1697,7 +1697,7 @@ async function boot() {
   // A device that was here before hears what came since, gathered into one message (docs/handbook/viewer.md §새 소식).
   if (visitedBefore()) digestBegin(translate('지난 방문 뒤'));
   drawMeta();
-  void bootAccess(); // the owner's access screen (access/flow.ts); nothing is drawn for anyone else
+  void loadAccess(); // the owner's access screen (access/flow.ts); nothing is drawn for anyone else
   applySideWidth();
   applyOutlineState();
   const hadWidth = applyViewWidth(view);

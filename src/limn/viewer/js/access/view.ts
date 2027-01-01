@@ -46,15 +46,21 @@ function myLogin() {
 
 // ---------------------------------------------------------------- the entry and the dialog's frame
 
-/** The entry in [더보기], shaped like the Trash's: an icon, the label, how many members and a chevron. */
+/** The entry in [더보기], shaped like the Trash's: an icon, the label, how many members and a chevron. Where one server
+ * holds several papers (BASE), who may come in is decided for all of them on the list of papers, and the entry leads
+ * there (access/flow.ts openAccess). */
 function entryButton(view: AccessView) {
   return html`<button
     id="m-access"
     data-act="access-open"
     data-close="1"
-    data-tip="${translate('이 인스턴스에 들어올 수 있는 사람을 봅니다. 소유자만 볼 수 있습니다')}"
+    data-tip="${translate(
+      BASE
+        ? '이 서버에 들어올 수 있는 사람을 논문 목록에서 정합니다. 소유자만 볼 수 있습니다'
+        : '이 인스턴스에 들어올 수 있는 사람을 봅니다. 소유자만 볼 수 있습니다',
+    )}"
   >
-    ${lucideIcon('lock-open')}<span class="lbl">${translate('접근 관리')}</span
+    ${lucideIcon('lock-open')}<span class="lbl">${translate(BASE ? '사람' : '접근 관리')}</span
     ><span class="m-n" id="m-access-n">${view.members.length}</span>
   </button>`;
 }
@@ -478,10 +484,6 @@ function drawShell(view: AccessView) {
   setHtml($('#m-access-host'), entryButton(view));
   if (!findMaybe(document, '#access-body', HTMLElement)) setHtml($('#access'), dialogFrame());
 }
-/** What a change here reaches where one server holds several papers (BASE): all of them, since they share one list. */
-function everyPaperNote(): Html | null {
-  return BASE ? html`<p class="acc-note">${translate('이 서버의 모든 논문에 적용됩니다')}</p>` : null;
-}
 /** Draws the screen from the last answer, each role control as one Tab stop; nothing to draw before the first read. */
 function drawAccess() {
   const view = ACCESS;
@@ -489,7 +491,7 @@ function drawAccess() {
   drawShell(view);
   const body = findMaybe(document, '#access-body', HTMLElement);
   if (!body) return;
-  setHtml(body, html`${everyPaperNote()}${screenBody(view)}`);
+  setHtml(body, screenBody(view));
   findAll(body, '[role=radiogroup]', HTMLElement).forEach(roveSegment);
 }
 

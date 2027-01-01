@@ -4568,9 +4568,13 @@ function entryButton(view) {
     id="m-access"
     data-act="access-open"
     data-close="1"
-    data-tip="${translate('이 인스턴스에 들어올 수 있는 사람을 봅니다. 소유자만 볼 수 있습니다')}"
+    data-tip="${translate(
+      BASE
+        ? '이 서버에 들어올 수 있는 사람을 논문 목록에서 정합니다. 소유자만 볼 수 있습니다'
+        : '이 인스턴스에 들어올 수 있는 사람을 봅니다. 소유자만 볼 수 있습니다',
+    )}"
   >
-    ${lucideIcon('lock-open')}<span class="lbl">${translate('접근 관리')}</span
+    ${lucideIcon('lock-open')}<span class="lbl">${translate(BASE ? '사람' : '접근 관리')}</span
     ><span class="m-n" id="m-access-n">${view.members.length}</span>
   </button>`;
 }
@@ -4941,16 +4945,13 @@ function drawShell(view) {
   setHtml($('#m-access-host'), entryButton(view));
   if (!findMaybe(document, '#access-body', HTMLElement)) setHtml($('#access'), dialogFrame());
 }
-function everyPaperNote() {
-  return BASE ? html`<p class="acc-note">${translate('이 서버의 모든 논문에 적용됩니다')}</p>` : null;
-}
 function drawAccess() {
   const view = ACCESS;
   if (!view) return;
   drawShell(view);
   const body = findMaybe(document, '#access-body', HTMLElement);
   if (!body) return;
-  setHtml(body, html`${everyPaperNote()}${screenBody(view)}`);
+  setHtml(body, screenBody(view));
   findAll(body, '[role=radiogroup]', HTMLElement).forEach(roveSegment);
 }
 
@@ -5049,16 +5050,12 @@ async function loadAccess(keep = false) {
   redraw();
   return true;
 }
-const ASKED_FOR = typeof window !== 'undefined' && window.location.hash === '#access';
-async function bootAccess() {
-  const here = window.location;
-  if (ASKED_FOR && here.hash === '#access')
-    window.history.replaceState(window.history.state, '', here.pathname + here.search);
-  await loadAccess();
-  if (ASKED_FOR) openAccess();
-}
 function openAccess() {
   if (!ACCESS) return;
+  if (BASE) {
+    window.location.assign(new URL('#people', window.location.origin));
+    return;
+  }
   setTransitionOpen(false);
   setOffOpen(false);
   setNote('');
@@ -50946,7 +50943,7 @@ async function boot() {
   }
   if (visitedBefore()) digestBegin(translate('지난 방문 뒤'));
   drawMeta();
-  void bootAccess();
+  void loadAccess();
   applySideWidth();
   applyOutlineState();
   const hadWidth = applyViewWidth(view);

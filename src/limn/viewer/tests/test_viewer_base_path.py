@@ -56,17 +56,18 @@ class PaperPage(unittest.TestCase):
     def test_every_file_the_page_loads_is_below_the_base_and_only_the_way_back_is_not(self):
         page = assemble.run_page(PAGE, "Demo", "#1d4ed8", None, BASE)
         addresses = re.findall(r'\s(?:href|src)="(/[^"]*)"', page)
-        self.assertEqual([found for found in addresses if not found.startswith(BASE + "/")], ["/"])
+        self.assertEqual([found for found in addresses if not found.startswith(BASE + "/")], ["/", "/"])
         self.assertIn(BASE + "/viewer.js?v=", page)
         self.assertRegex(page, r'<html [^>]*data-base="%s"' % BASE)
         self.assertIn('id="nav-papers"', page)
+        self.assertIn('id="crumb-papers"', page)
         self.assertNotIn("update-check", page.split("<script src=")[0].split("</style>")[1])
         self.assertNotIn("-base-->", page)
 
     def test_without_a_base_the_page_says_nothing_of_one(self):
         page = page_for("Demo", "#1d4ed8")
         self.assertEqual(page, assemble.run_page(PAGE, "Demo", "#1d4ed8", None, ""))
-        for absent in ('data-base="', "-base-->", 'id="nav-papers"'):
+        for absent in ('data-base="', "-base-->", 'id="nav-papers"', 'id="crumb-papers"'):
             self.assertNotIn(absent, page)
         self.assertIn('id="update-check"', page)
         self.assertIn('<script src="/viewer.js?v=', page)
@@ -311,6 +312,8 @@ class PaperControls(PapersBase):
     """What the viewer shows with a base path alone."""
 
     PHONES = ((320, 640), (344, 882), (390, 844))
+    # The bar's first control: the arrow where the bar does not name the paper, the outline's button where it does.
+    FIRST = {1440: "nav-toc-toggle"}
     PHONE_BAR = ["nav-papers", "phone-doc", "view-switch", "doc-search", "btn-split", "btn-settings"]
     # The nav bar's drawn children from the left: [id, left, right] in whole pixels, and the bar's own width.
     BAR = """() => {
@@ -321,24 +324,33 @@ class PaperControls(PapersBase):
 
     def test_the_way_back_opens_the_list_of_papers(self):
         tab = self.visit("/p/a/")
-        link = tab.page.locator("#doc-nav > :first-child")
-        self.assertEqual(link.inner_text(), "논문")
-        self.assertEqual(link.get_attribute("aria-label"), "논문 목록으로")
-        link.click()
-        tab.page.wait_for_url(self.origin + "/")
-        self.assertEqual(tab.page.title(), "papers")
+        for shown, hidden, width, height in (
+            ("#crumb-papers", "#nav-papers", 1440, 900),
+            ("#nav-papers", "#crumb-papers", 390, 844),
+        ):
+            with self.subTest(width=width):
+                tab.page.set_viewport_size({"width": width, "height": height})
+                link = tab.page.locator(shown)
+                link.wait_for(state="visible")
+                self.assertTrue(tab.page.locator(hidden).is_hidden())
+                self.assertEqual(link.get_attribute("aria-label"), "논문 목록으로")
+                link.click()
+                tab.page.wait_for_url(self.origin + "/")
+                self.assertEqual(tab.page.title(), "papers")
+                tab.page.go_back()
+                tab.wait_drawn()
 
-    def test_the_list_s_link_opens_the_access_screen_once(self):
-        """The owner comes from [접근 관리] of the list. The address is the paper's own again at once, so that a page
-        loaded anew opens the manuscript."""
-        for lang, title in (("ko", "접근 관리"), ("en", "Access")):
-            tab = self.visit("/p/a/?lang=%s#access" % lang)
-            tab.page.wait_for_function("document.querySelector('#access').open")
-            self.assertIn(title, tab.page.locator("#access").inner_text())
-            self.assertNotIn("#access", tab.page.url)
-            tab.page.reload(wait_until="domcontentloaded")
-            tab.wait_drawn()
-            self.assertFalse(tab.page.evaluate("document.querySelector('#access').open"))
+    def test_a_desktop_s_bar_reads_as_a_path(self):
+        """The logo, [논문], a mark and the paper's name, with the outline's button before them and the name whole."""
+        tab = self.visit("/p/a/")
+        placed = tab.page.evaluate("""() => ['#nav-toc-toggle', '#paper-identity-mark', '#crumb-papers', '#crumb-papers + .ic',
+            '#paper-identity > :last-child'].map(s => { const r = document.querySelector(s).getBoundingClientRect();
+              return [r.left, r.right, (r.top + r.bottom) / 2]; })""")
+        for before, after in zip(placed, placed[1:], strict=False):
+            self.assertLessEqual(before[1], after[0] + 0.01, placed)
+            self.assertAlmostEqual(before[2], after[2], delta=1, msg=str(placed))
+        name = tab.page.locator("#paper-identity > :last-child")
+        self.assertFalse(name.evaluate("e => e.scrollWidth > e.clientWidth"))
 
     def test_the_bar_keeps_every_control_beside_the_way_back(self):
         """In both languages, on phones, a short landscape screen and a tablet, and with a mouse on a desktop: the link
@@ -369,7 +381,7 @@ class PaperControls(PapersBase):
         tab.page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
         drawn, inner = tab.page.evaluate(self.BAR)
         self.assertEqual(inner, width, "the page is wider than the screen")
-        self.assertEqual(drawn[0][0], "nav-papers")
+        self.assertEqual(drawn[0][0], self.FIRST.get(width, "nav-papers"))
         self.assertGreaterEqual(drawn[0][1], 0)
         self.assertLessEqual(drawn[-1][2], width, drawn)
         for before, after in zip(drawn, drawn[1:], strict=False):
@@ -388,15 +400,14 @@ class PaperControls(PapersBase):
                 tab.wait_for("!!document.querySelector('.b-ask.copied')")
                 self.assertEqual(tab.page.evaluate("navigator.clipboard.readText()"), said[lang] % filled)
 
-    def test_the_access_screen_says_it_is_every_papers_and_no_update_is_offered(self):
+    def test_who_may_come_in_is_decided_on_the_list_and_no_update_is_offered(self):
+        """One list of people holds for every paper, so an owner is led to it instead of a screen of this paper."""
         tab = self.visit("/p/a/")
         tab.page.click("#btn-settings")
         self.assertEqual(tab.page.locator("#update-check, #update-panel").count(), 0)
+        self.assertIn("사람", tab.page.locator("#m-access").inner_text())
         tab.page.click("#m-access")
-        tab.page.wait_for_selector("#access-body .acc-sec")
-        self.assertEqual(
-            tab.page.locator("#access-body > :first-child").inner_text(), "이 서버의 모든 논문에 적용됩니다"
-        )
+        tab.page.wait_for_url(self.origin + "/#people")
         self.assertEqual([path for path, _ in self.front.asked if "/api/update" in path], [])
 
 
