@@ -42,6 +42,7 @@ from limn.builds.run_reads import (
     text_names,
     texts_of,
 )
+from limn.builds.tex_container_service import runs_in_container
 from limn.platform import tex_names
 from limn.platform.files import atomic_write
 from limn.platform.json_parse import is_object
@@ -52,11 +53,13 @@ from limn.runtime.documents import Doc as Manuscript, FileStamp, KeptFile
 def latex_tools(D: BuildDoc, outside: Iterable[str]) -> bytes:
     """A signature of what compiles D on this machine now, besides its own files: the rc files and tools of the cold
     digest as D's last copy chose them, the lists TeX looks its files up in (ls-R, which installing a package writes
-    anew), and the files outside the manuscript named in `outside`. Runs kpsewhich when there is one."""
+    anew), and the files outside the manuscript named in `outside`. Runs kpsewhich when there is one and latexmk runs on
+    this machine: the files of a container are those of its image, which the cold digest knows."""
     lists: list[str] = []
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        found = subprocess.run(["kpsewhich", "-all", "ls-R"], capture_output=True, timeout=KPSEWHICH_S, check=False)
-        lists = os.fsdecode(found.stdout).split("\n")
+    if not runs_in_container("latexmk"):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            found = subprocess.run(["kpsewhich", "-all", "ls-R"], capture_output=True, timeout=KPSEWHICH_S, check=False)
+            lists = os.fsdecode(found.stdout).split("\n")
     digest = hashlib.sha256(cold_digest(D, [], magic_mode(D)).encode())
     for name in (*lists, *sorted(outside)):
         digest.update(os.fsencode(name) + b"\0" + (stat_token(name) or b"-") + b"\0")

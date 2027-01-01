@@ -43,7 +43,7 @@ from limn.builds.build_history_parse import publication_matches
 from limn.builds.document_store import BuildConfig, BuildDoc
 from limn.builds.figure_map import DETAIL_TEXT_MAX, MAP_MAX_BYTES, FigureMap, MapRejected, parse_map
 from limn.builds.values import BuildAborted, BuildFailed, BuildOk, BuildUnchanged, OutputFailureKind, PagesNotRendered
-from limn.platform.files import atomic_write, executable_in_tree, read_below, tree_part
+from limn.platform.files import atomic_write, executable_in_tree, opened_below, read_below, tree_part
 from limn.platform.git import git_env
 from limn.platform.process import run_logged
 
@@ -178,25 +178,19 @@ def _file_signature(path: Path | None) -> str:
     return file_identity_queries.stat_signature(st) if stat.S_ISREG(st.st_mode) else NO_FILE
 
 
-def _read_file(path: Path, limit: int | None) -> FileRead | None:
-    """One read of the regular file at path, not following a symlink in its last part: all its bytes, or at most
-    limit + 1 when limit is given (the caller refuses an oversized file without holding it), and the signature from the
-    same descriptor. None when it is missing, a symlink, not a regular file, or unreadable. Opened non-blocking, so a
-    FIFO in its place cannot stall the watch."""
+def _read_file(root: Path, path: Path, limit: int) -> FileRead | None:
+    """One read of the file at path in the folder root, whose own links are resolved: at most limit + 1 bytes (the
+    caller refuses an oversized file without holding it), and the signature from the same descriptor. A folder on the way
+    may be a link within root; the file itself may not. None when it is missing, a link, not a regular file, unreadable
+    or not in root: a pull can put a link out of the manuscript in the place of any folder of it. The way is opened
+    folder by folder below root (opened_below), so what is read is what was judged."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    except OSError:
+        real = path.parent.resolve() / path.name
+        with opened_below(root, real) as fd, os.fdopen(fd, "rb", closefd=False) as fh:
+            st = os.fstat(fd)
+            raw = fh.read(limit + 1)
+    except (OSError, RuntimeError):
         return None
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            return None
-        with os.fdopen(fd, "rb", closefd=False) as fh:
-            raw = fh.read() if limit is None else fh.read(limit + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
     return FileRead(raw, file_identity_queries.stat_signature(st))
 
 
@@ -237,7 +231,7 @@ def watch_signature(D: BuildDoc, looks: MapLooks) -> str | None:
     sees that. An atomic replacement of either file in the previous version's timestamp tick with the same size moves
     the signature (the inode, and for the map the digest too); an overwrite in place of the PDF in such a tick does
     not."""
-    got = _read_file(D.main, MAP_MAX_BYTES)
+    got = _read_file(D.registered_manuscript, D.main, MAP_MAX_BYTES)
     if got is None:
         return None
     map_sig = map_signature(got)
@@ -283,7 +277,7 @@ def read_figure_import(D: BuildDoc, looks: MapLooks | None = None) -> FigureImpo
     a real signature); for a PDF that was read, the signature of that read - so pdf_too_large settles its real size and
     an unchanged oversized file is not re-read. When looks is given, the map's signature and the PDF name this parse gives
     (None when rejected) are remembered there for D, so the next tick judges the map exactly as this read did."""
-    got = _read_file(D.main, MAP_MAX_BYTES)
+    got = _read_file(D.registered_manuscript, D.main, MAP_MAX_BYTES)
     if got is None:
         return ImportDeferred("map_missing", str(D.main), None)
     parsed = parse_map(got.raw)
@@ -297,7 +291,7 @@ def read_figure_import(D: BuildDoc, looks: MapLooks | None = None) -> FigureImpo
     if pdf is None:
         return ImportDeferred("pdf_outside", _map_text(parsed.pdf), _pair_signature(map_sig, None))
     seen = _pair_signature(map_sig, pdf)  # stat before the open, so a change after it is looked at again
-    pdf_read = _read_file(pdf, PDF_MAX_BYTES)
+    pdf_read = _read_file(D.registered_manuscript, pdf, PDF_MAX_BYTES)
     if pdf_read is None:
         return ImportDeferred("pdf_missing", _map_text(parsed.pdf), seen)
     if len(pdf_read.raw) > PDF_MAX_BYTES:
@@ -577,7 +571,7 @@ def local_publication(D: BuildDoc, looks: MapLooks, deadline: float) -> LocalPub
                 if time.monotonic() >= deadline:
                     return "unknown"
                 path = pages / name
-                copy = _read_file(path, len(expected))
+                copy = _read_file(pages.resolve(), path, len(expected))
                 if copy is None:
                     try:
                         path.lstat()
