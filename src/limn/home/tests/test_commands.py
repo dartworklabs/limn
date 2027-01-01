@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -122,6 +123,7 @@ class Old:
 
     manuscript: Path
     state: Path
+    port: int
 
     def bytes(self) -> dict[str, bytes]:
         """What its state folder holds."""
@@ -149,12 +151,15 @@ def instance(desk: Desk, name: str = "pump", *extra: str) -> Old:
     (state / "people.json").write_text(json.dumps({"version": 1, "people": people}))
     token = {"id": "aaaa1111", "name": "agent", "hash": token_hash("limn_old"), "created": "2026-01-01 00:00:00"}
     (state / "tokens.json").write_text(json.dumps({"version": 1, "tokens": [token]}))
+    with socket.socket() as free:  # the home listens on it afterwards, and so do those of other tests
+        free.bind(("127.0.0.1", 0))
+        port = int(free.getsockname()[1])
     (desk.config / ("%s.env" % name)).write_text(
-        "MANUSCRIPT=%s\nPORT=18555\nTS_PORT=8555\nSTATE_DIR=%s\nLABEL=Pump\n%s"
-        % (manuscript, state, "".join(line + "\n" for line in extra))
+        "MANUSCRIPT=%s\nPORT=%d\nTS_PORT=8555\nSTATE_DIR=%s\nLABEL=Pump\n%s"
+        % (manuscript, port, state, "".join(line + "\n" for line in extra))
     )
     (desk.folder / "active").touch()
-    return Old(manuscript, state)
+    return Old(manuscript, state, port)
 
 
 def summary(pins: int, opened: int) -> dict:
@@ -180,7 +185,7 @@ def test_an_instance_comes_in_with_its_pins_and_stays_as_it_was(desk: Desk) -> N
     paper, state = desk.paper("pump"), desk.home.data / "papers" / "pump" / "state"
     assert (paper["title"], paper["main"], paper["last"]) == ("Pump", "main.tex", 4)
     assert paper["source"] == {"kind": "folder", "folder": str(old.manuscript), "pulled": False}
-    assert paper["former"]["port"] == 18555
+    assert paper["former"]["port"] == old.port
     assert (state / "pins.jsonl").read_bytes() == before["pins.jsonl"]
     assert not (state / "tokens.json").exists() and not (state / "people.json").exists()
     assert {name: data for name, data in old.bytes().items() if name != ".serve.lock"} == before

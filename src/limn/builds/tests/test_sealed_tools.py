@@ -8,6 +8,7 @@ Run: uv run pytest -q src/limn/builds/tests/test_sealed_tools.py
 
 import os
 import shutil
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -126,8 +127,14 @@ def test_latex_and_poppler_run_in_containers_though_this_machine_has_both(
     started(start_tex(mode, None, state, [state / "build"], sealed=True))
     assert all(runs_in_container(tool) for tool in ("latexmk", "synctex", *POPPLER))
     assert start_office(["tex", "pdf", "typst"], state, sealed=True) is None
-    runs = [" ".join(call) for call in calls(tmp_path / "log") if call[0] == "run"]
-    assert [container_name(state, role) in run for role, run in zip(("build", "read"), runs, strict=True)] == [True] * 2
+    runs: list[str] = []
+    until = time.monotonic() + 15  # each is a process of its own, which writes that it was called when it gets to it
+    while len(runs) < 2 and time.monotonic() < until:
+        time.sleep(0.02)
+        runs = [" ".join(call) for call in calls(tmp_path / "log") if call[0] == "run"]
+    assert [container_name(state, role) in run for role, run in zip(("build", "read"), sorted(runs), strict=True)] == [
+        True
+    ] * 2
 
 
 def test_the_end_of_the_run_does_not_bring_back_the_tools_of_this_machine(
