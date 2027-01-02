@@ -36,6 +36,8 @@ def passage():
         "SEARCH_MARK",
         "SEARCH_RAGGED",
         "SEARCH_STACK",
+        "SEARCH_WORDS",
+        "SEARCH_DIGITS",
         "SLANT_MAX",
         "TURN_MIN",
     )
@@ -535,6 +537,39 @@ def test_a_rectangle_over_a_stacked_formula_takes_the_letters_inside_it(passage)
     assert result == ["DE2 iF", "FG", "2"]
 
 
+def test_a_press_on_a_paragraph_that_starts_and_ends_with_a_fraction_takes_it_alone(passage):
+    """A numerator at a paragraph's start reaches into the line over it, and a denominator at its end into the one under
+    it. A press takes the paragraph from the one to the other, and nothing of its neighbours."""
+    result = passage("""(() => {
+      const fraction = (x, y, eol) => [run('2', x, y + 6.8), run('b', x, y - 6.8, eol)];
+      const p = page(run('ABCDEFGHIJ', 10, 95), run('klm', 10, 83),
+                     ...fraction(10, 68, false), run('NOPQRSTUV', 15, 68), run('wxyz', 10, 54, false), ...fraction(30, 54, true),
+                     run('AB CDEFGHI', 10, 40), run('klm', 10, 28));
+      return [[.3, .29], [.2, .44]].map(([x, y]) => paragraphStroke(p, x, y))
+        .map(stroke => stroke && passageText(p, stroke.frac, stroke.downhill).quote);
+    })()""")
+    assert result == ["2 bNOPQRSTUV wxyz2 b"] * 2
+
+
+def test_a_drag_goes_from_paragraph_to_paragraph_over_lines_with_tall_formulas(passage):
+    """The pitch of a paragraph's lines and the size of their text tell where the next paragraph goes on. A line whose
+    formula reaches further up than down stands where its text does, whether the formula is behind the text or starts the
+    line, and one whose scripts are more letters than its text has the text's size."""
+    result = passage("""(() => {
+      const script = (str, x, y, eol) => ({...run(str, x, y, eol), transform: [7, 0, 0, 7, x, y], width: 3.5 * str.length});
+      const quote = (...items) => {
+        const p = page(run('ABCDEFGHIJ', 10, 82), ...items, run('NOPQRS', 25, 54));
+        return passageChoices(p, [.12, .14, .3, .28], true).text?.quote ?? null;
+      };
+      return [
+        quote(run('kl', 10, 68, false), script('2', 20, 75.5, true), script('i', 20, 66, false), run('m', 23.5, 68)),
+        quote(script('2', 10, 75.5, true), script('i', 10, 66, false), run('klm', 13.5, 68)),
+        quote(run('kl', 10, 68, false), script('abcd', 20, 71.5, true), script('efgh', 20, 65, false), run('m', 34, 68)),
+      ];
+    })()""")
+    assert result == ["ABCDEFGHIJ kl2 im NOPQ", "ABCDEFGHIJ 2 iklm NOPQ", "ABCDEFGHIJ klabcd efghm NOPQ"]
+
+
 def test_a_link_over_one_of_two_stacked_numbers_has_that_number(passage):
     """A link may stand on a numerator alone, or on a denominator: its name and the reference it makes are read from that
     part of the line, not from both, nor from none for the line's middle is elsewhere. One over the text beside it has
@@ -554,11 +589,28 @@ def test_a_link_over_one_of_two_stacked_numbers_has_that_number(passage):
     assert result == [[1, ["25", "36", "FGH"], ["25", "36", "fgh"]]] * 2
 
 
+def test_a_link_is_read_on_a_line_of_formulas_without_end(passage):
+    """A drawing may set thousands of small signs in one line, each of them a part of its own. The two readers of the words
+    under a link look at each part a few times, not at all of them for every one."""
+    result = passage("""(() => {
+      const sign = (str, x, size) => ({...run(str, x, 82), transform: [size, 0, 0, size, x, 82], width: .01});
+      const count = 4000;
+      const p = page(...Array.from({length: count}, (_, i) => sign('a', 10 + .01 * i, 6)), sign('T', 10 + .01 * count, 10));
+      let reads = 0;
+      const parts = p.lines[0].parts;
+      p.lines[0].parts = new Proxy(parts, {get: (all, key) => { reads++; return Reflect.get(all, key); }});
+      const spent = read => { reads = 0; read(); return reads < 100 * count; };
+      const area = [.1, .1, .5, .1];
+      return [p.lines.length, parts.length, spent(() => wordsIn(p, [area])), spent(() => flowUnder(p, area))];
+    })()""")
+    assert result == [1, 4001, True, True]
+
+
 def test_a_page_is_read_for_drags_up_to_its_limit_and_for_the_search_beyond_it(passage):
     """A page of 8192 text items or 65536 letters is read for a drag, and one item or letter more is refused before its
     lines are built. The search reads every page, whatever its size."""
     result = passage("""(() => {
-      const labels = count => Array.from({length: count}, (_, i) => run('7', 10 + (i % 90) * 10, 9 * Math.floor(i / 90)));
+      const labels = count => Array.from({length: count}, (_, i) => run('7', 10 + (i % 90) * 8, 9 * Math.floor(i / 90)));
       const holding = items => ({getPage: async () => ({
         getTextContent: async () => ({items, styles: {}}),
         getViewport: () => ({transform: [1, 0, 0, -1, 0, 100], width: 100, height: 100}),

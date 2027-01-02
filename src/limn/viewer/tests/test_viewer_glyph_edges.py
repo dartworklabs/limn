@@ -89,6 +89,8 @@ def glyphs():
                 "SEARCH_MARK",
                 "SEARCH_RAGGED",
                 "SEARCH_STACK",
+                "SEARCH_WORDS",
+                "SEARCH_DIGITS",
                 "SLANT_MAX",
                 "TURN_MIN",
             ),

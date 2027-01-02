@@ -104,8 +104,10 @@ function showPageText(host: HTMLElement, page: SearchPage) {
  * of the characters are estimated. The parts of a formula set over each other are looked at one by one: a link may cover a
  * numerator alone. Brackets and stops at the ends are left out, as links differ in whether they take them. */
 function wordsIn(page: SearchPage, areas: readonly number[][]): string[] {
-  const rows = page.flow.order.flatMap((index) =>
-    searchStretches(page.lines[index]).map(([from, to], _, { length }) => {
+  const rows = page.flow.order.flatMap((index) => {
+    let whole: string | null = null; // the line's letters, read once for all of its parts
+    const letters = () => (whole ??= searchLetters(page, index));
+    return searchStretches(page.lines[index]).map(([from, to], _, { length }) => {
       const box = searchPieceBox(page, [index, from, to]);
       let known: number[][] | null = null;
       const middles = () =>
@@ -113,25 +115,25 @@ function wordsIn(page: SearchPage, areas: readonly number[][]): string[] {
           const [left, top, width, height] = searchPieceBox(page, [index, from + at, from + at + 1]);
           return [left + width / 2, top + height / 2];
         }));
-      return { index, from, to, box, isStacked: length > 1, middles };
-    }),
-  );
+      return { index, from, to, box, isStacked: length > 1, letters, middles };
+    });
+  });
   return areas.map(([left, top, width, height]) => {
     const found = rows.flatMap(
-      ({ index, from, to, box: [rowLeft, rowTop, rowWidth, rowHeight], isStacked, middles }) => {
+      ({ index, from, to, box: [rowLeft, rowTop, rowWidth, rowHeight], isStacked, letters, middles }) => {
         const within = (y: number) => y >= top && y <= top + height,
           isLevel = within(rowTop + rowHeight / 2);
         if ((!isLevel && !isStacked) || rowLeft > left + width || rowLeft + rowWidth < left) return [];
-        const letters = searchLetters(page, index),
+        const text = letters(),
           at = page.lines[index].at.slice(from, to),
           centres = middles(),
           isInside = ([x, y]: number[]) => x >= left && x <= left + width && (!isStacked || within(y)),
-          inside = centres.map((centre, place) => (isInside(centre) ? (letters[at[place]] ?? '') : '')).join('');
+          inside = centres.map((centre, place) => (isInside(centre) ? (text[at[place]] ?? '') : '')).join('');
         if (inside.trim()) return [inside];
         if (!isLevel) return [];
         const off = ([x]: number[]) => Math.abs(x - left - width / 2),
           nearest = at[centres.reduce((best, centre, place) => (off(centre) < off(centres[best]) ? place : best), 0)];
-        return [(/\S*$/.exec(letters.slice(0, nearest))?.[0] ?? '') + (/^\S*/.exec(letters.slice(nearest))?.[0] ?? '')];
+        return [(/\S*$/.exec(text.slice(0, nearest))?.[0] ?? '') + (/^\S*/.exec(text.slice(nearest))?.[0] ?? '')];
       },
     );
     return found

@@ -29,15 +29,16 @@ import { pageSelection } from './state-seams.ts';
 // A page's lines from PDF.js text items: the items up to one marked hasEOL are one line, whatever their fonts, so a
 // query may span them. Text turned sharply from the text before it (TURN_MIN) starts a line, too. Where PDF.js ends one
 // inside a printed line, between the parts of a formula set over each other, the line is put together again
-// (searchStacks), with a space between what stood apart. A line that jumps across a gap wider than its font's size - a
-// table's cells, a centred row, an \hfill, a line TeX had to stretch - is cut there into pieces that are never joined
-// to each other or to the lines around them (searchJoin: only a line in one piece is plain). So is a line that jumps
+// (searchStacks), with a space between what stood apart; one that may be a table's row is left as it is, and its lines
+// are marked torn. A line that jumps across a gap wider than its font's size - a table's cells, a centred row, an
+// \hfill, a line TeX had to stretch - is cut there into pieces that are never joined to each other or to the lines
+// around them (searchJoin: only a line in one piece is plain). So is a line that jumps
 // back to an item ending before its piece began, for without the cut the piece would hold text that does not run left
 // to right (passageLines). In a line that holds an item PDF.js calls right to left, a jump back is a cut only when it
 // is wider than the font's size, as a jump ahead is: LuaLaTeX writes such text from right to left, and a word may be
 // several items; a line LibreOffice wrote from its left end is taken from its right one first (searchReading). A line's
 // number in the margin (searchNumbers) is always a piece of its own, marked margin, and does not count as a piece of
-// its line. Each piece is {t, at, parts, end, plain, margin, hang, box}: its text folded (searchFold: at maps into the
+// its line. Each piece is {t, at, parts, end, plain, margin, hang, torn, box}: its text folded (searchFold: at maps into the
 // piece's unfolded text), per item with text the item's index i, where its text starts in the unfolded piece (from) and
 // whether PDF.js had ended the line before it (joint), the last character of its own text (end: a line-final hyphen is
 // told from a dash by it), whether its line is in one piece, whether it is the line's number, whether it is the text
@@ -94,7 +95,7 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
   // to the right. The letters of a word touch, and TeX shrinks a word space to a fifth of the font's size at the least.
   const isNewWord = (box: SearchPieceBox & { ok: boolean }, next: SearchRowItem) =>
     box.ok && next.ok && Math.max(next.x - box.x1, box.x0 - next.x - next.w) > 0.15 * Math.max(box.size, next.size);
-  printed.forEach(({ items: written, text: standing }) => {
+  printed.forEach(({ items: written, text: standing, torn }) => {
     const rowItems = searchReading(written);
     const mine: SearchLine[] = [];
     const rightToLeft = rowItems.some((rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl');
@@ -110,7 +111,6 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
         );
     let raw = '',
       parts: SearchLine['parts'] = [],
-      inked: SearchRowItem[] = [], // the piece's items with ink
       isOpen = false, // whether its text so far ends in a letter
       pieceBox: (SearchPieceBox & { ok: boolean }) | null = null,
       unspaced = { size: 0, wide: 0 }, // the piece's Chinese or Japanese letters
@@ -118,7 +118,7 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
     const end = (margin = false) => {
       if (raw.trim()) {
         const folded = searchFold(raw),
-          text = standing && searchStand(inked); // its own, for a line may go on elsewhere on the page
+          text = margin ? undefined : standing;
         mine.push({
           t: folded.t,
           at: folded.at,
@@ -126,6 +126,7 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
           end: raw.trimEnd().slice(-1),
           plain: !margin,
           margin,
+          ...(torn && { torn }),
           box:
             pieceBox && pieceBox.ok
               ? {
@@ -141,7 +142,6 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
       }
       raw = '';
       parts = [];
-      inked = [];
       isOpen = false;
       pieceBox = null;
       unspaced = { size: 0, wide: 0 };
@@ -171,7 +171,6 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
           (rowItem.joint || (rightToLeft && pieceBox && isNewWord(pieceBox, rowItem)))
         )
           raw += ' ';
-        inked.push(rowItem);
         if (SEARCH_UNSPACED.test(rowItem.it.str))
           unspaced = { size: Math.max(unspaced.size, rowItem.size), wide: unspaced.wide + rowItem.w };
         else spacedWide += rowItem.w;
@@ -206,11 +205,7 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
       mine.forEach((linePiece) => {
         linePiece.plain = false;
       });
-    if (text.length === 2) {
-      // A symbol with scripts set over each other is a mark where its last row is one.
-      const [from, to] = searchStretches(text[0]).at(-1) ?? [0, 0];
-      if (SEARCH_MARK.test(text[0].t.slice(from, to).trim())) text[1].hang = true;
-    }
+    if (text.length === 2 && SEARCH_MARK.test(text[0].t.trim())) text[1].hang = true;
     lines.push(...mine);
   });
   return lines;
@@ -227,31 +222,46 @@ function searchStretches({ t: text, at, parts }: SearchLine): [number, number][]
   }
   return starts.map((start, index) => [start, starts[index + 1] ?? text.length]);
 }
+// What tells words and numbers from a formula's letters, which part of a formula holds none of or, in small type, one:
+// a table's cells stand one over the other beside a taller one as a fraction does, and so do two lines beside a large
+// number or a drop cap. Two Chinese, Japanese or Hangul letters are a word.
+const SEARCH_WORDS = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]{2}|\p{L}{3,}/gu;
+const SEARCH_DIGITS = /\p{N}{3}/u;
 // What puts the rows of one printed line back together (searchStacks), in the font size of its text. UP and DOWN: how
-// far above and below the text's baseline the parts of a formula stand - a superscript, a fraction's numerator and its
-// denominator. LEAST: how small a part is at the least, for the text beside a drop cap is smaller yet. NEAR: what part
-// of another's size text has at the least, for a symbol font's letters may be larger than the text's. CAPS: the same
-// for small capitals, four fifths of their text, while a superscript is smaller. LEVEL: how far from one baseline text
-// may stand. BACK: how far a row may reach back over the text before it, as a kern does. SPACE: how wide a word space
-// is at the most.
+// far above and below the text's baseline the parts of a formula stand - a superscript, a fraction's numerator and
+// its denominator - and TOP: how far up a numerator's own superscript does. LEAST: how small a part is at the least,
+// for the text beside a drop cap is smaller yet. NEAR: what part of another's size text has at the least, for a
+// symbol font's letters may be larger than the text's; small capitals, four fifths of their text, never set a line's
+// size. LEVEL: how far from one baseline text may stand. BACK: how far a row may reach back over the text before it,
+// as a kern does. SPACE: how wide the space between two texts on one baseline is at the most, and WORD: that beside a
+// part of a formula, which TeX stretches with the line's other spaces; the columns of a table set 3pt close are 0.65
+// apart. ROW: how wide the rows of so narrow a table are at the most, while a paragraph's lines are wider.
 const SEARCH_STACK = Object.freeze({
-  UP: 0.9,
+  UP: 0.8,
+  TOP: 0.88,
   DOWN: 0.75,
   LEAST: 0.49,
   NEAR: 0.82,
-  CAPS: 0.78,
   LEVEL: 0.1,
   BACK: 0.25,
-  SPACE: 0.4,
+  SPACE: 0.25,
+  WORD: 0.64,
+  ROW: 20,
 });
 /** Where a row's ink stands: its text, and the parts of a formula set off from the text's baseline or smaller than it. The
  * text's size is the one most of the row is set in, of those near its largest (SEARCH_STACK.NEAR), and its baseline the
- * one most of its text stands on, small capitals too (SEARCH_STACK.CAPS), for a sum's sign is as large as the text and
- * hangs off it. Null for a row without ink, with right-to-left text or not upright in one direction. Pure. */
+ * one most of its text stands on, for a sum's sign is as large as the text and hangs off it. Null for a row without ink,
+ * with right-to-left text or not upright in one direction. Pure. */
 function searchStand(row: SearchRowItem[]): SearchStand | null {
   const inked = row.filter((rowItem) => rowItem.it.str.trim()),
+    // A sum's sign is a letter to PDF.js, and its limits are more: none of them is a word with the other.
+    written = row
+      .map(({ y, size, it: item }, index) =>
+        index && (y !== row[index - 1].y || size !== row[index - 1].size) ? ' ' + item.str : item.str,
+      )
+      .join(''),
     widths = new Map<number, number>(),
-    levels = new Map<number, { y: number; widest: number; wide: number }>();
+    levels: { y: number; widest: number; wide: number }[] = [];
   if (!inked.length) return null;
   const [first] = inked;
   let largest = 0;
@@ -266,15 +276,15 @@ function searchStand(row: SearchRowItem[]): SearchStand | null {
     ),
     step = SEARCH_STACK.LEVEL * size;
   for (const { y: itemY, size: itemSize, w: width } of inked) {
-    if (itemSize < SEARCH_STACK.CAPS * size) continue;
-    const level = levels.get(Math.round(itemY / step)) ?? { y: itemY, widest: -1, wide: 0 };
-    levels.set(Math.round(itemY / step), {
-      y: width > level.widest ? itemY : level.y,
-      widest: Math.max(level.widest, width),
-      wide: level.wide + width,
-    });
+    if (itemSize < SEARCH_STACK.NEAR * size) continue;
+    const level = levels.find((one) => Math.abs(one.y - itemY) <= step / 2);
+    if (!level) levels.push({ y: itemY, widest: width, wide: width });
+    else {
+      if (width > level.widest) Object.assign(level, { y: itemY, widest: width });
+      level.wide += width;
+    }
   }
-  const { y } = [...levels.values()].reduce((most, other) => (other.wide > most.wide ? other : most)),
+  const { y } = levels.reduce((most, other) => (other.wide > most.wide ? other : most)),
     stand: SearchStand = {
       ang: first.ang,
       size,
@@ -289,15 +299,31 @@ function searchStand(row: SearchRowItem[]): SearchStand | null {
       high: -Infinity,
       least: Infinity,
       lead: null,
-      loose: Infinity,
+      behind: null,
+      gaps: [],
       tail: null,
+      words: written.match(SEARCH_WORDS)?.length ?? 0,
+      hasDigits: SEARCH_DIGITS.test(written),
     };
+  const final = inked[inked.length - 1], // the line's number in the margin, on its baseline, may stand as far off as it will
+    number =
+      /^\s*\d+\s*$/.test(final.it.str) && final.size < size - 0.1 && Math.abs(final.y - y) <= step ? final : null;
   let font = 0; // the largest size so far
   for (const rowItem of inked) {
-    const isText = rowItem.size >= SEARCH_STACK.CAPS * size && Math.abs(rowItem.y - y) <= step,
+    const isText = rowItem.size >= SEARCH_STACK.NEAR * size && Math.abs(rowItem.y - y) <= step,
       gap = rowItem.x - stand.end;
-    if (font && isText && stand.to === -Infinity) stand.lead = { end: stand.end, size: font };
-    else if (font && gap > font) stand.loose = Math.min(stand.loose, gap);
+    if (isText && stand.behind) {
+      stand.gaps.push({ gap: stand.behind.x - stand.behind.end, size: stand.behind.size });
+      stand.behind = null;
+    }
+    if (font && isText && stand.to === -Infinity) stand.lead = stand.end;
+    else if (!isText && stand.to > -Infinity && !stand.tail && rowItem !== number)
+      stand.behind = { x: rowItem.x, end: stand.end, size: font };
+    else if (font && gap > 0 && rowItem !== number) {
+      const widest = stand.gaps.at(-1);
+      if (widest?.size === font) widest.gap = Math.max(widest.gap, gap);
+      else stand.gaps.push({ gap, size: font });
+    }
     font = Math.max(font, rowItem.size);
     if (stand.to === -Infinity) stand.head = Math.min(stand.head, rowItem.x);
     stand.end = Math.max(stand.end, rowItem.x + rowItem.w);
@@ -321,41 +347,58 @@ function searchIsLevel(one: { y: number; size: number }, other: { y: number; siz
     Math.abs(one.y - other.y) <= SEARCH_STACK.LEVEL * larger
   );
 }
-/** Whether all of `part` stands where a part of a formula in `line`'s text does (SEARCH_STACK). One as large as the text
- * is a part only where it is stacked with another: a short line with a display beside it, half a line lower, is none.
- * Pure. */
+/** Whether all of `part` stands where a part of a formula in `line`'s text does (SEARCH_STACK) and holds no more words than
+ * one does. One as large as the text is a part only where it is stacked with another and has neither a word nor a number
+ * of three digits: a short line with a display beside it, half a line lower, is none, nor are two cells beside one that
+ * is two rows high. Pure. */
 function searchIsPart(part: SearchStand, line: SearchStand, isStacked: boolean): boolean {
+  const isSmall = part.size < SEARCH_STACK.NEAR * line.size;
   return (
     part.size <= line.size + 0.1 &&
-    (isStacked || part.size < SEARCH_STACK.NEAR * line.size) &&
     part.least >= SEARCH_STACK.LEAST * line.size &&
     part.low >= line.y - SEARCH_STACK.DOWN * line.size &&
-    part.high <= line.y + SEARCH_STACK.UP * line.size
+    part.y <= line.y + SEARCH_STACK.UP * line.size &&
+    part.high <= line.y + SEARCH_STACK.TOP * line.size &&
+    (isSmall ? part.words < 2 : isStacked && !part.words && !part.hasDigits)
   );
 }
 /** The printed lines of a page's rows. PDF.js ends a row where the pen goes back and far enough up or down, which it does
  * inside a line, too: from a superscript to the subscript under it, from a numerator to its denominator and from there to
  * the text. Such rows are one line here, with the size and the baseline of its text. A row goes on with the line before
- * it where it starts behind that line's text, no further off than the size of the letters there, holds no gap that may be
- * the one between two cells of a table, and is either text on the same baseline or nothing but parts of a formula; and a
- * row of text takes up the rows of parts written before it, for a line may start with a fraction. Rows that stand one
- * under the other as lines do are none of these, whatever they hold. The first ink of a row that goes on is marked as a joint, and the first
- * ink of a stack with where the stack starts, for a numerator is centred over a wider denominator. Pure but for these
- * marks. */
-function searchStacks(rows: SearchRowItem[][]): SearchPrinted[] {
-  const printed: { rows: SearchRowItem[][]; stand: SearchStand | null }[] = [];
-  // Whether a row written beside or under other ink, which ends at `end`, holds a gap wider than the letters before it and
-  // no wider than its text: after a formula's small letters that is a word space TeX stretched or the gap between two
-  // cells of a table, and nothing tells which.
-  const isLoose = ({ loose, lead, from, size }: SearchStand, end: number) => {
-    const gap = lead ? from - Math.max(end, lead.end) : 0;
-    return loose <= size || (lead !== null && gap > lead.size && gap <= size);
-  };
+ * it where it starts behind that line's text, no further off than a word space, and is either text on the same baseline
+ * or nothing but parts of a formula; and a row of text takes up the rows of parts written before it, for a line may start
+ * with a fraction. Rows that stand one under the other as lines do are none of these, whatever they hold.
+ *
+ * Only what becomes one whole line is put together. Where a row holds a gap that text has not, or stands that far off,
+ * the line is a table's row as easily: its rows are left as PDF.js gives them and marked as torn, for the search to join
+ * none as short as a narrow table's to a line put together (searchJoin).
+ *
+ * The first ink of a row that goes on is marked as a joint, and the first ink of a stack with where the stack starts, for
+ * a numerator is centred over a wider denominator. Pure but for these marks. */
+function searchStacks(written: SearchRowItem[][]): SearchPrinted[] {
+  const rows = written.filter((row) => row.some((rowItem) => rowItem.it.str.trim())),
+    stands = rows.map(searchStand),
+    printed: { from: number; stand: SearchStand | null }[] = []; // a line is its rows from one to the next line's first
+  // A numerator stands off the text before it by as much as its denominator is wider, which is in the next row and then
+  // reaches under it: a cell of a table in the next row does not.
+  stands.forEach((stand, index) => {
+    if (!stand?.behind) return;
+    const { x, end, size } = stand.behind,
+      below = stands[index + 1];
+    stand.gaps.push({ gap: (below && below.head < x && below.end > x ? below.head : x) - end, size });
+  });
+  // Whether a row of a text of this size has a gap that text has not: one wider than the text's letters, or, behind the
+  // small letters of a formula, than a word space.
+  const isTorn = ({ gaps, lead, from }: SearchStand, size: number, end = -Infinity) =>
+    gaps.some((one) => one.gap > (one.size < SEARCH_STACK.NEAR * size ? SEARCH_STACK.WORD : 1) * size) ||
+    (lead !== null && from - Math.max(end, lead) > SEARCH_STACK.WORD * size);
   const extend = (line: SearchStand, part: SearchStand) => {
     line.end = Math.max(line.end, part.end);
     line.low = Math.min(line.low, part.low);
     line.high = Math.max(line.high, part.high);
     line.least = Math.min(line.least, part.least);
+    line.words += part.words;
+    line.hasDigits ||= part.hasDigits;
   };
   // Two texts on one baseline that stand clear of each other are two labels of a figure or two columns: no formula stands
   // between them. The letters of a formula Word set may be a row each, a word space apart or less.
@@ -365,52 +408,79 @@ function searchStacks(rows: SearchRowItem[][]): SearchPrinted[] {
       Math.abs(one.y - other.y) <= SEARCH_STACK.LEVEL * size && other.x - one.x - one.w > SEARCH_STACK.SPACE * size
     );
   };
-  for (const row of rows) {
-    const next = searchStand(row);
-    if (!next) {
-      if (row.some((rowItem) => rowItem.it.str.trim())) printed.push({ rows: [row], stand: null });
-      continue;
-    }
-    const above = printed.at(-1),
-      line = above?.stand;
+  // Whether a row stands over or under the ink before it, and does not just touch it, as the numbers over two bars do.
+  const isStacked = (next: SearchStand, before: SearchStand, size: number) =>
+    next.head < before.end - SEARCH_STACK.BACK * size;
+  // Whether the next row is more of the line, which then holds it. Both are torn where nothing but a gap keeps them apart.
+  const goesOn = (line: SearchStand | null | undefined, next: SearchStand) => {
+    if (!line || line.ang !== next.ang || next.head < line.to - SEARCH_STACK.BACK * line.size) return false;
+    const isText = searchIsLevel(line, next),
+      size = Math.max(line.size, next.size);
+    if (!isText && !searchIsPart(next, line, isStacked(next, line, size))) return false;
     if (
-      above &&
-      line &&
-      line.ang === next.ang &&
-      next.head >= line.to - SEARCH_STACK.BACK * line.size &&
-      next.head - line.end <= line.last.size &&
-      !isLoose(next, line.end)
+      next.head - line.end > SEARCH_STACK.WORD * size ||
+      isTorn(line, size) ||
+      isTorn(next, size, line.end) ||
+      isApart(line.last, next.first)
     ) {
-      const isText = searchIsLevel(line, next);
-      if (!isApart(line.last, next.first) && (isText || searchIsPart(next, line, next.head < line.end))) {
-        const stack = line.tail ?? next.first;
-        above.rows.push(row);
-        next.first.joint = true;
-        stack.start = Math.min(stack.start ?? stack.x, next.head);
-        extend(line, next);
-        line.last = next.last;
-        if (isText) line.to = Math.max(line.to, next.to);
-        line.tail = isText ? next.tail : stack;
-        continue;
-      }
+      line.torn = next.torn = true;
+      return false;
     }
-    const lead: SearchRowItem[][][] = []; // the last line first
-    for (let part = line; part && part.ang === next.ang; part = printed.at(-1)?.stand) {
-      if (isLoose(next, part.end) || !searchIsPart(part, next, next.head < part.end)) break;
-      if (next.head - part.end > part.last.size || part.end > next.from + SEARCH_STACK.BACK * next.size) break;
-      lead.push(printed.pop()?.rows ?? []);
+    const stack = line.tail ?? next.first;
+    next.first.joint = true;
+    stack.start = Math.min(stack.start ?? stack.x, next.head);
+    extend(line, next);
+    line.last = next.last;
+    if (isText) line.to = Math.max(line.to, next.to);
+    line.tail = isText ? next.tail : stack;
+    return true;
+  };
+  // Whether the line before a row is a part of it, as the numerator its text starts with is. Torn as in goesOn.
+  const takesUp = (next: SearchStand, part: SearchStand) => {
+    if (
+      part.ang !== next.ang ||
+      part.end > next.from + SEARCH_STACK.BACK * next.size ||
+      part.head >= (next.lead ?? next.from) + SEARCH_STACK.BACK * next.size ||
+      !searchIsPart(part, next, isStacked(next, part, next.size))
+    )
+      return false;
+    if (
+      next.head - part.end <= SEARCH_STACK.WORD * next.size &&
+      !isTorn(next, next.size, part.end) &&
+      !isTorn(part, next.size) &&
+      !isApart(part.last, next.first)
+    )
+      return true;
+    part.torn = next.torn = true;
+    return false;
+  };
+  stands.forEach((next, index) => {
+    if (!next) {
+      printed.push({ from: index, stand: null });
+      return;
+    }
+    if (goesOn(printed.at(-1)?.stand, next)) return;
+    let from = index;
+    for (let part = printed.at(-1)?.stand; part && takesUp(next, part); part = printed.at(-1)?.stand) {
+      from = printed.pop()?.from ?? from;
       next.first.joint = true;
       next.first = part.first;
+      next.lead = Math.max(next.lead ?? -Infinity, part.end);
       next.head = Math.min(next.head, part.head);
       extend(next, part);
     }
-    if (lead.length) next.first.start = next.head;
-    printed.push({ rows: [...lead.reverse().flat(), row], stand: next });
-  }
-  return printed.map(({ rows: [items, ...more] }) => {
-    if (!more.length) return { items };
-    const all = [items, ...more].flat();
-    return { items: all, text: searchStand(all) ?? undefined };
+    if (from < index) {
+      next.first.start = next.head;
+      const line = printed.at(-1)?.stand;
+      if (line && searchIsLevel(line, next) && goesOn(line, next)) return;
+    }
+    printed.push({ from, stand: next });
+  });
+  return printed.map(({ from, stand }, index) => {
+    const mine = rows.slice(from, printed[index + 1]?.from);
+    if (mine.length === 1) return { items: mine[0], torn: stand?.torn };
+    const items = mine.flat();
+    return { items, text: searchStand(items) ?? undefined, torn: stand?.torn };
   });
 }
 /** A row's items in the order they are read. LibreOffice writes a line of Arabic or Hebrew from its left end to its right,
@@ -802,14 +872,22 @@ function searchRagged(lines: SearchLine[], index: number): boolean {
   const alike = (other: SearchLine) =>
       other.plain && !!other.box && other.box.ang === box.ang && Math.abs(other.box.size - box.size) <= 0.1,
     peers = lines.flatMap((other) =>
-      alike(other) && other.box && Math.abs(other.box.x0 - box.x0) <= turn ? [other.box] : [],
+      alike(other) && other.box && Math.abs(other.box.x0 - box.x0) <= turn
+        ? [{ x1: other.box.x1, isMended: searchIsMended(other) }]
+        : [],
     ),
-    edge = peers.reduce((most, other) => Math.max(most, other.x1), -Infinity),
+    // A line of formulas runs over the edge where TeX finds no place to break it, and shows no edge.
+    edge = peers.reduce((most, { x1, isMended }) => (isMended ? most : Math.max(most, x1)), -Infinity),
     word = Math.min(
       ((nextBox.x1 - nextBox.x0) * text.split(' ')[0].length) / text.length,
       SEARCH_RAGGED.WIDTH * box.size,
     );
-  if (peers.length < SEARCH_RAGGED.LINES || box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge) return false;
+  if (
+    peers.length < SEARCH_RAGGED.LINES ||
+    edge === -Infinity ||
+    box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge
+  )
+    return false;
   if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
   const full = peers.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
   let closer = false,
@@ -831,14 +909,36 @@ function searchRagged(lines: SearchLine[], index: number): boolean {
   if (nextBox.x1 - right > SEARCH_EDGE_POINTS) return false;
   return pairs >= SEARCH_RAGGED.PAIRS;
 }
+/** Whether a line was put together from several rows (searchStacks). Pure. */
+function searchIsMended({ parts }: SearchLine): boolean {
+  return parts.some((part) => part.joint);
+}
+/** Where the printed line each line is a piece of starts, by the pieces right before it: a line stays cut at a formula that
+ * is too tall for it (searchStacks), and the piece behind that is no cell of a table. Pure. */
+function searchHeads(lines: SearchLine[]): number[] {
+  const heads: number[] = [];
+  lines.forEach(({ box }, index) => {
+    const before = lines[index - 1]?.box,
+      goesOn =
+        before &&
+        box &&
+        before.ang === box.ang &&
+        Math.abs(before.x1 - box.x0) <= box.size &&
+        Math.abs(before.y - box.y) <= 3 * box.size;
+    heads.push(goesOn ? Math.min(heads[index - 1], box.x0) : (box?.x0 ?? 0));
+  });
+  return heads;
+}
 // The break between a line and the next one, with their column edges (searchEdges) and the page's widely set columns
 // (searchWide): a SEARCH_BREAK mark. At a wide pitch a line has to reach the right edge of a column that shows it, not its
 // block's - there a block is one line, which always reaches its own edges - and the next one starts no more than an indent
 // further in or out: a paragraph's first line stands in from the rest, a list item's stands out. The text after a list's
 // mark (hang) runs on into a line that starts right under it. A line that stands wholly beside the next, further off than
 // an indent, is never of one paragraph with it: a cell in a table's last column over one in its first, a mark of an axis,
-// a bracket over what follows it. A line that does not reach its edge joins all the same when ragged says that the next
-// word had no room (searchRagged). Pure.
+// a bracket over what follows it. That is told from where the printed line starts (head), for a short last line may end
+// before the piece behind a tall formula does. A short torn line (searchStacks) is a table's row as easily as a line of
+// text, and joins no short line that was put together. A line that does not reach its edge joins all the same when ragged
+// says that the next word had no room (searchRagged). Pure.
 function searchJoin(
   line: SearchLine,
   next: SearchLine,
@@ -846,6 +946,7 @@ function searchJoin(
   nextEdges: { l: number; r: number; col?: number; blk?: { l: number; r: number } } | null,
   wide: SearchWide[] = [],
   ragged: () => boolean = () => false,
+  head = line.box?.x0 ?? 0,
 ) {
   const lineBox = line.box,
     nextBox = next.box;
@@ -860,7 +961,9 @@ function searchJoin(
     lineBox.ang !== nextBox.ang ||
     Math.abs(lineBox.size - nextBox.size) > 0.1 ||
     nextBox.x0 > lineBox.x1 ||
-    lineBox.x0 - nextBox.x1 > 2.5 * lineBox.size
+    head - nextBox.x1 > 2.5 * lineBox.size ||
+    (((line.torn && searchIsMended(next)) || (next.torn && searchIsMended(line))) &&
+      Math.max(lineBox.x1 - lineBox.x0, nextBox.x1 - nextBox.x0) < SEARCH_STACK.ROW * lineBox.size)
   )
     return SEARCH_BREAK.HARD;
   // Not both on one column's measure: both on their blocks' edges.
@@ -930,6 +1033,7 @@ function searchFlow(lines: SearchLine[]): SearchFlow {
     }),
     edges = searchEdges(page),
     wide = searchWide(page),
+    heads = searchHeads(page),
     rows = new Array<SearchFlow['rows'][number]>(lines.length);
   let flow = '';
   order.forEach((index, place) => {
@@ -942,8 +1046,14 @@ function searchFlow(lines: SearchLine[]): SearchFlow {
     if (place)
       flow +=
         place < text.length
-          ? searchJoin(page[place - 1], page[place], edges[place - 1], edges[place], wide, () =>
-              searchRagged(page, place),
+          ? searchJoin(
+              page[place - 1],
+              page[place],
+              edges[place - 1],
+              edges[place],
+              wide,
+              () => searchRagged(page, place),
+              heads[place - 1],
             )
           : SEARCH_BREAK.HARD;
     rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
@@ -1126,15 +1236,19 @@ interface SearchRowItem {
   joint?: true; // the first ink of a row that goes on with the line before it (searchStacks)
   start?: number; // where the stack starts whose first ink this is
 }
-// A printed line (searchStacks): its items, and, of one put together from several rows, where its text stands.
+// A printed line (searchStacks): its items, of one put together from several rows where its text stands, and whether it
+// is one of the rows left apart for a gap between them.
 interface SearchPrinted {
   items: SearchRowItem[];
   text?: { y: number; size: number };
+  torn?: true;
 }
 // Where a row's ink stands (searchStand): its text's size, baseline (y) and extent (from, to), and that of all of it
-// (head: the leftmost up to the text, end, low, high), its least size, where the ink before its text ends and how large it is
-// (lead), the narrowest of its other gaps that are wider than the letters before them (loose), its first and last ink and
-// the first one behind the text.
+// (head: the leftmost up to the text, end, low, high), its least size, where the ink before its text ends (lead), the gap
+// between its text and the ink off the baseline right behind it, where the row ends with such ink (behind: from end to x),
+// its other gaps, the widest for each size of the largest letters before one, its first and last ink, the first one behind
+// the text (tail), how many words of three letters or more it holds and whether a number of three digits, and whether it
+// was left apart from another row for a gap (torn).
 interface SearchStand {
   ang: number;
   size: number;
@@ -1148,9 +1262,13 @@ interface SearchStand {
   low: number;
   high: number;
   least: number;
-  lead: { end: number; size: number } | null;
-  loose: number;
+  lead: number | null;
+  behind: { x: number; end: number; size: number } | null;
+  gaps: { gap: number; size: number }[];
   tail: SearchRowItem | null;
+  words: number;
+  hasDigits: boolean;
+  torn?: true;
 }
 interface SearchPieceBox {
   x0: number;
@@ -1160,8 +1278,8 @@ interface SearchPieceBox {
   ang: number;
 }
 // One piece of a line (searchLines): its folded text, the map back to its own text, the items it holds, its last
-// character, whether its line is in one piece, whether it is the line's number in the margin, and its geometry (null for
-// text skewed past a slant, or mirrored).
+// character, whether its line is in one piece, whether it is of a printed line left in several for a gap (torn), whether
+// it is the line's number in the margin, and its geometry (null for text skewed past a slant, or mirrored).
 interface SearchLine {
   t: string;
   at: number[];
@@ -1169,6 +1287,7 @@ interface SearchLine {
   end: string;
   plain: boolean;
   hang?: boolean;
+  torn?: true;
   margin: boolean;
   box: SearchPieceBox | null;
 }
@@ -1326,8 +1445,18 @@ function searchPieceBox(page: SearchPage, [line, from, to]: number[]) {
     y0 = Infinity,
     x1 = -Infinity,
     y1 = -Infinity;
-  for (const part of textLine.parts) {
-    const item = page.items[part.i],
+  // A line may have thousands of parts, and be asked for as many pieces: the walk starts at the last part that is not
+  // behind the piece's first letter.
+  const { parts } = textLine;
+  let first = 0;
+  for (let past = parts.length; past - first > 1;) {
+    const middle = (first + past) >> 1;
+    if (parts[middle].from <= rawFrom) first = middle;
+    else past = middle;
+  }
+  for (let place = first; place < parts.length && parts[place].from < rawTo; place++) {
+    const part = parts[place],
+      item = page.items[part.i],
       start = Math.max(rawFrom, part.from) - part.from,
       end = Math.min(rawTo, part.from + item.str.length) - part.from;
     if (end <= start) continue;
@@ -2164,6 +2293,7 @@ export {
   searchFind,
   searchGutter,
   searchHeight,
+  searchIsMended,
   searchLetters,
   searchPieceBox,
   searchStretches,
