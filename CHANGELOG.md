@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.3 — 2027-01-02
 
 - A paper of a home can follow any branch of its repository. Choose it under **Add paper**, or
   later with **Change the branch** in the paper's menu.
