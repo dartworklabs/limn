@@ -2,7 +2,6 @@
 
 import json
 import shutil
-from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 from unittest import mock
@@ -12,7 +11,7 @@ from hypothesis import given, strategies as st
 from limn.documents.assets import ASSET_MAX_BYTES, ASSET_POLICY
 from limn.platform.files import in_state_folder
 from limn.platform.git import run_git
-from limn.revisions import git_service
+from limn.revisions import git_service, window_service
 from limn.revisions.image_parse import references
 from limn.revisions.image_service import ImageReads
 from limn.revisions.refusal_values import StepFailed
@@ -70,6 +69,11 @@ class RevisionImages(AccessBase):
         """Record all fixture changes and return the full SHA."""
         self.git("add", "-A")
         self.git("commit", "-qm", subject)
+        return self.git("rev-parse", "HEAD")
+
+    def commit_empty(self):
+        """Move HEAD without a change of any file and return the full SHA."""
+        self.git("commit", "-qm", "nothing changed", "--allow-empty")
         return self.git("rev-parse", "HEAD")
 
     def read(self, route, commit="", extra=""):
@@ -229,35 +233,92 @@ class RevisionImages(AccessBase):
             self.assertEqual(code, status, error)
             self.assertTrue(json.loads(error)["reason"])
 
+    def failing(self, number, ask=None):
+        """What ask, a request (for the picture of the commit chart.svg changed in), is answered with the git read of this
+        number failed (none for -1): its status and the reason of its refusal, and the reads that were asked for."""
+        asked: list[str] = []
+        git_exec = git_service.git_exec
+
+        def read(args, *rest):
+            """Git's own answer, but to the one read."""
+            asked.append(" ".join(args[:2]))
+            return StepFailed("timeout") if len(asked) - 1 == number else git_exec(args, *rest)
+
+        with (
+            mock.patch.object(git_service, "git_exec", side_effect=read),
+            mock.patch.object(window_service, "git_exec", side_effect=read),
+        ):
+            code, *_, body = ask() if ask else self.image(self.swap)
+        return (code, None if code == 200 else (body if isinstance(body, dict) else json.loads(body))["reason"]), asked
+
     def test_a_picture_git_could_not_read_is_not_called_missing(self):
         """Every read of git on the way to the picture's bytes, failed alone, refuses the request as unread, and the next
         request answers the bytes. Only a picture the version does not have is missing from it."""
-        asked: list[Sequence[str]] = []
-        git_exec = git_service.git_exec
-
-        def failing_at(number, args, *rest):
-            """Git's own answer to the calls of a request, but a failure for the one of this number."""
-            asked.append(args)
-            return StepFailed("timeout") if len(asked) - 1 == number else git_exec(args, *rest)
-
-        def image(number=-1):
-            """The status of a request for the picture and the reason of its refusal, with that call failing."""
-            asked.clear()
-            with mock.patch.object(git_service, "git_exec", side_effect=partial(failing_at, number)):
-                code, _, body = self.image(self.swap)
-            return code, None if code == 200 else json.loads(body)["reason"]
-
         self.assertEqual(self.image(self.swap)[2], B)  # the history is read, and kept
-        self.assertEqual(image(), (200, None))
-        reads = [" ".join(args[:2]) for args in asked]
+        answer, reads = self.failing(-1)
+        self.assertEqual(answer, (200, None))
         self.assertEqual(reads, ["ls-tree -z", "cat-file -s", "cat-file blob", "ls-tree -lz", "cat-file blob"])
         for number, command in enumerate(reads):
             with self.subTest(number=number, command=command):
-                self.assertEqual(image(number), (404, "diff_unreadable"))
-                self.assertEqual(image(), (200, None))
+                self.assertEqual(self.failing(number)[0], (404, "diff_unreadable"))
+                self.assertEqual(self.failing(-1)[0], (200, None))
         self.md.write_text(SOURCE.replace("chart.svg", "absent.svg"), encoding="utf-8")
         code, _, body = self.image(self.commit("a picture that is not there"))
         self.assertEqual((code, json.loads(body)["reason"]), (404, "file_not_found"))
+
+    def test_a_picture_change_git_could_not_read_is_not_called_unknown(self):
+        """The same while the history is read for the first time: a commit that changed the picture alone, named by itself
+        or as either end of a range, is not said to be outside the history, which lacks it only for that failure."""
+        self.md.write_text(SOURCE + "\nMore.\n", encoding="utf-8")
+        last = self.commit("text only")
+        for extra, commit, side in (
+            ("", self.swap, "new"),
+            ("&base=" + self.first, self.swap, "new"),
+            ("&base=" + self.swap, last, "old"),
+        ):
+            ask = partial(self.image, commit, side, extra=extra)
+            self.commit_empty()
+            answer, reads = self.failing(-1, ask)
+            self.assertEqual((answer, "rev-list --topo-order" in reads), ((200, None), True), extra)
+            for number, command in enumerate(reads):
+                with self.subTest(extra=extra, number=number, command=command):
+                    self.commit_empty()  # the history kept is of the HEAD before
+                    self.assertEqual(self.failing(number, ask)[0], (404, "diff_unreadable"))
+                    self.assertEqual(self.failing(-1, ask)[0], (200, None))
+
+    def test_a_page_and_a_pin_s_reference_do_not_call_it_unknown_either(self):
+        """The rows after such a commit, and the change a pin was closed with. What these can answer without the failed
+        read they answer."""
+        pin = self.call("POST", "/api/pin", {"doc": "nt", "file": str(self.md), "lo": 3, "hi": 3, "note": "chart"})[1][
+            "id"
+        ]
+        self.assertEqual(self.call("POST", f"/api/pins/{pin}/close", {"reply": "ok", "ref": self.swap})[0], 200)
+        for route, extra in (("revisions", "&before=" + self.swap), ("revision-diff", f"&pin={pin}")):
+            ask = partial(self.call, "GET", f"/api/{route}?doc=nt&images=1{extra}")
+            self.commit_empty()
+            answer, reads = self.failing(-1, ask)
+            self.assertEqual((answer, "rev-list --topo-order" in reads), ((200, None), True), route)
+            answers = []
+            for number in range(len(reads)):
+                self.commit_empty()
+                answers.append(self.failing(number, ask)[0])
+            self.assertIn((404, "diff_unreadable"), answers, route)
+            self.assertLessEqual(set(answers), {(200, None), (404, "diff_unreadable")}, route)
+
+    def test_a_picture_whose_contents_are_not_here_is_not_called_missing(self):
+        """A partial clone names a picture it has not fetched, and no request fetches it. The version has the picture, and
+        the side says that it could not be read."""
+        held = self.src / ".git/objects"
+        whole = self.git("rev-parse", f"{self.swap}:fig/chart.svg")
+        blob = held / whole[:2] / whole[2:]
+        kept = blob.read_bytes()
+        blob.unlink()
+        code, _, body = self.image(self.swap)
+        self.assertEqual((code, json.loads(body)["reason"]), (404, "diff_unreadable"))
+        picture = self.read("revision-source", self.swap)[1]["new"]["images"][0]
+        self.assertEqual((picture["status"], picture["oid"]), ("asset_unreadable", None))
+        blob.write_bytes(kept)
+        self.assertEqual(self.image(self.swap)[2], B)
 
     def test_each_commit_uses_its_own_document_even_after_the_link_moves(self):
         """The new reference neither grants past changes to that file nor keeps the old one visible."""

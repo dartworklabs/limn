@@ -18,7 +18,7 @@ from limn.revisions.refusal_values import (
     NoMergeBase,
     RangeRefusal,
 )
-from limn.revisions.window_service import ImageWindow, WindowCache, revision_window
+from limn.revisions.window_service import ImageWindow, WindowCache, pictures_unread, revision_window
 
 
 class RangeEnds(NamedTuple):
@@ -81,10 +81,12 @@ def window_range(
     windows: WindowCache | ImageWindow | None,
 ) -> RangeEnds | CommitNotRecent | DiffFailed | RangeRefusal:
     """The resolved ends of the range base..commit, commit being one of the window rows: base must be one of them or the
-    first parent of one (window_base; otherwise outside_base says why); then resolve_range. A merge base is the old side
-    only when its text is in the document's history (old_side_text), else CommitNotRecent."""
+    first parent of one (window_base; otherwise outside_base says why, and DiffFailed stands for a commit that may be a
+    picture change git could not read); then resolve_range. A merge base is the old side only when its text is in the
+    document's history (old_side_text), else CommitNotRecent."""
     if not window_base(rows, base):
-        return outside_base(repo, paths, base)
+        outside = outside_base(repo, paths, base)
+        return DiffFailed() if outside == CommitNotRecent() and pictures_unread(windows) else outside
     match resolve_range(repo, base, commit):
         case RangeEnds(merge_base=str() as chosen) as ends:
             found = old_side_text(repo, paths, rows, chosen, windows)
@@ -110,6 +112,6 @@ def range_ends(
         return window
     repo, paths, rows = window
     if commit not in {row["id"] for row in rows}:
-        return CommitNotRecent()
+        return DiffFailed() if pictures_unread(windows) else CommitNotRecent()
     ends = window_range(repo, paths, rows, commit, base, windows)
     return ends if not isinstance(ends, RangeEnds) else (repo, paths, ends)

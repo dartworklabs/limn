@@ -30,7 +30,13 @@ from limn.revisions.refusal_values import (
     RangeRefusal,
 )
 from limn.revisions.scope import REVISION_DIFF_MAX as scope_REVISION_DIFF_MAX, scope_payload
-from limn.revisions.window_service import REVISION_HISTORY_MAX, ImageWindow, WindowCache, revision_window
+from limn.revisions.window_service import (
+    REVISION_HISTORY_MAX,
+    ImageWindow,
+    WindowCache,
+    pictures_unread,
+    revision_window,
+)
 
 RANGE_FILES_MAX = 2 * 1024 * 1024  # bytes of `git diff --numstat -z` read for a range's file list
 
@@ -191,7 +197,7 @@ def pin_diff(
     if commit is None:
         return DiffFailed()
     if not commit:
-        return CommitNotRecent()
+        return DiffFailed() if pictures_unread(image_window) else CommitNotRecent()
     return revision_diff(D, commit, pin, ctx, files, None, apart, image_window)
 
 
