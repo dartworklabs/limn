@@ -2,7 +2,15 @@
  * the order they are read, off screen beside the canvas, with the outline's headings among them, and the words each of the
  * PDF's links stands on. A page is read once it is drawn and the viewer rests. */
 import { restOn } from './flow-printed-references.ts';
-import { SEARCH_BREAK, readTextPage, searchLetters, searchPages, searchPieceBox, type SearchPage } from './flow.ts';
+import {
+  SEARCH_BREAK,
+  readTextPage,
+  searchLetters,
+  searchPages,
+  searchPieceBox,
+  searchStretches,
+  type SearchPage,
+} from './flow.ts';
 import { VECTOR_PDF, releasePageData } from './state-vector.ts';
 import { findAll } from '../platform/dom.ts';
 
@@ -93,35 +101,39 @@ function showPageText(host: HTMLElement, page: SearchPage) {
 
 /** The words of a read page that stand in each of `areas`, given in page fractions: '' where there are none. A character
  * is in an area with its middle; an area so narrow that it holds none has the word nearest to its own middle, as the places
- * of the characters are estimated. Brackets and stops at the ends are left out, as links differ in whether they take them. */
+ * of the characters are estimated. The parts of a formula set over each other are looked at one by one: a link may cover a
+ * numerator alone. Brackets and stops at the ends are left out, as links differ in whether they take them. */
 function wordsIn(page: SearchPage, areas: readonly number[][]): string[] {
-  const boxes = page.lines.map((line, index) => searchPieceBox(page, [index, 0, line.t.length])),
-    middles = new Map<number, number[]>();
-  const middlesOf = (index: number) => {
-    let known = middles.get(index);
-    if (!known) {
-      known = Array.from({ length: page.lines[index].t.length }, (_, at) => {
-        const [left, , width] = searchPieceBox(page, [index, at, at + 1]);
-        return left + width / 2;
-      });
-      middles.set(index, known);
-    }
-    return known;
-  };
+  const rows = page.flow.order.flatMap((index) =>
+    searchStretches(page.lines[index]).map(([from, to], _, { length }) => {
+      const box = searchPieceBox(page, [index, from, to]);
+      let known: number[][] | null = null;
+      const middles = () =>
+        (known ??= Array.from({ length: to - from }, (_, at) => {
+          const [left, top, width, height] = searchPieceBox(page, [index, from + at, from + at + 1]);
+          return [left + width / 2, top + height / 2];
+        }));
+      return { index, from, to, box, isStacked: length > 1, middles };
+    }),
+  );
   return areas.map(([left, top, width, height]) => {
-    const found = page.flow.order.flatMap((index) => {
-      const [lineLeft, lineTop, lineWidth, lineHeight] = boxes[index],
-        middle = lineTop + lineHeight / 2;
-      if (middle < top || middle > top + height || lineLeft > left + width || lineLeft + lineWidth < left) return [];
-      const letters = searchLetters(page, index),
-        { at } = page.lines[index],
-        centres = middlesOf(index),
-        inside = centres.map((x, place) => (x >= left && x <= left + width ? (letters[at[place]] ?? '') : '')).join('');
-      if (inside.trim()) return [inside];
-      const off = (x: number) => Math.abs(x - left - width / 2),
-        nearest = at[centres.reduce((best, x, place) => (off(x) < off(centres[best]) ? place : best), 0)];
-      return [(/\S*$/.exec(letters.slice(0, nearest))?.[0] ?? '') + (/^\S*/.exec(letters.slice(nearest))?.[0] ?? '')];
-    });
+    const found = rows.flatMap(
+      ({ index, from, to, box: [rowLeft, rowTop, rowWidth, rowHeight], isStacked, middles }) => {
+        const within = (y: number) => y >= top && y <= top + height,
+          isLevel = within(rowTop + rowHeight / 2);
+        if ((!isLevel && !isStacked) || rowLeft > left + width || rowLeft + rowWidth < left) return [];
+        const letters = searchLetters(page, index),
+          at = page.lines[index].at.slice(from, to),
+          centres = middles(),
+          isInside = ([x, y]: number[]) => x >= left && x <= left + width && (!isStacked || within(y)),
+          inside = centres.map((centre, place) => (isInside(centre) ? (letters[at[place]] ?? '') : '')).join('');
+        if (inside.trim()) return [inside];
+        if (!isLevel) return [];
+        const off = ([x]: number[]) => Math.abs(x - left - width / 2),
+          nearest = at[centres.reduce((best, centre, place) => (off(centre) < off(centres[best]) ? place : best), 0)];
+        return [(/\S*$/.exec(letters.slice(0, nearest))?.[0] ?? '') + (/^\S*/.exec(letters.slice(nearest))?.[0] ?? '')];
+      },
+    );
     return found
       .join(' ')
       .replace(/\s+/g, ' ')

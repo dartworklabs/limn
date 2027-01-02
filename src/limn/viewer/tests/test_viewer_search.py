@@ -24,6 +24,7 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_search.py
 """
 
 import base64
+import itertools
 import json
 import math
 import shutil
@@ -308,6 +309,7 @@ LINE_FUNCTIONS = (
     "searchIsLevel",
     "searchIsPart",
     "searchStacks",
+    "searchStretches",
     "searchLines",
 )
 
@@ -557,8 +559,8 @@ class SearchLogic(unittest.TestCase):
         """PDF.js ends a line between a superscript and the subscript under it, and between a numerator and its
         denominator. The printed line is one all the same, with a space between what stood apart, and it stands on the
         baseline of its text in its text's size: with a fraction inside it, before its text - where it starts at the
-        wider of the two, and a space as wide as its own small letters is no gap - or after it, over something far wider,
-        with two formulas, and with a sum, whose sign is as large as the text and hangs off it."""
+        wider of the two - or after it, over something far wider, with two formulas, and with a sum, whose sign is as
+        large as the text and hangs off it."""
         whole = [72, 300, 700, 10]
         two = stacked("tide ", "2", "i", " at ", 72, 120, 700) + stacked("", "a", "b", " noon", 120, 300, 700)
         two[3]["hasEOL"] = False
@@ -569,16 +571,18 @@ class SearchLogic(unittest.TestCase):
             line_item("i=1", 92.5, 105, 697, 7, eol=False),
             line_item("at", 107, 117, 700, 10),
         ]
-        apart = stacked("", "a", "b", "", 72, 0, 700, 3.9, 3.5) + [line_item(" of it", 84, 300, 700, 10)]
-        apart[1]["hasEOL"] = False
         cases = {
             "over something far wider": (
                 stacked("half ", "a", "bcdefghij", " a tide", 72, 300, 700, 3.9, 3.5),
                 "half a bcdefghij a tide",
                 whole,
             ),
-            "at the start, then a wide space": (apart, "a b of it", whole),
             "scripts": (stacked("the x", "2", "i", " of the tide", 72, 300, 700), "the x2 i of the tide", whole),
+            "a wide script over a narrow one": (
+                stacked("the x", "(r+1)s", "i", " of the tide", 72, 300, 700),
+                "the x(r+1)s i of the tide",
+                whole,
+            ),
             "a fraction": (stacked("half ", "ab", "c", " a tide", 72, 300, 700, 3.9, 3.5), "half ab c a tide", whole),
             "at the start": (stacked("", "a", "bcd", " of it", 72, 300, 700, 3.9, 3.5), "a bcd of it", whole),
             "at the end": (stacked("the tide ", "a", "b", "", 72, 300, 700), "the tide a b", [72, 120.5, 700, 10]),
@@ -592,8 +596,9 @@ class SearchLogic(unittest.TestCase):
     def test_rows_of_ink_that_are_no_part_of_one_printed_line_stay_lines(self):
         """What stands under or beside a line as a formula's part could, but is none, is a line of its own: the next line
         of a footnote, a large letter at the start of a paragraph and the lines beside it, a short line with a display
-        beside it half a line lower, a sign further up or down than any script, two labels of a figure on one baseline, a cell a gap away, and a line set the other
-        way. A word of letters from right to left is left as PDF.js gave it."""
+        beside it half a line lower, a sign further up or down than any script, two labels of a figure on one baseline
+        or nearly on one, of one size or two, a cell a gap away, and a line set the other way. A word of letters from
+        right to left is left as PDF.js gave it."""
         reads = "\u05e7\u05d5\u05e8\u05d0"
         hebrew = [line_item(reads, 72, 100, 700, 10), line_item("2", 100, 103.5, 703.6, 7)]
         hebrew[0]["dir"] = "rtl"
@@ -604,10 +609,21 @@ class SearchLogic(unittest.TestCase):
                 line_item("he keeper reads", 97, 300, 697, 10),
                 line_item("the gauge", 97, 300, 685, 10),
             ],
+            "a large letter two lines deep": [
+                line_item("T", 72, 87, 688, 20.66),
+                line_item("he keeper reads", 89, 300, 700, 9.96),
+                line_item("the gauge", 89, 300, 688, 9.96),
+            ],
             "a display beside a line": [line_item("so that", 72, 107, 700, 10), line_item("E = mc", 112, 150, 694, 10)],
             "a sign above the line": [line_item("tide", 72, 92, 700, 10), line_item("2", 92, 95.5, 712, 7)],
             "a sign below the line": [line_item("tide", 72, 92, 700, 10), line_item("2", 92, 95.5, 691, 7)],
             "labels": [line_item("10", 72, 82, 700, 10), line_item("20", 88, 98, 700, 10)],
+            "labels nearly on one baseline": [
+                line_item("North", 72, 96, 700, 10),
+                line_item("East", 104, 124, 700.1, 10),
+            ],
+            "labels of two sizes": [line_item("North", 72, 96, 700, 10), line_item("East", 104, 122, 700, 9)],
+            "a label and a smaller one": [line_item("North", 72, 96, 700, 10), line_item("East", 101, 116, 700, 7)],
             "a cell": [line_item("tide", 72, 92, 700, 10), line_item("2", 104, 107.5, 703.6, 7)],
             "another direction": [line_item("tide", 72, 92, 700, 10), line_item("2", 92, 95.5, 703.6, 7, turned=True)],
             "right to left": hebrew,
@@ -618,8 +634,10 @@ class SearchLogic(unittest.TestCase):
                 self.assertEqual(lines, [(item["str"].lower(), True) for item in items])
 
     def test_a_line_put_together_again_is_cut_where_any_line_is(self):
-        """Cells of a table that hold formulas are cut apart at the gaps between them as other cells are, and a number in
-        the margin stays a piece of its own beside a line that starts or ends with a fraction."""
+        """Cells of a table that hold formulas are cut apart at the gaps between them as other cells are, where the gap is
+        wider than the formula's small letters alone, too, and where PDF.js ends a line at the gap and where it does not,
+        so that no phrase runs from cell to cell. A number in the margin stays a piece of its own beside a line that
+        starts or ends with a fraction or starts with a sum, whose sign hangs off the baseline."""
         row = [
             *stacked("q", "2", "i", "", 72, 0, 700),
             *stacked("", "a", "b", " b", 120, 135, 700),
@@ -637,6 +655,66 @@ class SearchLogic(unittest.TestCase):
             page[-1]["hasEOL"] = False
             page.append(line_item(str(k + 1), 110, 113, y, 6))
         self.assertEqual(self.read(page, [])[0], ["1", "2", "3"])
+        page[0:0] = [
+            line_item("P", 126, 136.5, 721.5, 10, eol=False),
+            line_item("n", 136.5, 140, 718.5, 7),
+            line_item("i=1", 136.5, 149, 711, 7, eol=False),
+            line_item(" the tide", 149, 484, 714, 10, eol=False),
+            line_item("0", 110, 113, 714, 6),
+        ]
+        self.assertEqual(self.read(page, [])[0], ["0", "1", "2", "3"])
+        formulas = (("scripts", "x", 3.6, 2.5), ("fractions", "", 3.9, 3.5))
+        for (name, x, rise, drop), ends in itertools.product(formulas, (False, True)):
+            table = []
+            for k, cell in enumerate(("height", "depth")):
+                table += stacked(x, "2", "i", "", 72, 0, 700 - 12 * k, rise, drop)
+                table[-1]["hasEOL"] = ends
+                left = 75.5 + 5 * len(x) + 8.5
+                table.append(line_item(cell, left, left + 25, 700 - 12 * k, 10))
+            with self.subTest(name, ends=ends):
+                # a cell that is a line of its own reads on into the line under it, as any short line set in does
+                queries = ["i height", "2 height"] + ([] if ends else ["height 2", "height " + (x or "2")])
+                self.assertEqual(self.read(table, queries)[1], [[]] * len(queries))
+
+    def test_a_page_of_signs_without_end_is_read(self):
+        """A drawing may set more small signs in a row than a call takes arguments, and a letter behind them all."""
+        js = (
+            consts(*LINE_CONSTANTS)
+            + "\n"
+            + fns(*LINE_FUNCTIONS)
+            + "\nconst sign=(str,x,size)=>({str,transform:[size,0,0,size,x,700],width:3,hasEOL:true});"
+            + "const items=Array.from({length:150000},(_,i)=>sign('a',3*i,7));items.push(sign('T',450000,10));"
+            + "console.log(JSON.stringify(searchLines(items).map(l=>l.parts.length)));"
+        )
+        self.assertEqual(node_json(self, js), [150001])
+
+    def test_a_formulas_parts_are_no_letters_of_one_word(self):
+        """Single letters with a space between each are a word set wide, and found with the spaces or without. The letters
+        of a fraction and the article behind it are not: the space between them is typed. A word set wide in front of a
+        formula is still one."""
+        items = stacked("Let ", "a", "b", " a day be it", 72, 300, 700, 3.9, 3.5)
+        self.assertEqual(self.read(items, ["ab", "aba day", "let a b a day"])[1], [[], [], [["let a b a day"]]])
+        wide = stacked("t i d e ", "a", "b", " of it", 72, 300, 700, 3.9, 3.5)
+        self.assertEqual(self.read(wide, ["tide", "tide a b of"])[1], [[["t i d e"]], [["t i d e a b of"]]])
+
+    def test_what_the_pen_goes_on_to_elsewhere_on_the_page_has_no_say_in_a_line(self):
+        """PDF.js marks no line end where the pen goes on to the right, however far up: a footnote's last line and a
+        figure's label in larger type, or the last line of a column and the first of the next, are one row. The footnote's
+        lines stay lines and a phrase is found over the end of one; and of a line put together again that goes on in the next
+        column, each piece stands on its own text's baseline in its own text's size."""
+        note = [
+            line_item("the keeper of the gauge reads", 72, 300, 700, 8),
+            line_item("the tide twice a day and sends", 72, 300, 691, 8),
+            line_item("word by the post.", 72, 200, 682, 8, eol=False),
+            line_item("10 mm", 324, 352, 760, 10),
+        ]
+        self.assertEqual(self.read(note, ["reads the tide"])[1], [[["reads", "the tide"]]])
+        columns = [*stacked("the tide x", "2", "i", " ends", 72, 300, 100), line_item("Notes", 312, 332, 700, 8)]
+        columns[-2]["hasEOL"] = False
+        self.assertEqual(
+            self.pieces(columns),
+            [("the tide x2 i ends", False, [72, 300, 100, 10]), ("notes", False, [312, 332, 700, 8])],
+        )
 
     def test_every_sign_of_a_page_is_in_one_line_once_and_in_the_order_it_was_written(self):
         """Putting rows together loses no ink and reads none twice, wherever it stands and whatever its size: on pages of
@@ -767,12 +845,12 @@ class SearchLogic(unittest.TestCase):
 
     def test_a_list_item_whose_mark_is_a_symbol_with_scripts_runs_on(self):
         """In a list of symbols the mark in front of the text may hold scripts set over each other. The text clear of it
-        runs on into the line under it, as behind any other mark, and not behind a word with scripts."""
-        for mark, want in (("x", 1), ("depth", 0)):
-            items = stacked(mark, "2", "i", "", 72, 0, 700)
+        runs on into the line under it, as behind any other mark, and not behind an expression: a table's cell."""
+        for mark, low, want in (("x", "i", 1), ("x", "i+1", 0), ("", "b+1", 0)):
+            items = stacked(mark, "2", low, "", 72, 0, 700)
             items[-1]["hasEOL"] = False
             items += [line_item("height of the", 120, 300, 700, 10), line_item("tide at noon", 120, 200, 688, 10)]
-            with self.subTest(mark):
+            with self.subTest(mark + low):
                 self.assertEqual(len(self.read(items, ["of the tide"])[1][0]), want)
 
     def test_a_chinese_or_japanese_letter_meets_a_latin_one_with_a_space_or_none(self):
@@ -927,13 +1005,14 @@ class SearchLogic(unittest.TestCase):
                 "searchRagged",
                 "searchJoin",
                 "searchSpaced",
+                "searchStretches",
                 "searchFlow",
                 "searchCharacter",
                 "searchPattern",
                 "searchFind",
             )
             + (
-                "\nconst F=searchFlow(%s.map(s=>({t:searchFold(s.text).t,end:s.text.trimEnd().slice(-1),plain:s.plain,box:s.box})));"
+                "\nconst F=searchFlow(%s.map(s=>({t:searchFold(s.text).t,end:s.text.trimEnd().slice(-1),plain:s.plain,box:s.box,parts:[]})));"
                 "console.log(JSON.stringify(%s.map(q=>searchFind(F,searchPattern(searchFold(q).t.trim())))));"
                 % (json.dumps(segs), json.dumps(queries))
             )
@@ -1515,12 +1594,13 @@ class SearchLogic(unittest.TestCase):
                 "searchRagged",
                 "searchJoin",
                 "searchSpaced",
+                "searchStretches",
                 "searchFlow",
             )
             + """
         const label = i => {
           const x0 = (i % 3 === 2 ? 230 : 0) + (i % 199) + i * 1e-6;
-          return {t: '7', end: '7', plain: true, margin: false, box: {x0, x1: x0 + 3, y: i / 10, size: 1, ang: 0}};
+          return {t: '7', end: '7', plain: true, margin: false, parts: [], box: {x0, x1: x0 + 3, y: i / 10, size: 1, ang: 0}};
         };
         console.log(searchFlow(Array.from({length: 195000}, (_, i) => label(i))).order.length);"""
         )

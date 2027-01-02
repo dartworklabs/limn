@@ -1,5 +1,13 @@
 /** Read in idle time which figures, tables and equations the PDF on screen has and where its text names them. */
-import { SEARCH, readTextPage, searchLetters, searchPages, searchPieceBox, type SearchPage } from './flow.ts';
+import {
+  SEARCH,
+  readTextPage,
+  searchLetters,
+  searchPages,
+  searchPieceBox,
+  searchStretches,
+  type SearchPage,
+} from './flow.ts';
 import { chooseTarget, nameTargets, targetsOn } from './rules-caption.ts';
 import type { PageRow, PageTarget } from './rules-caption.ts';
 import { readGlyphPage } from './flow-glyphs.ts';
@@ -260,21 +268,25 @@ function printedPage(doc: PdfDocument, number: number): Promise<SearchPage> {
 }
 
 /** The letters whose middle lies in a box of a page, as a range of its flow, or null. A box over a line end holds one of
- * the lines. */
+ * the lines, and one over parts of a formula set over each other holds one of them. */
 function flowUnder(page: SearchPage, [left, top, width, height]: readonly number[]) {
   const middle = top + height / 2;
   for (const [index, line] of page.lines.entries()) {
     const { at, cut, n: length } = page.flow.rows[index];
     if (!length) continue;
-    const [lineLeft, lineTop, lineWidth, lineHeight] = searchPieceBox(page, [index, 0, line.t.length]);
-    if (middle < lineTop || middle > lineTop + lineHeight || lineLeft > left + width || lineLeft + lineWidth < left)
-      continue;
-    const under: number[] = [];
-    for (let place = cut; place < cut + length; place++) {
-      const [x, , letter] = searchPieceBox(page, [index, place, place + 1]);
-      if (letter > 0 && x + letter / 2 >= left && x + letter / 2 <= left + width) under.push(at + place - cut);
+    const stretches = searchStretches(line);
+    for (const [from, to] of stretches) {
+      const [lineLeft, lineTop, lineWidth, lineHeight] = searchPieceBox(page, [index, from, to]);
+      if (middle < lineTop || middle > lineTop + lineHeight || lineLeft > left + width || lineLeft + lineWidth < left)
+        continue;
+      const under: number[] = [];
+      for (let place = Math.max(from, cut); place < Math.min(to, cut + length); place++) {
+        const [x, y, letter, tall] = searchPieceBox(page, [index, place, place + 1]);
+        if (stretches.length > 1 && (middle < y || middle > y + tall)) continue;
+        if (letter > 0 && x + letter / 2 >= left && x + letter / 2 <= left + width) under.push(at + place - cut);
+      }
+      if (under.length) return { from: under[0], to: under[under.length - 1] + 1 };
     }
-    if (under.length) return { from: under[0], to: under[under.length - 1] + 1 };
   }
   return null;
 }

@@ -11,10 +11,17 @@ from helpers import run_node
 
 @pytest.fixture(scope="module")
 def passage():
-    """Exercise the viewer's actual line layout and cluster geometry with a fixed-width, five-point font advance."""
+    """Exercise the viewer's actual line layout and cluster geometry with a fixed-width, five-point font advance, and the
+    two readers of the words under a link."""
     js = Path(__file__).resolve().parents[1] / "js"
-    flow, selection, fold = helpers_js.module_texts(
-        [js / "pdf" / "flow.ts", js / "pdf" / "view-passage.ts", js / "platform" / "text-fold.ts"]
+    flow, selection, fold, names, references = helpers_js.module_texts(
+        [
+            js / "pdf" / "flow.ts",
+            js / "pdf" / "view-passage.ts",
+            js / "platform" / "text-fold.ts",
+            js / "pdf" / "view-page-text.ts",
+            js / "pdf" / "flow-printed-references.ts",
+        ]
     )
     constants = (
         "PASSAGE_LIMIT",
@@ -50,6 +57,12 @@ def passage():
         source.extend(
             module[fn.start : fn.end] for fn in helpers_js.top_level_functions(module) if fn.name != "searchMeasure"
         )
+    source.extend(
+        module[fn.start : fn.end]
+        for module, name in ((names, "wordsIn"), (references, "flowUnder"))
+        for fn in helpers_js.top_level_functions(module)
+        if fn.name == name
+    )
     source.append("""
         function searchMeasure(text) { return Array.from(text).length; }
         function run(str, x, baseline, hasEOL = true) {
@@ -483,11 +496,13 @@ def test_a_drag_over_a_formula_with_two_scripts_takes_the_whole_line(passage):
         + STACKED
         + """
       const quote = (...frac) => passageChoices(p, frac, true).text?.quote ?? null;
+      const pressed = [.15, .28].map(y => paragraphStroke(p, .2, y)).map(({frac, downhill}) => passageText(p, frac, downhill).quote);
       return [quote(.17, .15, .38, 0), quote(.17, .15, .11, .12), passageChoices(p, [.17, .15, .38, .12], false).text?.quote,
-        p.lines.length];
+        ...pressed];
     })()"""
     )
-    assert result == ["BCDE2 iFGHI", "BCDE2 iFGHIJKL mnop", "IJKL mn", 2]
+    paragraph = "ABCDE2 iFGHIJKL mnopqrst"
+    assert result == ["BCDE2 iFGHI", "BCDE2 iFGHIJKL mnop", "IJKL mn", paragraph, paragraph]
 
 
 def test_a_drag_may_start_or_end_at_either_of_two_stacked_scripts(passage):
@@ -518,6 +533,25 @@ def test_a_rectangle_over_a_stacked_formula_takes_the_letters_inside_it(passage)
     })()"""
     )
     assert result == ["DE2 iF", "FG", "2"]
+
+
+def test_a_link_over_one_of_two_stacked_numbers_has_that_number(passage):
+    """A link may stand on a numerator alone, or on a denominator: its name and the reference it makes are read from that
+    part of the line, not from both, nor from none for the line's middle is elsewhere. One over the text beside it has
+    that. It is so in a fraction set close and in one set wide."""
+    result = passage(
+        """(() => {
+      const part = (str, y, eol) => ({...run(str, 35, y, eol), transform: [6, 0, 0, 6, 35, y], width: 6});
+      const read = (over, under, overTop, underTop) => {
+        const p = page(run('ABCDE', 10, 82, false), part('25', over, true), part('36', under, false), run('FGHIJKL', 41, 82));
+        const areas = [[.35, overTop, .06, .065], [.35, underTop, .06, .065], [.41, .1, .15, .1]];
+        const flow = ({from, to}) => p.flow.t.slice(from, to);
+        return [p.lines.length, wordsIn(p, areas), areas.map(area => flow(flowUnder(p, area)))];
+      };
+      return [read(86, 79, .085, .16), read(88, 76, .065, .19)];
+    })()"""
+    )
+    assert result == [[1, ["25", "36", "FGH"], ["25", "36", "fgh"]]] * 2
 
 
 def test_a_page_is_read_for_drags_up_to_its_limit_and_for_the_search_beyond_it(passage):
