@@ -490,7 +490,12 @@ def _pick_by_points(
     synctex = (sy[1], sy[2]) if sy else None
     middle = source.middle_lines(answers, sy[0]) if sy else []
     stands = False
-    command = None if synctex is None else bibliography_command(built if built is not None else lines, synctex)
+    command = None
+    if sy is not None:
+        words = partial(_held, ctx, pdf, page, request, turned)
+        command = _print_command(
+            lines if built is None else built, sy[1:], lambda: source.lines_of_words(pdf, page, sy[0], words())
+        )
     # The one line named may only have ended the paragraph whose last word was dragged: that word is on the line above. A
     # print command is what its entries are named by, so there it is not asked.
     only = named or set(ranged)
@@ -559,6 +564,20 @@ def _pick_by_points(
         score = max(answer.traced.score or 0.0, round(share, 2))
         answer = replace(answer, traced=replace(answer.traced, via="text", score=score, weak=score < WEAK_SCORE))
     return _as_sure_as(told, answer, found.path)
+
+
+def _print_command(
+    lines: Sequence[str], synctex: tuple[int, int], printed: Callable[[], tuple[int, int] | None]
+) -> tuple[int, int] | None:
+    """The lines of the biblatex print command that a drag's points (synctex, the range they give of lines) belong to
+    (bibliography_command), or None. Where the range holds such a command beside other lines, a point of the box may only
+    have been in the blank above the list, which is the text's above it. Then the command still answers when the words of
+    the box tell it and nothing else: printed asks SyncTeX for the lines of these."""
+    command = bibliography_command(lines, synctex)
+    if command is not None or synctex[1] > len(lines) or not bibliography_commands(lines, synctex):
+        return command
+    told = printed()
+    return None if told is None else bibliography_command(lines, told)
 
 
 def _line_by_points(

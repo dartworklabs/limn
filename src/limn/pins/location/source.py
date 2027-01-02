@@ -445,6 +445,16 @@ def _line_of_words(
     return synctex_range([hit for _, hit in told if hit is not None and hit != blank])
 
 
+def lines_of_words(pdf: Path, page: int, name: str, held: Sequence["PageWord"]) -> tuple[int, int] | None:
+    """The first and the last line of the input file name that SyncTeX names at the middles of the words a box holds
+    (held_words), WORDS_ASKED of them at most; None when it names no line of that file for one of them. A word of digits
+    alone, a page's number, is not asked beside others."""
+    words = _spread(_edge_words(held), WORDS_ASKED)
+    told = [hit for _, hit in each(lambda word: _at_middle(pdf, page, word), words)]
+    lines = [hit[1] for hit in told if hit is not None and hit[0] == name]
+    return (min(lines), max(lines)) if lines and len(lines) == len(told) else None
+
+
 def _words_named(pdf: Path, page: int, row: Sequence["PageWord"], line: tuple[str, int]) -> int:
     """How many of the words of a row SyncTeX names line for, none when it names another line for any of them: it names the
     blank before a row of an `aligned` for the row's first letter, and the row itself for its other words. At most

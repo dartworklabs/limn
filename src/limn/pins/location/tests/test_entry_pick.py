@@ -4,6 +4,7 @@ stubbed SyncTeX and page for every way an answer is refused, and with real TeX f
 Run: uv run pytest -q src/limn/pins/location/tests/test_entry_pick.py
 """
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -399,11 +400,14 @@ class RealBibliographies(Base):
     def test_an_undecided_drag_below_body_text_stays_on_the_print_command(self):
         """The heading of a bibliography and all of its entries are no one entry. Where body text stands above them on the
         page they are answered with the line that prints them and a warning, as on a page of their own, and not with all
-        of that text and a full score."""
+        of that text and a full score. A box drawn with some room above the heading, where SyncTeX names the text above
+        it, is on the heading too."""
         for style, between in (("numeric-comp", "\n"), ("authoryear", "")):
             pages, words, command = self.below_text(style, between)
             heading = next(at for at, word in enumerate(words) if word.text == "References")
-            for name, held in (("heading", [words[heading]]), ("entries", words[heading + 1 :])):
+            title = words[heading]
+            room = dataclasses.replace(title, top=(words[heading - 1].bottom + 2 * title.top) / 3)
+            for name, held in (("heading", [title]), ("heading with room", [room]), ("entries", words[heading + 1 :])):
                 with self.subTest(style=style, drag=name):
                     body = location_http.pick_answer(self.dragged(pages, held))
                     self.assertEqual((body["name"], body["lo"], body["hi"]), ("main.tex", command, command))
