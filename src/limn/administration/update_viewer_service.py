@@ -17,7 +17,7 @@ from .update_journal_parse import read_pending, version_key
 from .update_journal_store import MAX_RECORD_BYTES, account_lock, owned, read, user_units, write
 from .update_schedule_service import MARKER, TIMER, viewer_unit, write_runner
 from .update_systemd_service import reload_units, systemctl
-from .update_transaction_service import Approval, Tools, run_update
+from .update_transaction_service import Approval, RecoveryUnfinished, Tools, run_update
 from .update_viewer_parse import Grant, Proposal, parse_grants, parse_proposal, parse_result
 
 UNIT = "limn-viewer-update.service"
@@ -141,8 +141,6 @@ def _cut_off(state: Path, version: str) -> str:
     if read(state / "blocked") == version:
         return "rolled_back"
     last = read(state / "last")
-    if last.startswith(f"deferred {version}:"):  # taken back for a server in use (recover)
-        return "busy"
     return "updated" if last.startswith("updated ") and last.endswith(f" to {version}") else "failed"
 
 
@@ -207,6 +205,8 @@ def execute(state: Path, tools: Tools, current: str) -> None:
         run_update(state, tools, current, Approval(job.candidate, job.commit, job.fleet, window, validate))
     except FleetDeferred as error:
         _record(state, job, "busy", error.retry)
+    except RecoveryUnfinished:
+        raise  # It stays "preparing": the run that puts the previous release back decides how it ended.
     except ERRORS:
         _record(
             state,

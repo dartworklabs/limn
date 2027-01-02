@@ -2,6 +2,7 @@
 
 import errno
 import fcntl
+import json
 import os
 import re
 import subprocess
@@ -15,7 +16,7 @@ from limn.administration import (
     update_schedule_service as schedule,
     update_transaction_service as swap,
 )
-from limn.administration.update_journal_parse import read_pending
+from limn.administration.update_journal_parse import Pending, journal_entry, read_pending, settled_result
 from limn.administration.update_journal_store import account_lock, state_dir
 
 
@@ -45,9 +46,7 @@ def fake_account(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(swap, "refresh_unit", lambda tools: log.append("refresh"))
     monkeypatch.setattr(
-        swap,
-        "restart_fleet",
-        lambda names, version, *, binary, recovery=False, spare=False: log.append((names, version, recovery)),
+        swap, "restart_fleet", lambda names, version, *, binary, recovery=False: log.append((names, version, recovery))
     )
     (tmp_path / "limn").touch()
     tools = swap.Tools(Path("/usr/bin/uv"), tmp_path / "limn", Path(sys.executable).resolve())
@@ -83,8 +82,8 @@ def test_rollback_restores_old_unit_and_quarantines_candidate(fake_account, monk
     unit.write_text(old)
     monkeypatch.setattr(swap, "reload_units", lambda: None)
 
-    def restart(names, version, *, binary, recovery=False, spare=False):
-        assert binary == tools.limn and not spare
+    def restart(names, version, *, binary, recovery=False):
+        assert binary == tools.limn
         if not recovery:
             unit.write_text("# limn:generated\nbad")
             raise RuntimeError("second failed")
@@ -243,6 +242,41 @@ def test_lock_and_unsafe_state(fake_account, tmp_path):
 def test_invalid_pending_is_not_a_command(value):
     with pytest.raises(ValueError):
         read_pending(value)
+
+
+@pytest.mark.parametrize("phase", ["installing", "recovering", "failed"])
+def test_a_journal_of_an_earlier_release_is_read_and_written_as_it_was(phase):
+    """An update may be cut off in one release and recovered by the next, or by an older one put back by hand."""
+    fields = dict(previous="0.9.3", candidate="0.9.4", digest="a" * 64, names=["paper"], template=True, phase=phase)
+    entry = read_pending(json.dumps(fields))
+    assert entry == Pending(**fields)
+    assert json.loads(journal_entry(entry)) == fields
+
+
+@pytest.mark.parametrize("begun", [["../x"], ["a", "a"], "a", [1]])
+def test_the_servers_a_return_has_begun_with_are_on_record(begun):
+    """They are names of instances like the others, and nothing else gets through."""
+    entry = Pending("0.9.3", "0.9.4", "a" * 64, ["a", "b"], True, "deferring", ("b", "c"))
+    text = journal_entry(entry)
+    assert read_pending(text) == entry
+    with pytest.raises(ValueError):
+        read_pending(json.dumps({**json.loads(text), "begun": begun}))
+
+
+@pytest.mark.parametrize("raw", ["", "{", "[]", '{"status":"preparing"}'])
+def test_a_record_that_is_not_of_this_installation_is_not_settled(raw):
+    """Nobody approved it, or the file cannot be read: there is nothing to write."""
+    assert settled_result(raw, "0.9.4", "busy", 9) is None
+
+
+@pytest.mark.parametrize("status", ["busy", "failed", "rolled_back", "applied"])
+def test_only_an_installation_still_under_way_is_settled(status):
+    """The record of an earlier approval of the same release stays as it was told, its time included."""
+    told = {"version": "0.9.4", "status": status, "at": 1}
+    under_way = {**told, "status": "preparing"}
+    assert settled_result(json.dumps(told), "0.9.4", "busy", 9) is None
+    assert settled_result(json.dumps(under_way), "0.9.5", "busy", 9) is None
+    assert json.loads(settled_result(json.dumps(under_way), "0.9.4", "busy", 9)) == {**told, "status": "busy", "at": 9}
 
 
 def test_cli_help_never_writes_or_calls_systemd(tmp_path):
@@ -501,9 +535,8 @@ def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatc
             monkeypatch.setattr(swap, "idle_fleet", defer)
         return wheels
 
-    def restart(names, version, *, binary, recovery=False, spare=False, window=None):
+    def restart(names, version, *, binary, recovery=False, window=None):
         log.append((names, version, recovery))
-        assert spare == (recovery and scenario == "in_use")
         if not recovery:
             assert window.pid == os.getpid()
             if scenario == "restart_error":
@@ -514,6 +547,8 @@ def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatc
     monkeypatch.setattr(swap, "idle_fleet", lambda version, window: targets)
     monkeypatch.setattr(swap, "prepare", stage)
     monkeypatch.setattr(swap, "restart_fleet", restart)
+    monkeypatch.setattr(swap, "live_names", lambda: list(targets))
+    monkeypatch.setattr(swap, "return_fleet", lambda names, version, **_how: log.append((names, version, "returned")))
     with account_lock(state):
         if scenario in ("changed", "restart_error", "revoked"):
             with pytest.raises(RuntimeError):
@@ -528,7 +563,7 @@ def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatc
         assert (state / "blocked").read_text() == "0.4.80"
     elif scenario == "in_use":
         assert result["status"] == "busy" and 40 <= result["retry"] <= 42
-        assert log[-1] == (["paper", "review"], "0.4.79", True)
+        assert log[-1] == (["paper", "review"], "0.4.79", "returned")
         assert not (state / "blocked").exists() and not (state / "viewer-job").read_text()
         assert viewer.propose(state, grant, "0.4.79", "0.4.80", people).ticket != job.ticket
     elif scenario == "ok":

@@ -21,6 +21,7 @@ from limn.administration import (
     update_fleet_service as fleet,
     update_schedule_service as schedule,
     update_transaction_service as swap,
+    update_viewer_service as viewer,
 )
 from limn.administration.update_artifacts_parse import wheel_name
 from limn.administration.update_journal_parse import Pending, read_pending
@@ -60,6 +61,7 @@ class Account:
         self.visited = ""  # the instance somebody has open now
         self.working = False  # whether that one has a request under way at every look
         self.faults: dict[str, str] = {}  # the instances that fail on NEW, and how
+        self.lost: dict[str, str] = {}  # those that fail when they are started on OLD again, and how
         self.at, self.cut = 0, 0
 
     def point(self) -> None:
@@ -107,11 +109,21 @@ class Account:
         self.clock += 3
         self.happened(f"installed {version}")
 
+    def fault(self, name: str, version: str) -> str | None:
+        """What is wrong with the instance on that release. One that was not started since the account was made is well."""
+        return (self.faults if version == NEW else self.lost).get(name)
+
+    def ready(self, name: str, _pid: int, version: str, _limn: Path) -> bool:
+        """The local request for the version, which a server may refuse."""
+        if self.servers[name].starts and self.fault(name, version) == "http":
+            raise RuntimeError(f"{name}: local readiness check refused (HTTP 401)")
+        return True
+
     def start(self, name: str) -> None:
         """A process of what is installed takes the place of the one that ran. Its start counts as use."""
         server = self.servers[name]
         self.pids += 1
-        fault = self.faults.get(name) if self.installed == NEW else None
+        fault = self.fault(name, self.installed)
         runs = OLD if fault == "version" else self.installed
         up = bool(self.installed) and fault != "down"
         server.pid, server.runs, server.used = (self.pids, runs, self.clock) if up else (0, "", self.clock)
@@ -165,7 +177,7 @@ class Account:
     def power_fails(self) -> None:
         """Every server starts again with what is installed, before the updater looks at anything."""
         self.visited = ""
-        for name in self.servers:
+        for name in [name for name, server in self.servers.items() if not server.stopped]:
             self.start(name)
 
     def versions(self) -> dict[str, str]:
@@ -186,7 +198,7 @@ def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Ac
     write_file, sync = swap.write, swap.sync_dir
     made: list[Account] = []
 
-    def prepare(version: str, current: str, workspace: Path, _installed: Path, _uv: Path) -> tuple[Path, ...]:
+    def prepare(version: str, current: str, workspace: Path, *_tools: Path, **_approved: str) -> tuple[Path, ...]:
         """The packages of both releases, without a download."""
         wheels = [workspace / wheel_name(v) for v in (current, version)]
         for wheel, v in zip(wheels, (current, version), strict=True):
@@ -209,7 +221,7 @@ def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Ac
         clock = SimpleNamespace(monotonic=lambda: new.clock, sleep=lambda s: setattr(new, "clock", new.clock + s))
         monkeypatch.setattr(fleet, "time", clock)
         monkeypatch.setattr(fleet, "systemctl", new.systemctl)
-        monkeypatch.setattr(fleet, "_ready", lambda name, _pid, v, _limn: v == OLD or new.faults.get(name) != "http")
+        monkeypatch.setattr(fleet, "_ready", new.ready)
         monkeypatch.setattr(swap, "write", new.around(write_file))
         monkeypatch.setattr(swap, "sync_dir", new.around(sync))
         monkeypatch.setattr(swap, "install", new.around(new.install))
@@ -368,9 +380,9 @@ def test_a_return_that_is_cut_off_is_finished_without_skipping_the_release(accou
     took it down."""
 
     def history(*cuts: int) -> Account:
-        """One account whose first checks end at these places."""
-        limn = account("abc")
-        limn.on["started b"] = lambda: limn.open("c")
+        """One account whose first checks end at these places. Somebody starts one more instance meanwhile."""
+        limn = account("ac")
+        limn.on["started a"] = lambda: (limn.add("d"), limn.open("c"))
         for cut in cuts:
             assert not limn.check(cut)
             if power:
@@ -386,8 +398,7 @@ def test_a_return_that_is_cut_off_is_finished_without_skipping_the_release(accou
         assert_taken_back(limn)
         assert_the_next_check_updates(limn)
 
-    whole = account("abc")
-    whole.on["started b"] = lambda: whole.open("c")
+    whole = history()
     assert whole.check()
     places = [cut for cut in range(1, whole.at + 1) if phase(history(cut)) == "deferring"]
     assert len(places) > 10
@@ -400,23 +411,83 @@ def test_a_return_that_is_cut_off_is_finished_without_skipping_the_release(accou
             finished(history(first, second))
 
 
-def test_a_server_that_cannot_go_back_waits_for_a_person(account, monkeypatch):
-    """That the update was only postponed does not excuse a server that stays down on the old release."""
+@pytest.mark.parametrize("fault", ["down", "http"])
+@pytest.mark.parametrize("lost", ["a", "d"])
+def test_a_server_that_cannot_go_back_waits_for_a_person(account, lost, fault):
+    """That the update was only postponed does not excuse a server that stays down on the old release or does not answer.
+    It may be one on record, or one that somebody started during the installation. The run that saw it may be cut off at
+    any place after that, and the next one must not take the server for one that was left alone."""
+
+    def history(cut: int = 0) -> Account:
+        """One account that loses this server on the way back, and whose first check ends at this place."""
+        limn = account("abc")
+        limn.on["started b"] = lambda: (limn.add("d"), limn.open("c"))
+        limn.lost = {lost: fault}
+        if cut:
+            assert not limn.check(cut)
+        return limn
+
+    def given_up(limn: Account) -> None:
+        """The run ends for good, with everything else back and the steps for a person."""
+        with pytest.raises(RuntimeError, match=rf"recovery failed for {lost} .*limn start {lost}\b"):
+            limn.check()
+        assert phase(limn) == "failed" and limn.installed == OLD
+        assert {name: runs for name, runs in limn.versions().items() if name != lost} == dict.fromkeys(
+            {*"abcd"} - {lost}, OLD
+        )
+        assert limn.starts()["c"] == 0
+
+    whole = history()
+    given_up(whole)
+    places = [cut for cut in range(1, whole.at + 1) if phase(history(cut)) == "deferring"]
+    assert len(places) > 10
+    for cut in places:
+        given_up(history(cut))
+
+
+def test_a_release_that_ends_by_itself_is_not_excused_by_a_visitor(account):
+    """The first server came up on the new release and then broke down for good. Another one is in use when its turn comes,
+    but that is not what is wrong."""
     limn = account("abc")
-    limn.on["started b"] = lambda: limn.open("c")
-    start = limn.start
 
-    def lose(name: str) -> None:
-        """a does not come up on the old release any more."""
-        start(name)
-        if name == "a" and limn.installed == OLD:
-            limn.servers["a"].pid = 0
+    def breaks() -> None:
+        """systemd has given a up, and somebody opens c."""
+        limn.servers["a"].pid = 0
+        limn.open("c")
 
-    monkeypatch.setattr(limn, "start", lose)
-    with pytest.raises(RuntimeError, match="recovery failed for a .*manual intervention required"):
+    limn.on["started b"] = breaks
+    with pytest.raises(RuntimeError, match=rf"rolled back to {OLD} after {NEW} failed \(a: "):
         limn.check()
-    assert phase(limn) == "failed"
-    assert limn.versions()["b"] == OLD and limn.starts()["c"] == 0
+    assert limn.installed == OLD and set(limn.versions().values()) == {OLD}
+    assert read(limn.state / "blocked") == NEW
+
+
+def test_a_server_stopped_by_a_person_is_not_held_against_the_release(account):
+    """It had come up on the new release. The visitor of another server is the only reason to go back."""
+    limn = account("abc")
+    limn.on["started b"] = lambda: (limn.stop("a"), limn.open("c"))
+    assert limn.check()
+    assert_taken_back(limn)
+    assert limn.starts() == {"a": 0, "b": 2, "c": 0}
+
+
+def test_the_first_instance_of_an_account_gets_the_old_unit_file(account, monkeypatch):
+    """There was none when the update began: the new release wrote one, and somebody started an instance with it."""
+    limn = account("")
+    template = limn.home / "limn@.service"
+    template.unlink()
+
+    def refresh(_tools: swap.Tools) -> None:
+        """The installed release writes its own."""
+        template.write_text(f"# limn:generated\n{limn.installed}\n")
+        limn.happened(f"refreshed {limn.installed}")
+
+    monkeypatch.setattr(swap, "refresh_unit", refresh)
+    limn.on[f"refreshed {NEW}"] = lambda: limn.add("a")
+    assert limn.check()
+    assert_taken_back(limn)
+    assert template.read_text() == f"# limn:generated\n{OLD}\n"
+    assert_the_next_check_updates(limn)
 
 
 def test_an_old_package_that_uv_could_not_put_back_is_put_back_by_the_next_check(account, monkeypatch):
@@ -477,5 +548,119 @@ def test_the_independent_program_finishes_a_postponed_update(account, tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == f"deferred {NEW}: a server was in use; back on {OLD}\n"
-    assert (limn.home / "asked").read_text().split() == ["daemon-reload", "list-units"]
+    assert (limn.home / "asked").read_text().split() == ["list-units", "daemon-reload", "list-units"]
     assert not owned(limn.state / "pending.json") and not read(limn.state / "blocked")
+
+
+class Owner:
+    """A person who may approve an update in the settings of the first server, and looks there for how it ended."""
+
+    def __init__(self, limn: Account, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The operator has given the permission."""
+        self.limn = limn
+        self.tools = swap.Tools(limn.home / "uv", limn.home / "limn", Path(sys.executable))
+        monkeypatch.setattr(
+            viewer, "systemctl", lambda verb, *_args, **_how: "inactive" if verb == "show" else "enabled"
+        )
+        monkeypatch.setattr(viewer, "reload_units", lambda: None)
+        monkeypatch.setattr(viewer, "release_commit", lambda *_args: "a" * 40)
+        viewer.configure(limn.state, self.tools, ["a", "local", "alice"])
+
+    def approve(self, cut: int = 0) -> bool:
+        """Approve NEW in the settings of a, which is the server that answers here. The installation ends at the given
+        place. Whether it got to its end, also when that was a failure."""
+        limn = self.limn
+        limn.servers["a"].pid = os.getpid()
+        grant = viewer.grant_for(limn.state, "local", "alice")
+        assert grant
+        viewer.submit(limn.state, viewer.propose(limn.state, grant, OLD, NEW, limn.home), 0)
+        limn.at, limn.cut = 0, cut
+        try:
+            viewer.execute(limn.state, self.tools, OLD)
+        except Cut:
+            return False
+        except RuntimeError:
+            return True
+        finally:
+            limn.cut = 0
+        return True
+
+    def told(self) -> object:
+        """How the settings say that the approved installation went."""
+        grant = viewer.grant_for(self.limn.state, "local", "alice")
+        assert grant
+        return viewer.outcome(self.limn.state, grant, self.limn.home)["status"]
+
+
+def test_an_approval_that_was_cut_off_keeps_its_result(account, monkeypatch):
+    """The run that finishes the return says that it was postponed. What later checks do is not about this approval."""
+
+    def history(cut: int = 0) -> tuple[Account, Owner]:
+        """One account on which an approved installation meets a visitor, and ends at this place."""
+        limn = account("ab")
+        limn.on["started a"] = lambda: limn.open("b")
+        owner = Owner(limn, monkeypatch)
+        assert owner.approve(cut) == (not cut)
+        return limn, owner
+
+    whole, owner = history()
+    assert owner.told() == "busy"
+    first = next(cut for cut in range(1, whole.at + 1) if phase(history(cut)[0]) == "deferring")
+    assert whole.at - first > 10
+    for cut in range(first, whole.at + 1):
+        limn, owner = history(cut)
+        assert owner.told() in ("preparing", "busy")
+        assert limn.check()
+        assert_taken_back(limn)
+        assert owner.told() == "busy", cut
+        assert limn.check() and read(limn.state / "last").startswith("deferred: ")
+        assert owner.told() == "busy"
+        assert_the_next_check_updates(limn)
+        assert owner.told() == "busy"
+
+
+@pytest.mark.parametrize(("release", "ends"), [("good", "busy"), ("bad", "rolled_back")])
+def test_an_approval_waits_for_the_old_package_to_be_back(account, monkeypatch, release, ends):
+    """A full disk while the old release is put back: the recovery is due, so nothing has failed for good yet."""
+    limn = account("ab")
+    limn.on["started a"] = lambda: limn.open("b")
+    limn.faults = {"a": "http"} if release == "bad" else {}
+    owner = Owner(limn, monkeypatch)
+    install = swap.install
+
+    def full(tools: swap.Tools, wheel: Path, version: str) -> None:
+        """uv has no room for the old release now."""
+        if version == OLD:
+            raise subprocess.CalledProcessError(2, ["/usr/bin/uv", "tool"])
+        install(tools, wheel, version)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(swap, "install", full)
+        assert owner.approve()
+    assert owner.told() == "preparing"
+    assert limn.check()
+    assert owner.told() == ends
+
+
+def test_an_approval_that_ends_early_is_not_told_as_an_earlier_postponement(account, monkeypatch):
+    """The account was postponed an hour ago. The installation approved now is killed while its package is prepared."""
+    limn = account("ab")
+    limn.on[f"installed {NEW}"] = lambda: limn.open("b")
+    assert limn.check()
+    limn.an_hour_later()
+    owner = Owner(limn, monkeypatch)
+    assert not owner.approve(cut=1)
+    assert phase(limn) == ""
+    assert owner.told() == "failed"
+
+
+def test_an_instance_started_during_an_approved_installation_only_postpones_it(account, monkeypatch):
+    """It came up on the new release. Left there, it would stop every later update of the account."""
+    limn = account("ab")
+    limn.on[f"installed {NEW}"] = lambda: limn.add("c")
+    owner = Owner(limn, monkeypatch)
+    assert owner.approve()
+    assert owner.told() == "busy"
+    assert_taken_back(limn)
+    assert limn.starts() == {"a": 0, "b": 0, "c": 2}
+    assert_the_next_check_updates(limn)

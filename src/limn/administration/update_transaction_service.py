@@ -1,19 +1,27 @@
 """Replace one user's tool only after staging a complete offline way back."""
 
 import hashlib
-import json
 import shlex
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from operator import attrgetter
 from pathlib import Path
 
 from .update_artifacts_parse import REPOSITORY, wheel_name
 from .update_artifacts_service import latest_version, prepare
-from .update_fleet_service import FleetDeferred, ManualWindow, idle_fleet, preflight_fleet, restart_fleet
-from .update_journal_parse import Pending, program_name, read_pending, version_key
+from .update_fleet_service import (
+    FleetDeferred,
+    ManualWindow,
+    idle_fleet,
+    live_names,
+    preflight_fleet,
+    restart_fleet,
+    return_fleet,
+)
+from .update_journal_parse import Pending, journal_entry, program_name, read_pending, settled_result, version_key
 from .update_journal_store import owned, private_dir, read, sync_dir, user_units, write
 from .update_leftovers_service import drop_leftovers
 from .update_systemd_service import reload_units
@@ -87,7 +95,7 @@ def cause(error: Exception) -> str:
 def repair_steps(state: Path, pending: Pending) -> str:
     """What a person does about a recovery that failed for good (instances.md, 계정별 자동 업데이트)."""
     source = f"git+{REPOSITORY}@v{pending.previous}"
-    starts = "".join(f"; limn start {name}" for name in pending.names)
+    starts = "".join(f"; limn start {name}" for name in dict.fromkeys([*pending.names, *pending.begun]))
     return (
         f"repair by hand: systemctl --user disable --now limn-auto-update.timer; mv {shlex.quote(str(state))} "
         f"{shlex.quote(str(state) + '.failed')}; uv tool install --force {source}{starts}; limn auto-update enable"
@@ -95,7 +103,7 @@ def repair_steps(state: Path, pending: Pending) -> str:
 
 
 def _record(state: Path, entry: Pending) -> None:
-    write(state / "pending.json", json.dumps(asdict(entry)))
+    write(state / "pending.json", journal_entry(entry))
 
 
 def _finish(state: Path, keep: str, discard: str, result: str) -> None:
@@ -116,7 +124,7 @@ def _template() -> Path:
     return unit
 
 
-class _RecoveryUnfinished(RuntimeError):
+class RecoveryUnfinished(RuntimeError):
     """The previous release could not be installed now; nothing else has been touched."""
 
 
@@ -125,8 +133,9 @@ def recover(state: Path, tools: Tools, *, in_use: bool = False) -> None:
     candidate from now on.
 
     in_use says that the candidate did not fail: a server was in use when its turn came. The servers that still run the
-    previous release are left alone then, and the candidate is not skipped. The journal keeps this for a run that
-    finishes what this one could not.
+    previous release are left alone then, and the candidate is not skipped. The journal keeps this, and the servers that
+    were begun with, for a run that finishes what this one could not. An approval in Settings that has no result yet gets
+    it here, for the process that was to record it may be gone.
 
     When uv could not put the previous release back (a full disk, a killed process), nothing has been restarted: the
     journal stays, and the next check or the next start of the account's systemd tries again. Any later failure, and a
@@ -135,8 +144,20 @@ def recover(state: Path, tools: Tools, *, in_use: bool = False) -> None:
     if pending.phase == "failed":
         raise RuntimeError(f"recovery failed previously; manual intervention required — {repair_steps(state, pending)}")
     deferred = in_use or pending.phase == "deferring"
-    _record(state, replace(pending, phase="deferring" if deferred else "recovering"))
+    pending = replace(pending, phase="deferring" if deferred else "recovering")
+    _record(state, pending)
+
+    def begin(name: str) -> None:
+        """Put a server on record before it is restarted: from then on this recovery answers for it."""
+        nonlocal pending
+        if name not in pending.begun:
+            pending = replace(pending, begun=(*pending.begun, name))
+            _record(state, pending)
+
     try:
+        if deferred:  # While uv replaces the package a power failure would leave a server down that nobody remembers.
+            pending = replace(pending, names=list(dict.fromkeys([*pending.names, *live_names()])))
+            _record(state, pending)
         private_dir(state / "installed")
         wheel = state / "installed" / wheel_name(pending.previous)
         if not owned(wheel) or hashlib.sha256(wheel.read_bytes()).hexdigest() != pending.digest:
@@ -144,7 +165,7 @@ def recover(state: Path, tools: Tools, *, in_use: bool = False) -> None:
         try:
             install(tools, wheel, pending.previous)
         except (OSError, subprocess.SubprocessError) as exc:
-            raise _RecoveryUnfinished(
+            raise RecoveryUnfinished(
                 f"{pending.previous} is not back yet ({cause(exc)}); the next check tries again"
             ) from exc
         template = _template()
@@ -154,17 +175,22 @@ def recover(state: Path, tools: Tools, *, in_use: bool = False) -> None:
                 raise RuntimeError("invalid saved unit")
             write(template, backup)
             reload_units()
+        elif deferred:  # somebody has started the account's first instance meanwhile, and it needs a template
+            refresh_unit(tools)
         elif template.exists():
             template.unlink()
             reload_units()
-        restart_fleet(pending.names, pending.previous, binary=tools.limn, recovery=True, spare=deferred)
         if deferred:
+            return_fleet(pending.names, pending.previous, binary=tools.limn, begun=pending.begun, begin=begin)
             result = f"deferred {pending.candidate}: a server was in use; back on {pending.previous}"
+            if told := settled_result(read(state / "viewer-result"), pending.candidate, "busy", int(time.time())):
+                write(state / "viewer-result", told)
         else:
+            restart_fleet(pending.names, pending.previous, binary=tools.limn, recovery=True)
             write(state / "blocked", pending.candidate)
             result = f"rolled back to {pending.previous}; quarantined {pending.candidate}"
         _finish(state, pending.previous, pending.candidate, result)
-    except _RecoveryUnfinished as unfinished:
+    except RecoveryUnfinished as unfinished:
         write(state / "last", str(unfinished))
         raise
     except Exception as exc:
@@ -254,7 +280,7 @@ def run_update(state: Path, tools: Tools, current: str, approval: Approval | Non
         install(tools, state / "installed" / wheel_name(candidate), candidate)
         refresh_unit(tools)
         if approval:
-            if idle_fleet(current, approval.window) != approval.fleet:
+            if idle_fleet(None, approval.window) != approval.fleet:
                 raise RuntimeError("active instances changed during installation")
             restart_fleet(sorted(fleet), candidate, binary=tools.limn, window=approval.window)
         else:

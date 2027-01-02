@@ -5,6 +5,7 @@ import shlex
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
@@ -14,7 +15,7 @@ import pytest
 from hypothesis import given, strategies as st
 
 from limn.administration import update_fleet_service
-from limn.administration.update_fleet_service import FleetDeferred, idle_fleet, restart_fleet
+from limn.administration.update_fleet_service import FleetDeferred, idle_fleet, restart_fleet, return_fleet
 from limn.administration.update_signal_parse import Busy, Idle, InvalidSignal, Recent, StaleSignal, parse_signal
 from limn.platform.readiness import start_readiness
 
@@ -87,7 +88,8 @@ def unit(
     """Stage the current or next unit state, independently of which configs are present."""
     if signal is None:
         signal = f"limn-v1 {version} {pid} {NOW} {NOW - 1000} 0"
-    substate = "running" if state == "active" else "dead"
+    substate = {"active": "running", "auto-restart": "auto-restart"}.get(state, "dead")
+    state = "activating" if state == "auto-restart" else state
     path = directory / f"{name}.{'next' if after else 'show'}"
     path.write_text(
         f"Id=limn@{name}.service\nLoadState=loaded\nActiveState={state}\nSubState={substate}\n"
@@ -246,8 +248,60 @@ def test_a_postponed_update_restarts_only_what_is_not_known_to_run_the_old_relea
     monkeypatch.setattr(update_fleet_service, "_ready", lambda *_args: True)
     unit(account, "paper", **now)
     unit(account, "paper", after=True, pid=300)
-    restart_fleet(["paper"], "1.0.0", binary=account / "limn", recovery=True, spare=True)
+    begun: list[str] = []
+    return_fleet(["paper"], "1.0.0", binary=account / "limn", begun=(), begin=begun.append)
     assert (account / "restarts").exists() != left_alone
+    assert begun == ([] if left_alone else ["paper"])
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_server_that_an_earlier_run_brought_back_has_to_answer(
+    account: Path, monkeypatch: pytest.MonkeyPatch, answers: bool
+) -> None:
+    """It names the old release, as one that nobody touched. But that run was cut off before it saw an answer, or after it
+    had seen a refusal. It is asked, and not restarted again: somebody may be using it by now."""
+    monkeypatch.setenv("LIMN_WAIT", "1")
+    monkeypatch.setattr(update_fleet_service, "_ready", lambda *_args: answers)
+    unit(account, "paper", signal=f"limn-v1 1.0.0 101 {NOW} {NOW} 1")
+    wanted = nullcontext() if answers else pytest.raises(RuntimeError, match="^recovery failed for paper ")
+    with wanted:
+        return_fleet(["paper"], "1.0.0", binary=account / "limn", begun=("paper",), begin=lambda _name: None)
+    assert not (account / "restarts").exists()
+
+
+@pytest.mark.parametrize(
+    ("state", "job", "told"),
+    [
+        ("failed", "", "the release"),
+        ("auto-restart", "", "the release"),
+        ("inactive", "", "the visitor"),
+        ("inactive", "77", "the visitor"),
+        ("active", "", "the visitor"),
+    ],
+)
+def test_a_server_that_broke_down_after_its_restart_is_the_releases_fault(
+    account: Path, monkeypatch: pytest.MonkeyPatch, state: str, job: str, told: str
+) -> None:
+    """It was certified on the new release, and then another one turns out to be in use. Only what systemd calls a failure
+    counts: a person may have stopped the first one, or be restarting it."""
+    monkeypatch.setattr(update_fleet_service, "_ready", lambda *_args: True)
+    unit(account, "a")
+    unit(account, "a", after=True, pid=102, version="1.1.0")
+    unit(account, "b", pid=201)
+    certify = update_fleet_service._certify
+
+    def opened(*args: object) -> None:
+        """a is up. Then it ends, and somebody opens b."""
+        certify(*args)
+        unit(account, "a", state=state, pid=102 if state == "active" else 0, version="1.1.0", job=job)
+        unit(account, "b", pid=201, signal=f"limn-v1 1.0.0 201 {NOW} {NOW} 1")
+
+    monkeypatch.setattr(update_fleet_service, "_certify", opened)
+    with pytest.raises(
+        RuntimeError, match="^a: ended with a failure" if told == "the release" else "^b: busy$"
+    ) as error:
+        restart_fleet(["a", "b"], "1.1.0", binary=account / "limn")
+    assert isinstance(error.value, FleetDeferred) == (told == "the visitor")
 
 
 def test_recovery_retries_all_targets_after_failure(account: Path) -> None:
