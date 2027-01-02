@@ -450,9 +450,8 @@ def _pick_by_points(
     page, pdf = request.page, publication.pdf
     x0, y0, x1, y1 = request.box
     answers: source.PointAnswers = {}
-    sy = source.by_synctex(pdf, page, x0, y0, x1, y1, turned, answers)
-    if sy is not None:
-        sy = source.beside_blank(pdf, page, sy, answers, partial(_held, ctx, pdf, page, request, turned))
+    told = _line_by_points(pdf, request, turned, answers, ctx)
+    sy = None if told is None else told.hit
     src = to_source(D, sy[0]) if sy else D.main
     if src.suffix in (".bbl", ".bib"):
         entry = _entry_place(request, ctx, publication, turned, sy[0]) if sy else None
@@ -552,12 +551,24 @@ def _pick_by_points(
             apart = [place.lo for place in carried_apart if place is not None]
         placed = _beside_far(placed, apart)
     answer = _picked(placed, rtext, request, publication, ctx)
-    if said is None or placed.file.path != found.path:
-        return answer
-    # The drag's words are written on those lines and nowhere else TeX may have printed them from, however common they are.
-    share = held_share(rtext, placed.lines, *placed.raw) or 0.0
-    score = max(answer.traced.score or 0.0, round(share, 2))
-    return replace(answer, traced=replace(answer.traced, via="text", score=score, weak=score < WEAK_SCORE))
+    if said is not None and placed.file.path == found.path:
+        # The drag's words are written on those lines and nowhere else TeX may have printed them from, however common they
+        # are.
+        share = held_share(rtext, placed.lines, *placed.raw) or 0.0
+        score = max(answer.traced.score or 0.0, round(share, 2))
+        answer = replace(answer, traced=replace(answer.traced, via="text", score=score, weak=score < WEAK_SCORE))
+    return _as_sure_as(told, answer, found.path)
+
+
+def _line_by_points(
+    pdf: Path, request: Selection, turned: TurnedPage | None, answers: source.PointAnswers, ctx: PickContext
+) -> source.BoxLine | None:
+    """The lines SyncTeX names at points of request's box, which answers is filled with: those the box prints, and not
+    the line its page was put out at (source.beside_blank); None when it names none."""
+    hit = source.by_synctex(pdf, request.page, *request.box, turned, answers)
+    if hit is None:
+        return None
+    return source.beside_blank(pdf, request.page, hit, answers, partial(_held, ctx, pdf, request.page, request, turned))
 
 
 def _picked(placed: "_Placed", rtext: str, request: Selection, publication: BuildOnScreen, ctx: PickContext) -> Picked:
@@ -723,6 +734,15 @@ def _beside_far(here: _Placed, apart: Sequence[int]) -> _Placed:
     if other is None or traced.weak or traced.split is not None:
         return here
     return replace(here, traced=replace(traced, split=(traced.raw_lo, other)))
+
+
+def _as_sure_as(told: source.BoxLine | None, answer: Picked, file: Path) -> Picked:
+    """answer, as a 0% match when it is in the file SyncTeX named and that may be the next page's line (told): what of the
+    drag's text those lines hold may be written where the drag is as well. An answer that carries that warning already
+    keeps its score, and one in another file does not rest on what SyncTeX named."""
+    if told is None or told.sure or answer.file != file or answer.traced.weak:
+        return answer
+    return replace(answer, traced=replace(answer.traced, score=0.0, weak=True, split=None))
 
 
 def _placed(
