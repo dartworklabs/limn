@@ -81,7 +81,7 @@ latexmk 4.67, TeX Live 2019로 됩니다. Fedora, Arch, Alpine에서 설치할 �
 ### Limn 설치
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.9.3
+uv tool install git+https://github.com/dartworklabs/limn@v0.9.4
 limn version
 ```
 
@@ -89,7 +89,7 @@ limn version
 GitHub에 SSH로 접속한다면 이 주소로 설치합니다.
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.3
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.4
 ```
 
 시스템의 Python이 3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고 브라우저
@@ -426,7 +426,8 @@ systemd와 Tailscale을 쓰는 Linux에서는 원고마다 이름을 붙여 **�
 
 다른 인스턴스가 `.limn/claims.json`에서 이미 그 문서를 맡았다면 Limn이 안내하는 주소로 접속합니다.
 원격 브랜치에 푸시할 수 있는 사람을 모두 신뢰할 때만 `--git-pull`을 켭니다. 이 옵션을 켜면 Limn은
-재빌드하기 전에 업스트림 브랜치에서 머지된 변경을 받아 옵니다.
+재빌드하기 전에 업스트림 브랜치에서 머지된 변경을 받아 옵니다. 에이전트의 커밋을 포함해 이 브랜치에
+올라온 것은 모두 빌드해서 보여 주므로, GitHub에서 이 브랜치를 보호하고 PR로만 바꾸기를 권합니다.
 자동으로 변경을 받으려면 로컬 `main`이 원격 `*/main`을 추적해야 합니다.
 수동 재빌드는 다른 브랜치에서도 현재 브랜치의 업스트림에서 변경을 가져오려고 시도합니다.
 
