@@ -349,7 +349,7 @@ class RevisionImages(AccessBase):
             self.git("commit", "-qm", "unrelated", "--allow-empty")
         self.assertEqual(self.image(self.swap)[2], B)
         self.git("commit", "-qm", "one more", "--allow-empty")
-        self.assertEqual(self.image(self.swap)[0], 404)
+        self.assertEqual(self.failing(-1)[0], (404, "commit_not_recent"))
         self.assertEqual([row["id"] for row in self.read("revisions")[1]["revisions"]], [self.first])
         self.assertEqual(self.image(self.first)[2], A)
 
