@@ -48,7 +48,7 @@ def resolve_range(repo: Path, base: str, head: str) -> RangeEnds | BaseAfterHead
     of the two when base is on another line (like a three-dot comparison); BaseAfterHead when base descends from head,
     NoMergeBase when the two share no ancestor, DiffFailed when git cannot tell. Both are whole commit ids the caller has
     checked against the history window. An error beside git's merge base counts as for is_ancestor: the answer stands
-    only when both histories can be read to their end."""
+    only when both histories can be read to their end, and that the two share none only when these do not."""
     if base == head:
         return RangeEnds(base, head, None)
     older = is_ancestor(repo, base, head)
@@ -61,8 +61,10 @@ def resolve_range(repo: Path, base: str, head: str) -> RangeEnds | BaseAfterHead
         return BaseAfterHead()
     rc, out, said = git(["merge-base", base, head], repo)
     mb = out.strip()
-    if said and None in (whole_history(repo, base), whole_history(repo, head)):
-        return DiffFailed()
+    if said:
+        mine, other = whole_history(repo, base), whole_history(repo, head)
+        if mine is None or other is None or (not mb and mine & other):
+            return DiffFailed()
     if rc == 1 or (rc == 0 and not mb):
         return NoMergeBase()
     if rc != 0 or not REVISION_ID_RE.fullmatch(mb):

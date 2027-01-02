@@ -132,7 +132,7 @@ def _hash_commit(line: MainLine, token: str) -> str | None:
     """The commit that token, the first digits of a commit id or all of them, names: "" for none, None when git cannot
     tell. git ends a hash it does not know, one that fits several objects and one whose commit it cannot read alike, so
     after an error the history of line.head is read: token names the one commit there that starts with it, and none when
-    several do."""
+    several do or the repository has anything else that does."""
     rc, out, _ = git(["rev-parse", "--verify", "--quiet", token + "^{commit}"], line.repo)
     if rc == 0:
         commit = out.strip()
@@ -142,7 +142,12 @@ def _hash_commit(line: MainLine, token: str) -> str | None:
     if history is None:
         return None
     fitting = [commit for commit in history if commit.startswith(token)]
-    return fitting[0] if len(fitting) == 1 else ""
+    if len(fitting) != 1:
+        return ""
+    rc, out, _ = git(["rev-parse", "--disambiguate=" + token], line.repo)
+    if rc != 0:
+        return None
+    return fitting[0] if set(out.split()) <= set(fitting) else ""
 
 
 def _merge_subjects(repo: Path, head: str) -> list[tuple[str, str]] | None:

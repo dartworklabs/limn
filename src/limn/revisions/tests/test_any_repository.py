@@ -256,6 +256,25 @@ class HistoryGitDoesNotList(AnyRepository):
         code, listed = self.call("GET", "/api/revisions")
         self.assertEqual((code, [row["id"] for row in listed["revisions"]]), (200, self.ids))
 
+    def test_a_list_read_while_the_clone_is_completed_is_not_remembered(self):
+        """A fetch that brings the older commits just after the list was read leaves HEAD where it is: the cut list is
+        not taken for the whole one because the clone is whole by now."""
+        self.clone("--depth", "2")
+
+        def log_rows(*asked: object) -> object:
+            """The list, and then the older commits arrive."""
+            rows = listed_rows(*asked)
+            if (self.src / ".git" / "shallow").exists():
+                self.git("fetch", "-q", "--unshallow")
+            return rows
+
+        listed_rows = window_service._log_rows
+        with mock.patch.object(window_service, "_log_rows", log_rows):
+            code, listed = self.call("GET", "/api/revisions")
+        self.assertEqual((code, len(listed["revisions"])), (200, 2))
+        code, listed = self.call("GET", "/api/revisions")
+        self.assertEqual((code, [row["id"] for row in listed["revisions"]]), (200, self.ids))
+
     def test_a_packed_branch_whose_head_cannot_be_read_has_a_history(self):
         """A branch in packed-refs has no file of its own, and is still not a branch without a commit: when git fails
         over HEAD there, the history is unread and not empty. So it is when git cannot tell the branches either."""

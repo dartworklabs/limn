@@ -814,20 +814,22 @@ class IsAncestor(unittest.TestCase):
         self.assertEqual(self.ask(-9, "", ""), (None, False))
 
     def test_a_no_with_an_error_does_not_part_two_ends_of_a_range(self):
-        """Two ends have no commit in common only when git said so in silence or both histories were read to their
-        end: an error at the question for an ancestor, or only at the one for the merge base, leaves it unknown."""
+        """Two ends have no commit in common only when git said so in silence, or both histories were read to their end
+        and share none: an error at the question for an ancestor, or only at the one for the merge base, leaves it
+        unknown, and so does a commit that both histories have."""
         error = "error: Could not read abc"
         for ancestor, base, walked, answer in (
-            ("", "", 128, NoMergeBase()),
-            (error, error, 0, NoMergeBase()),
-            (error, error, 128, DiffFailed()),
-            ("", error, 128, DiffFailed()),
+            ("", "", (128, ""), NoMergeBase()),
+            (error, error, (0, ""), NoMergeBase()),
+            (error, error, (128, ""), DiffFailed()),
+            ("", error, (128, ""), DiffFailed()),
+            ("", error, (0, "c" * 40 + "\n"), DiffFailed()),
         ):
 
             def git(args, *_rest, ancestor=ancestor, base=base, walked=walked):
                 """git, which says no to every question about the two ends."""
                 if args[0] == "rev-list":
-                    return walked, "", ""
+                    return *walked, ""
                 return 1, "", ancestor if "--is-ancestor" in args else base
 
             with (

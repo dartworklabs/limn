@@ -72,6 +72,9 @@ class WindowCache:
             hit = self._rows.get(key)
         if hit is not None and hit[0] == head:
             return hit[1]
+        # git fetch --unshallow brings older commits and leaves HEAD where it is. Asked before the list is read: a fetch
+        # between the two makes the clone whole and not the list.
+        whole = _is_shallow(repo) is False
         match _log_rows(repo, paths, REVISION_HISTORY_MAX, head):
             case HistoryUnread() as why:
                 return why
@@ -88,7 +91,7 @@ class WindowCache:
             rows = _with_pictures(rows, recent, {row["id"]: row for row in pictures})
             if images.limited:
                 return rows
-        if _is_shallow(repo) is not False:  # git fetch --unshallow brings older commits and leaves HEAD where it is
+        if not whole:
             return rows
         with self._lock:
             self._rows.pop(key, None)

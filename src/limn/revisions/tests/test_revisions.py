@@ -2206,23 +2206,27 @@ class MergeCommitPins(AccessBase):
 
     def test_a_hash_git_refuses_is_looked_for_in_the_history(self):
         """git may end the question for a hash with an error. The history has the merge, by its first digits and by its
-        whole id, so the pin still shows it. A history that cannot be read either names no commit: the pin is refused
-        as unreadable and asked about again."""
+        whole id, so the pin still shows it. While the history, or what else the repository has under those digits,
+        cannot be read either, they name no commit: the pin is refused as unreadable and asked about again."""
         merge = self.two_pins_merged()
         real = git_service.git
 
-        def no_name(args, *rest):
-            """git, which fails over every name."""
-            return (128, "", "fatal: no answer") if args[0] == "rev-parse" else real(args, *rest)
+        def fails_at(*words):
+            """git, which ends with an error when one of words starts one of its arguments."""
 
-        def no_list(args, *rest):
-            """git, which does not list a history."""
-            return (128, "", "fatal: no answer") if args[0] == "rev-list" else real(args, *rest)
+            def git(args, *rest):
+                """git, or its error."""
+                failed = any(arg.startswith(words) for arg in args)
+                return (128, "", "fatal: no answer") if failed else real(args, *rest)
+
+            return git
 
         for ref in (merge[:7], merge):
-            with self.subTest(ref), mock.patch.object(close_ref_service, "git", no_name):
-                query = "pin=%d" % self.closed("alpha", ref)
-                with mock.patch.object(history_access_service, "git", no_list):
+            query = "pin=%d" % self.closed("alpha", ref)
+            with self.subTest(ref), mock.patch.object(close_ref_service, "git", fails_at("--verify")):
+                with mock.patch.object(history_access_service, "git", fails_at("rev-list")):
+                    self.refused(query, "diff_unreadable")
+                with mock.patch.object(close_ref_service, "git", fails_at("--verify", "--disambiguate")):
                     self.refused(query, "diff_unreadable")
                 self.assertEqual(self.shown(query)["id"], merge)
 
@@ -2254,15 +2258,18 @@ class MergeCommitPins(AccessBase):
         return ids
 
     def test_a_short_hash_of_two_commits_names_neither(self):
-        """Seven digits that two merges of the history start with do not say which one closed the pin, so none is
-        shown. Each of the two answers to its whole id."""
+        """Seven digits that two merges start with do not say which one closed the pin, so none is shown, also when only
+        one of them is in the history. Each of the two answers to its whole id while the history has it."""
         merges = self.two_merges_of_one_hash()
-        short = {merge[:7] for merge in merges}
-        self.assertEqual((len(set(merges)), len(short)), (2, 1))
+        (digits,) = {merge[:7] for merge in merges}
+        self.assertEqual(len(set(merges)), 2)
         self.assertTrue(set(merges).isdisjoint(self.listed()))
         for merge in merges:
             self.assertEqual(self.shown("pin=%d" % self.closed("whole", merge))["id"], merge)
-        self.refused("pin=%d" % self.closed("short", short.pop()))
+        self.refused("pin=%d" % self.closed("short", digits))
+        self.git("reset", "--quiet", "--hard", merges[0])
+        self.assertEqual(self.shown("pin=%d" % self.closed("whole", merges[0]))["id"], merges[0])
+        self.refused("pin=%d" % self.closed("short", digits))
 
     def test_a_branch_without_a_commit_has_no_merge_in_its_history(self):
         """A merge of another branch is not of the empty history of a new one: git, which knows no HEAD there, is not
