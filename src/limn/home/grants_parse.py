@@ -66,7 +66,8 @@ _MARKS_MAX = 2  # accents on one letter of a program's name; more would paint ov
 CODE_GRANT = "authorization_code"
 
 _START = "limn-"
-_URI = re.compile(r"[A-Za-z0-9!#$%&'()*+,./:;=?@\[\]_~-]{1,500}")  # printable ASCII without spaces, quotes, <, >, \, ^, `, { and }
+# printable ASCII without spaces, quotes, <, >, \, ^, `, { and }
+_URI = re.compile(r"[A-Za-z0-9!#$%&'()*+,./:;=?@\[\]_~-]{1,500}")
 _HOST = re.compile(r"[a-z0-9.-]{1,253}|[0-9a-f:.]{2,45}")  # as a browser and the page write it: nothing to decode
 _ANOTHER = re.compile(r"https?(?::|%3a)", re.IGNORECASE)  # an address inside an address
 _SCHEME = re.compile(r"[a-z][a-z0-9+.-]{1,60}")
