@@ -1,5 +1,5 @@
 /** Read in idle time which figures, tables and equations the PDF on screen has and where its text names them. */
-import { SEARCH, readTextPage, searchPages, searchPieceBox, type SearchPage } from './flow.ts';
+import { SEARCH, readTextPage, searchLetters, searchPages, searchPieceBox, type SearchPage } from './flow.ts';
 import { chooseTarget, nameTargets, targetsOn } from './rules-caption.ts';
 import type { PageRow, PageTarget } from './rules-caption.ts';
 import { readGlyphPage } from './flow-glyphs.ts';
@@ -81,7 +81,7 @@ function pageRows(page: SearchPage) {
     const runX = (endX - startX) / length,
       runY = (endY - startY) / length;
     const [topX, topY] = shown(box.x1, box.y + box.size);
-    const letters = line.parts.map((part) => page.items[part.i].str).join('');
+    const letters = searchLetters(page, index);
     rows.push({
       text: line.t,
       printed: line.at

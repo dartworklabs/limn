@@ -2,7 +2,7 @@
  * the order they are read, off screen beside the canvas, with the outline's headings among them, and the words each of the
  * PDF's links stands on. A page is read once it is drawn and the viewer rests. */
 import { restOn } from './flow-printed-references.ts';
-import { SEARCH_BREAK, readTextPage, searchPages, searchPieceBox, type SearchPage } from './flow.ts';
+import { SEARCH_BREAK, readTextPage, searchLetters, searchPages, searchPieceBox, type SearchPage } from './flow.ts';
 import { VECTOR_PDF, releasePageData } from './state-vector.ts';
 import { findAll } from '../platform/dom.ts';
 
@@ -14,11 +14,6 @@ interface PageHeading {
 }
 let headings: readonly PageHeading[] = [];
 
-/** A line's own characters, as the PDF gives them. */
-function lineLetters(page: SearchPage, index: number) {
-  return page.lines[index].parts.map((part) => page.items[part.i].str).join('');
-}
-
 /** A read page as paragraphs, in reading order. Lines that a paragraph was broken into are joined again, a word broken by
  * a hyphen too; the cells of one table row are one paragraph; the dots that lead to a contents page's numbers and the
  * numbers a review copy counts its lines with are left out. Pure. */
@@ -27,7 +22,7 @@ function pageParagraphs(page: SearchPage): string[] {
   let above: SearchPage['lines'][number]['box'] = null;
   for (const index of page.flow.order) {
     const { box, margin } = page.lines[index],
-      words = lineLetters(page, index)
+      words = searchLetters(page, index)
         .replace(/(?:\s?\.){4,}/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -118,7 +113,7 @@ function wordsIn(page: SearchPage, areas: readonly number[][]): string[] {
       const [lineLeft, lineTop, lineWidth, lineHeight] = boxes[index],
         middle = lineTop + lineHeight / 2;
       if (middle < top || middle > top + height || lineLeft > left + width || lineLeft + lineWidth < left) return [];
-      const letters = lineLetters(page, index),
+      const letters = searchLetters(page, index),
         { at } = page.lines[index],
         centres = middlesOf(index),
         inside = centres.map((x, place) => (x >= left && x <= left + width ? (letters[at[place]] ?? '') : '')).join('');

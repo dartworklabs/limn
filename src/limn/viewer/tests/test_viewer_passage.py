@@ -28,6 +28,7 @@ def passage():
         "SEARCH_PITCH",
         "SEARCH_MARK",
         "SEARCH_RAGGED",
+        "SEARCH_STACK",
         "SLANT_MAX",
         "TURN_MIN",
     )
@@ -464,11 +465,66 @@ def test_the_letters_of_a_large_figure_leave_the_text_beside_it_selectable(passa
     assert result == [3002, "CDEFGHIJ klmnopqr", None]
 
 
+# A page whose first line sets a 2 over an i between two stretches of text, as PDF.js gives it: the line ends after the 2.
+# Each letter is 5 wide, those of the formula 3, and the text starts at 10; the 2 and the i both start at 35.
+STACKED = """
+  const script = (str, x, y, eol) => ({...run(str, x, y, eol), transform: [6, 0, 0, 6, x, y], width: 3 * str.length});
+  const p = page(run('ABCDE', 10, 82, false), script('2', 35, 86, true), script('i', 35, 79, false),
+                 run('FGHIJKL', 38, 82), run('mnopqrst', 10, 70));
+"""
+
+
+def test_a_drag_over_a_formula_with_two_scripts_takes_the_whole_line(passage):
+    """A line that PDF.js ended between a superscript and the subscript under it is one line to a drag: from a letter
+    before the formula to one behind it or in the next line, both scripts are in the quote, with a space between them as
+    in the text the search reads. So are they from the next line back, and a press on the paragraph takes all of it."""
+    result = passage(
+        """(() => {"""
+        + STACKED
+        + """
+      const quote = (...frac) => passageChoices(p, frac, true).text?.quote ?? null;
+      return [quote(.17, .15, .38, 0), quote(.17, .15, .11, .12), passageChoices(p, [.17, .15, .38, .12], false).text?.quote,
+        p.lines.length];
+    })()"""
+    )
+    assert result == ["BCDE2 iFGHI", "BCDE2 iFGHIJKL mnop", "IJKL mn", 2]
+
+
+def test_a_drag_may_start_or_end_at_either_of_two_stacked_scripts(passage):
+    """The letter nearest to the pointer is the one a drag starts or ends at, above the line's middle the superscript and
+    below it the subscript, though both stand at the same place along the line."""
+    result = passage(
+        """(() => {"""
+        + STACKED
+        + """
+      const up = [.365, .11], low = [.365, .2];
+      const quote = ([x, y], [toX, toY]) =>
+        passageChoices(p, [Math.min(x, toX), Math.min(y, toY), Math.abs(toX - x), Math.abs(toY - y)], x <= toX === y <= toY).text?.quote;
+      return [quote(up, [.47, .15]), quote(low, [.47, .2])];
+    })()"""
+    )
+    assert result == ["2 iFG", "iFG"]
+
+
+def test_a_rectangle_over_a_stacked_formula_takes_the_letters_inside_it(passage):
+    """The letters inside a rectangle are read in the order of the line: over the formula and the letters around it, over
+    those behind it alone, and over the upper script alone where the rectangle ends above the lower one."""
+    result = passage(
+        """(() => {"""
+        + STACKED
+        + """
+      const inside = (...frac) => passageChoices(p, frac, true).inside?.quote ?? null;
+      return [inside(.26, .05, .17, .17), inside(.39, .05, .09, .17), inside(.34, .05, .05, .075)];
+    })()"""
+    )
+    assert result == ["DE2 iF", "FG", "2"]
+
+
 def test_a_page_is_read_for_drags_up_to_its_limit_and_for_the_search_beyond_it(passage):
     """A page of 8192 text items or 65536 letters is read for a drag, and one item or letter more is refused before its
     lines are built. The search reads every page, whatever its size."""
     result = passage("""(() => {
-      const labels = count => Array.from({length: count}, (_, i) => run('7', 10 + (i % 90) * 8, 9 * Math.floor(i / 90)));
+      const labels = count => Array.from({length: count}, (_, i) => run('7', 10 + (i % 90) * 10, 9 * Math.floor(i / 90)));
       const holding = items => ({getPage: async () => ({
         getTextContent: async () => ({items, styles: {}}),
         getViewport: () => ({transform: [1, 0, 0, -1, 0, 100], width: 100, height: 100}),

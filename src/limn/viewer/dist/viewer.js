@@ -10005,11 +10005,12 @@ function searchLines(items) {
     }
   });
   if (row.length) rows.push(row);
-  const numbers = searchNumbers(rows),
+  const printed = searchStacks(rows),
+    numbers = searchNumbers(printed.map((line) => line.items)),
     lines = [];
   const isNewWord = (box, next) =>
     box.ok && next.ok && Math.max(next.x - box.x1, box.x0 - next.x - next.w) > 0.15 * Math.max(box.size, next.size);
-  rows.forEach((written) => {
+  printed.forEach(({ items: written, text: standing }) => {
     const rowItems = searchReading(written);
     const mine = [];
     const rightToLeft = rowItems.some((rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl');
@@ -10041,8 +10042,9 @@ function searchLines(items) {
               ? {
                   x0: pieceBox.x0,
                   x1: pieceBox.x1,
-                  y: pieceBox.y,
-                  size: unspaced.size && unspaced.wide >= spacedWide ? unspaced.size : pieceBox.size,
+                  y: standing?.y ?? pieceBox.y,
+                  size:
+                    unspaced.size && unspaced.wide >= spacedWide ? unspaced.size : (standing?.size ?? pieceBox.size),
                   ang: pieceBox.ang,
                 }
               : null,
@@ -10056,29 +10058,31 @@ function searchLines(items) {
     };
     rowItems.forEach((rowItem, index) => {
       if (rowItem.it.str.trim()) {
+        const start = rowItem.start ?? rowItem.x;
         if (
           numbers.has(rowItem) ||
           (pieceBox &&
             pieceBox.ok &&
             rowItem.ok &&
             rowItem.ang === pieceBox.ang &&
-            (rowItem.x - pieceBox.x1 > pieceBox.size ||
+            (start - pieceBox.x1 > pieceBox.size ||
               pieceBox.x0 - (rightToLeft ? inkBefore(pieceBox.x0, index) : rowItem.x + rowItem.w) >
                 (rightToLeft ? pieceBox.size : 0)))
         )
           end();
         if (rightToLeft && pieceBox && /\S$/.test(raw) && /^\S/.test(rowItem.it.str) && isNewWord(pieceBox, rowItem))
           raw += ' ';
+        if (rowItem.joint && /\S$/.test(raw) && /^\S/.test(rowItem.it.str)) raw += ' ';
         if (SEARCH_UNSPACED.test(rowItem.it.str))
           unspaced = { size: Math.max(unspaced.size, rowItem.size), wide: unspaced.wide + rowItem.w };
         else spacedWide += rowItem.w;
         if (!pieceBox)
           pieceBox = {
             ok: rowItem.ok,
-            x0: rowItem.x,
+            x0: start,
             x1: rowItem.x + rowItem.w,
             y: rowItem.y,
-            size: rowItem.size,
+            size: rowItem.start === undefined ? rowItem.size : (standing?.size ?? rowItem.size),
             ang: rowItem.ang,
           };
         else {
@@ -10091,7 +10095,7 @@ function searchLines(items) {
         }
       }
       if (rowItem.it.str) {
-        parts.push({ i: rowItem.i, from: raw.length });
+        parts.push({ i: rowItem.i, from: raw.length, ...(rowItem.joint && { joint: true }) });
         raw += rowItem.it.str;
       }
     });
@@ -10101,10 +10105,156 @@ function searchLines(items) {
       mine.forEach((linePiece) => {
         linePiece.plain = false;
       });
-    if (text.length === 2 && SEARCH_MARK.test(text[0].t.trim())) text[1].hang = true;
+    if (text.length === 2) {
+      const mark = text[0].t.trim(),
+        letters = text[0].parts.some((part) => part.joint) ? mark.replace(/[^\p{L}]/gu, '') : mark;
+      if (SEARCH_MARK.test(letters)) text[1].hang = true;
+    }
     lines.push(...mine);
   });
   return lines;
+}
+const SEARCH_STACK = Object.freeze({
+  UP: 0.9,
+  DOWN: 0.75,
+  LEAST: 0.45,
+  NEAR: 0.82,
+  CAPS: 0.78,
+  LEVEL: 0.1,
+  BACK: 0.25,
+  SPACE: 0.4,
+});
+function searchStand(row) {
+  const inked = row.filter((rowItem) => rowItem.it.str.trim()),
+    widths = new Map(),
+    levels = new Map();
+  if (!inked.length) return null;
+  const [first] = inked;
+  let largest = 0;
+  for (const { ok, ang, size: itemSize, w: width, it: item } of inked) {
+    if (!ok || ang !== first.ang || ('dir' in item && item.dir === 'rtl')) return null;
+    largest = Math.max(largest, itemSize);
+    widths.set(itemSize, (widths.get(itemSize) ?? 0) + width);
+  }
+  const [size] = [...widths].reduce(
+      (most, other) => (other[0] >= SEARCH_STACK.NEAR * largest && other[1] > most[1] ? other : most),
+      [largest, -1],
+    ),
+    step = SEARCH_STACK.LEVEL * size;
+  for (const { y: itemY, size: itemSize, w: width } of inked) {
+    if (itemSize < SEARCH_STACK.CAPS * size) continue;
+    const level = levels.get(Math.round(itemY / step)) ?? { y: itemY, widest: -1, wide: 0 };
+    levels.set(Math.round(itemY / step), {
+      y: width > level.widest ? itemY : level.y,
+      widest: Math.max(level.widest, width),
+      wide: level.wide + width,
+    });
+  }
+  const { y } = [...levels.values()].reduce((most, other) => (other.wide > most.wide ? other : most)),
+    stand = {
+      ang: first.ang,
+      size,
+      y,
+      first,
+      last: first,
+      head: Infinity,
+      from: Infinity,
+      to: -Infinity,
+      end: -Infinity,
+      low: Infinity,
+      high: -Infinity,
+      least: Infinity,
+      tail: null,
+    };
+  for (const rowItem of inked) {
+    if (stand.to === -Infinity) stand.head = Math.min(stand.head, rowItem.x);
+    stand.end = Math.max(stand.end, rowItem.x + rowItem.w);
+    stand.last = rowItem;
+    stand.low = Math.min(stand.low, rowItem.y);
+    stand.high = Math.max(stand.high, rowItem.y);
+    stand.least = Math.min(stand.least, rowItem.size);
+    if (searchIsLevel(stand, rowItem)) {
+      stand.from = Math.min(stand.from, rowItem.x);
+      stand.to = stand.end;
+      stand.tail = null;
+    } else stand.tail ??= rowItem;
+  }
+  return stand;
+}
+function searchIsLevel(one, other) {
+  const larger = Math.max(one.size, other.size);
+  return (
+    Math.min(one.size, other.size) >= SEARCH_STACK.NEAR * larger &&
+    Math.abs(one.y - other.y) <= SEARCH_STACK.LEVEL * larger
+  );
+}
+function searchIsPart(part, line, isStacked) {
+  return (
+    part.size <= line.size + 0.1 &&
+    (isStacked || part.size < SEARCH_STACK.NEAR * line.size) &&
+    part.least >= SEARCH_STACK.LEAST * line.size &&
+    part.low >= line.y - SEARCH_STACK.DOWN * line.size &&
+    part.high <= line.y + SEARCH_STACK.UP * line.size
+  );
+}
+function searchStacks(rows) {
+  const printed = [];
+  const extend = (line, part) => {
+    line.end = Math.max(line.end, part.end);
+    line.low = Math.min(line.low, part.low);
+    line.high = Math.max(line.high, part.high);
+    line.least = Math.min(line.least, part.least);
+  };
+  const isApart = (one, other) =>
+    Math.abs(one.y - other.y) < 0.01 &&
+    Math.abs(one.size - other.size) < 0.01 &&
+    other.x - one.x - one.w > SEARCH_STACK.SPACE * one.size;
+  for (const row of rows) {
+    const next = searchStand(row);
+    if (!next) {
+      if (row.some((rowItem) => rowItem.it.str.trim())) printed.push({ rows: [row], stand: null });
+      continue;
+    }
+    const above = printed.at(-1),
+      line = above?.stand;
+    if (
+      above &&
+      line &&
+      line.ang === next.ang &&
+      next.head >= line.to - SEARCH_STACK.BACK * line.size &&
+      next.head - line.end <= line.size
+    ) {
+      const isText = searchIsLevel(line, next);
+      if (!isApart(line.last, next.first) && (isText || searchIsPart(next, line, next.head < line.end))) {
+        const stack = line.tail ?? next.first;
+        above.rows.push(row);
+        next.first.joint = true;
+        stack.start = Math.min(stack.start ?? stack.x, next.head);
+        extend(line, next);
+        line.last = next.last;
+        if (isText) line.to = Math.max(line.to, next.to);
+        line.tail = isText ? next.tail : stack;
+        continue;
+      }
+    }
+    const lead = [];
+    for (let part = line; part && part.ang === next.ang; part = printed.at(-1)?.stand) {
+      if (!searchIsPart(part, next, next.head < part.end)) break;
+      if (next.head - part.end > next.size || part.end > next.from + SEARCH_STACK.BACK * next.size) break;
+      lead.unshift(...(printed.pop()?.rows ?? []));
+      next.first.joint = true;
+      next.first = part.first;
+      next.head = Math.min(next.head, part.head);
+      extend(next, part);
+    }
+    if (lead.length) next.first.start = next.head;
+    printed.push({ rows: [...lead, row], stand: next });
+  }
+  return printed.map(({ rows: [items, ...more] }) => {
+    if (!more.length) return { items };
+    const all = [items, ...more].flat();
+    return { items: all, text: searchStand(all) ?? undefined };
+  });
 }
 function searchReading(row) {
   const isRight = (rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl',
@@ -10425,7 +10575,9 @@ function searchJoin(
     !next.plain ||
     (line.hang && Math.abs(lineBox.x0 - nextBox.x0) > SEARCH_EDGE_POINTS) ||
     lineBox.ang !== nextBox.ang ||
-    Math.abs(lineBox.size - nextBox.size) > 0.1
+    Math.abs(lineBox.size - nextBox.size) > 0.1 ||
+    nextBox.x0 > lineBox.x1 ||
+    lineBox.x0 - nextBox.x1 > 2.5 * lineBox.size
   )
     return SEARCH_BREAK.HARD;
   if (lineEdges.col !== nextEdges.col) {
@@ -10692,6 +10844,9 @@ function searchMeasure(text, family) {
   if (!context) throw new Error('searchMeasure: no 2D canvas context');
   context.font = '100px ' + family;
   return context.measureText(text).width;
+}
+function searchLetters({ items, lines }, line) {
+  return lines[line].parts.reduce((letters, part) => letters.padEnd(part.from) + items[part.i].str, '');
 }
 function searchPieceBox(page, [line, from, to]) {
   const textLine = page.lines[line];
@@ -12209,7 +12364,7 @@ function pageRows(page) {
     const runX = (endX - startX) / length,
       runY = (endY - startY) / length;
     const [topX, topY] = shown(box.x1, box.y + box.size);
-    const letters = line.parts.map((part) => page.items[part.i].str).join('');
+    const letters = searchLetters(page, index);
     rows.push({
       text: line.t,
       printed: line.at
@@ -12406,16 +12561,12 @@ function watchReaderActivity() {
 
 let headings = [];
 
-function lineLetters(page, index) {
-  return page.lines[index].parts.map((part) => page.items[part.i].str).join('');
-}
-
 function pageParagraphs(page) {
   const paragraphs = [];
   let above = null;
   for (const index of page.flow.order) {
     const { box, margin } = page.lines[index],
-      words = lineLetters(page, index)
+      words = searchLetters(page, index)
         .replace(/(?:\s?\.){4,}/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -12496,7 +12647,7 @@ function wordsIn(page, areas) {
       const [lineLeft, lineTop, lineWidth, lineHeight] = boxes[index],
         middle = lineTop + lineHeight / 2;
       if (middle < top || middle > top + height || lineLeft > left + width || lineLeft + lineWidth < left) return [];
-      const letters = lineLetters(page, index),
+      const letters = searchLetters(page, index),
         { at } = page.lines[index],
         centres = middlesOf(index),
         inside = centres.map((x, place) => (x >= left && x <= left + width ? (letters[at[place]] ?? '') : '')).join('');
@@ -13265,6 +13416,8 @@ function passageLines(page) {
   if (page.items.length > PASSAGE_LIMIT.ITEMS || page.flow.t.length > PASSAGE_LIMIT.LETTERS) return [];
   const lines = page.lines.map((line, index) => {
     if (!line.box || line.at[line.at.length - 1] > 2048 || line.t.length > 2048 || line.parts.length > 512) return null;
+    const stacked = line.parts.some((part) => part.joint),
+      turns = [];
     let previous = -Infinity;
     for (const part of line.parts) {
       const item = page.items[part.i];
@@ -13274,7 +13427,8 @@ function passageLines(page) {
       const along = page.vt[0] * matrix[0] + page.vt[2] * matrix[1];
       const across = page.vt[1] * matrix[0] + page.vt[3] * matrix[1];
       const start = page.vt[0] * matrix[4] + page.vt[2] * matrix[5];
-      if (!(along > 0) || Math.abs(across) > along * 0.001 || start < previous) return null;
+      if (!(along > 0) || Math.abs(across) > along * 0.001 || (start < previous && !stacked)) return null;
+      if (part.joint || start < previous) turns.push(part.from);
       previous = start;
     }
     const units = [];
@@ -13284,7 +13438,15 @@ function passageLines(page) {
     if (!units.length) return null;
     const bounds = searchPieceBox(page, [index, units[0], units[units.length - 1] + 1]);
     if (!bounds.every(Number.isFinite) || bounds[2] <= 0 || bounds[3] <= 0) return null;
-    const raw = line.parts.map((part) => page.items[part.i].str).join('');
+    const runs = [{ from: 0, to: units.length }];
+    for (const turn of turns) {
+      const from = units.findIndex((unit) => line.at[unit] >= turn),
+        last = runs[runs.length - 1];
+      if (from <= last.from) continue;
+      last.to = from;
+      runs.push({ from, to: units.length });
+    }
+    const raw = searchLetters(page, index);
     const measured = new Map();
     function glyph(position) {
       let box = measured.get(position);
@@ -13295,15 +13457,15 @@ function passageLines(page) {
       return box;
     }
     const fontSize = (line.box.size * Math.hypot(page.vt[0], page.vt[1])) / page.h;
-    return { index, raw, units, bounds, centre: bounds[1] + bounds[3] / 2, fontSize, glyph };
+    return { index, raw, units, runs, bounds, centre: bounds[1] + bounds[3] / 2, fontSize, glyph };
   });
   passagePages.set(page, lines);
   return lines;
 }
 
-function clusterAt(line, x, after = false) {
-  let low = 0,
-    high = line.units.length;
+function clusterAt(line, { from, to }, x, after = false) {
+  let low = from,
+    high = to;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
     const box = line.glyph(middle);
@@ -13331,9 +13493,11 @@ function passagePoint(page, x, y) {
       y > top + height + line.fontSize
     )
       continue;
-    const next = clusterAt(line, x);
-    for (const position of [next - 1, next]) {
-      if (position < 0 || position >= line.units.length) continue;
+    const near = line.runs.flatMap((run) => {
+      const next = clusterAt(line, run, x);
+      return [next - 1, next].filter((position) => position >= run.from && position < run.to);
+    });
+    for (const position of near) {
       const [start, upper, span, depth] = line.glyph(position);
       const across = Math.abs(x - start - span / 2),
         down = Math.abs(y - upper - depth / 2);
@@ -13644,23 +13808,31 @@ function passageInside(page, [left, top, width, height]) {
     if (!line) continue;
     const [x, y, span, depth] = line.bounds;
     if (x > right || x + span < left || y > bottom || y + depth < top) continue;
-    const first = clusterAt(line, left),
-      last = clusterAt(line, right, true) - 1;
-    if (first > last) continue;
+    const within = [];
+    for (const run of line.runs) {
+      const first = clusterAt(line, run, left),
+        last = clusterAt(line, run, right, true) - 1,
+        before = within.at(-1);
+      if (first > last) continue;
+      if (before && before.last === first - 1) before.last = last;
+      else within.push({ first, last });
+    }
     if (page.lines[line.index].parts.length === 1 && (y + depth / 2 < top || y + depth / 2 > bottom)) continue;
-    if (page.lines[line.index].parts.length === 1 || (y >= top && y + depth <= bottom)) {
-      inside.push({ line, first, last });
-      continue;
+    for (const { first, last } of within) {
+      if (page.lines[line.index].parts.length === 1 || (y >= top && y + depth <= bottom)) {
+        inside.push({ line, first, last });
+        continue;
+      }
+      let begin = first;
+      for (let i = first; i <= last; i++) {
+        const box = line.glyph(i),
+          centre = box[1] + box[3] / 2;
+        if (centre >= top && centre <= bottom) continue;
+        if (i > begin) inside.push({ line, first: begin, last: i - 1 });
+        begin = i + 1;
+      }
+      if (begin <= last) inside.push({ line, first: begin, last });
     }
-    let begin = first;
-    for (let i = first; i <= last; i++) {
-      const box = line.glyph(i),
-        centre = box[1] + box[3] / 2;
-      if (centre >= top && centre <= bottom) continue;
-      if (i > begin) inside.push({ line, first: begin, last: i - 1 });
-      begin = i + 1;
-    }
-    if (begin <= last) inside.push({ line, first: begin, last });
   }
   return passageFrom(page, inside);
 }
