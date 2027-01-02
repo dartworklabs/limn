@@ -25,7 +25,7 @@ from limn.pins.location import (
     source as pick_source,
 )
 
-from helpers import TEX, Base, needs_tex, pick, ps, req, split_resp
+from helpers import TEX, Base, minimal_pdf, needs_tex, pick, ps, req, split_resp
 
 BODY = ["Body line seven betaunique.", "Body line eight gammaunique."]  # lines 8-9 of TEX
 ADDED = "\\section{Intro}\nAdded one.\n\nAdded two.\nAdded three.\n\n"  # five lines more than the heading alone
@@ -477,20 +477,25 @@ class BesideBlank(Base):
     BLANK = ("chapter.tex", 7)
     WORD = pick_source.PageWord(100.0, 100.0, 106.0, 110.0, "x")
 
-    def told(self, points, printed=(), words=(WORD,), named=BLANK):
+    def told(self, points, printed=(), words=(WORD,), named=BLANK, beside=None):
         """beside_blank's answer where the box's points name points, one after another, and each word of the box names
-        named, and BLANK's line prints the boxes printed (page, x, y, w, h)."""
+        named, and BLANK's line prints the boxes printed (page, x, y, w, h). beside is what a word of the page right of
+        the box, in the row of WORD, names."""
 
         def synctex_edit(pdf, page, x, y):
-            """BLANK at the page's corner, named at the middle of a word."""
-            return self.BLANK if (x, y) == (0, 0) else named
+            """BLANK at the page's corner, beside right of the box, and named at the middle of a word of it."""
+            return self.BLANK if (x, y) == (0, 0) else beside if x > 200.0 else named
+
+        around = [*words, *([] if beside is None else [pick_source.PageWord(240.0, 101.0, 250.0, 109.0, "(1)")])]
 
         answers = {(float(at), 105.0): hit for at, hit in enumerate(points)}
         with (
             mock.patch.object(pick_source, "synctex_edit", side_effect=synctex_edit),
             mock.patch.object(pick_source, "synctex_view", return_value=list(printed)),
         ):
-            return pick_source.beside_blank(self.src / "main.pdf", 1, (*self.BLANK, 7), answers, lambda: words, 842.0)
+            return pick_source.beside_blank(
+                self.src / "main.pdf", 1, (*self.BLANK, 7), answers, lambda: words, lambda: around, 842.0
+            )
 
     def test_words_that_tell_nothing_give_no_line(self):
         """Nothing in the box names another line, and that line prints nothing there: on another page, without a width or
@@ -503,7 +508,7 @@ class BesideBlank(Base):
             ((1, 72.0, 80.0, 467.0, 548.0), (1, 72.0, 80.0, 229.0, 548.0)),
         ):
             with self.subTest(printed=printed):
-                self.assertIsNone(self.told([self.BLANK, self.BLANK], printed))
+                self.assertEqual(self.told([self.BLANK, self.BLANK], printed), (None, True, self.BLANK))
 
     def test_one_word_does_not_tell_against_the_points_of_another_file(self):
         """The line prints where the word is and is all that is named for it, but a word alone is named by the blank
@@ -517,7 +522,18 @@ class BesideBlank(Base):
             ([self.BLANK, self.BLANK, other], (self.WORD, beside), True),
         ):
             with self.subTest(points=points, words=len(words)):
-                self.assertEqual(self.told(points, here, words), ((*self.BLANK, 7), sure))
+                self.assertEqual(self.told(points, here, words), ((*self.BLANK, 7), sure, None))
+
+    def test_two_words_of_a_row_tell_who_printed_it(self):
+        """A page of another PDF that the line put in leaves no box of its text. Two words of a row that all name the line
+        tell that it printed them, the second one right of the box too; a formula's number beside its letter names the
+        formula."""
+        second, kept = pick_source.PageWord(110.0, 100.0, 116.0, 110.0, "y"), ((*self.BLANK, 7), True, None)
+        points = [self.BLANK, self.BLANK]
+        self.assertEqual(self.told(points, words=(self.WORD, second)), kept)
+        self.assertEqual(self.told(points, beside=self.BLANK), kept)
+        self.assertEqual(self.told([*points, ("main.tex", 4)], beside=self.BLANK), kept)
+        self.assertEqual(self.told(points, beside=("main.tex", 4)), (None, True, self.BLANK))
 
     def test_a_word_a_little_above_or_below_the_line_s_box_is_in_it(self):
         """pdftotext's box of a word is taller than TeX's of its letters, so the middle of the one may be a point or so off
@@ -525,7 +541,7 @@ class BesideBlank(Base):
         for top, height, found in ((95.0, 8.5, True), (106.5, 7.0, True), (90.0, 12.0, False), (108.0, 7.0, False)):
             with self.subTest(top=top):
                 told = self.told([self.BLANK, self.BLANK], [(1, 90.0, top, 90.0, height)])
-                self.assertEqual(told, ((*self.BLANK, 7), True) if found else None)
+                self.assertEqual(told[0], (*self.BLANK, 7) if found else None)
 
     def test_a_word_another_line_is_named_for_is_not_the_line_s_own(self):
         """A box that the line set may hold what another line prints, as a tall table's does: a row in it whose word names
@@ -533,13 +549,13 @@ class BesideBlank(Base):
         table, other = [(1, 72.0, 40.0, 467.0, 300.0)], ("main.tex", 4)
         for points in ([self.BLANK, self.BLANK, other], [self.BLANK, self.BLANK]):
             with self.subTest(points=points):
-                self.assertEqual(self.told(points, table, named=other), ((*other, 4), True))
+                self.assertEqual(self.told(points, table, named=other), ((*other, 4), True, self.BLANK))
 
     def test_a_box_that_one_point_or_no_word_tells_of_keeps_its_line(self):
         """A point drawn on the page, and a box on a picture, are answered as SyncTeX answers them, with nothing asked."""
         for points, words in (([self.BLANK], (self.WORD,)), ([self.BLANK, ("main.tex", 4)], ())):
             with self.subTest(points=points):
-                self.assertEqual(self.told(points, words=words), ((*self.BLANK, 7), True))
+                self.assertEqual(self.told(points, words=words), ((*self.BLANK, 7), True, None))
 
 
 class RealBuild(Base):
@@ -844,6 +860,26 @@ class RealBuild(Base):
                     self.assertEqual(
                         (answer.get("file"), answer.get("lo"), answer.get("hi")), (str(self.main), 6, last)
                     )
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_page_of_another_pdf_stays_on_the_line_that_put_it_in(self):
+        """The line that puts in a picture as tall as the page puts the page out as well. SyncTeX has no box of the words
+        in the picture, and names that line for all of them and for every blank place."""
+        (self.src / "sheet.pdf").write_bytes(minimal_pdf("Words of the sheet put in"))
+        document = (
+            "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n"
+            "\\noindent\\includegraphics[height=.9\\textheight]{sheet.pdf}\\newpage\n%% %s %s\nAfter it.\n\\end{document}\n"
+        )
+        picked, words = self.chapter_after_a_formula("", "", "", kept=False, document=document)
+        row = [w for w in words if words[0].top <= (w.top + w.bottom) / 2 <= words[0].bottom]
+        self.assertGreater(len(row), 1, words)
+        for held in (row[:1], row[-1:], row):
+            with self.subTest(held=[w.text for w in held]):
+                answer = picked(
+                    *(min(w.left for w in held), min(w.top for w in held)),
+                    *(max(w.right for w in held), max(w.bottom for w in held)),
+                )
+                self.assertEqual((answer.get("file"), answer.get("lo"), answer.get("hi")), (str(self.main), 4, 4))
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_a_box_whose_points_are_all_blank_asks_its_words(self):

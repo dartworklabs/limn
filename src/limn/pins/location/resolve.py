@@ -538,7 +538,8 @@ def _pick_by_points(
             # is defined.
             placed = near(lend=False)
     if command is None and (x1 > x0 or y1 > y0) and not (found.path == D.main and not reads_files(lines)):
-        placed = _placed_elsewhere(D, placed, found.path, rtext, request, publication, ctx, answers, turned) or placed
+        elsewhere = _placed_elsewhere(D, placed, found.path, rtext, request, publication, ctx, answers, told, turned)
+        placed = elsewhere or placed
     if placed is None:
         return NoSourceHere()
     if sy is not None and command is None and placed.file.path == found.path:
@@ -564,13 +565,16 @@ def _line_by_points(
     pdf: Path, request: Selection, turned: TurnedPage | None, answers: source.PointAnswers, ctx: PickContext
 ) -> source.BoxLine | None:
     """The lines SyncTeX names at points of request's box, which answers is filled with: those the box prints, and not
-    the line its page was put out at (source.beside_blank); None when it names none."""
+    the line its page was put out at (source.beside_blank); None when it names no line at any of them."""
     page = request.page
     hit = source.by_synctex(pdf, page, *request.box, turned, answers)
     if hit is None:
         return None
     height = request.size[1] if turned is None else turned.paper.height
-    return source.beside_blank(pdf, page, hit, answers, partial(_held, ctx, pdf, page, request, turned), height)
+    held = partial(_held, ctx, pdf, page, request, turned)
+    return source.beside_blank(
+        pdf, page, hit, answers, held, lambda: source.level_words(ctx.words.read(pdf, page, turned), turned), height
+    )
 
 
 def _picked(placed: "_Placed", rtext: str, request: Selection, publication: BuildOnScreen, ctx: PickContext) -> Picked:
@@ -839,6 +843,7 @@ def _placed_elsewhere(
     publication: BuildOnScreen,
     ctx: PickContext,
     answers: source.PointAnswers,
+    told: source.BoxLine | None,
     turned: TurnedPage | None,
 ) -> _Placed | None:
     """The answer in another manuscript file than SyncTeX's (home), when here, the answer there, cannot be what was
@@ -849,11 +854,11 @@ def _placed_elsewhere(
     \\end{document} for a table of another file. here cannot be what was dragged when its lines hold less than half of
     the words and numbers printed there (rtext), or print elsewhere on the page. The other files asked are those some
     of the drag's own points are in (answers), and when none of them holds it, those the words right beside the box
-    are in (source.hits_beside). One is the answer only where it holds half of the drag's words or more and its lines
+    are in (source.hits_beside, which goes past a word named for the line told.passed as well, though answers no longer
+    has it: source.beside_blank). One is the answer only where it holds half of the drag's words or more and its lines
     print over half of the box or more: a file that merely repeats the words prints them somewhere else. Where none is,
     and here holds nothing of the drag on a line that prints nothing (prints_nothing), here is answered as a weak match:
     a row of numbers has no word whose absence would say so."""
-    own = {hit for hit in answers.values() if hit is not None}
     share = held_share(rtext, [], 1, 0) if here is None else here.held(rtext)
     if share is None or (here is not None and share >= MOST and (not here.boxes or here.on(request) > 0)):
         return None
@@ -878,6 +883,7 @@ def _placed_elsewhere(
     there = best([hit for hit in answers.values() if hit is not None], True)
     if there is None:
         words = ctx.words.read(publication.pdf, request.page, turned)
+        own = {None if told is None else told.passed, *answers.values()}
         there = best(source.hits_beside(publication.pdf, request.page, *request.box, words, turned, own), False)
     if there is None and here is not None and share == 0 and prints_nothing(here.lines, *here.raw):
         return replace(here, traced=replace(here.traced, score=0.0, weak=True, split=None))
