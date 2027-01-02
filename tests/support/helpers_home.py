@@ -74,6 +74,18 @@ def may(*actions: str) -> dict[str, bool]:
     return {name: name in actions for name in ("readers", "retry", "restart", "refetch", "remove")}
 
 
+def link(name: str, **fields: object) -> dict[str, object]:
+    """One entry of the list's links, with fields replaced."""
+    entry: dict[str, object] = {
+        "id": "link-" + name,
+        "title": name.replace("-", " ").title(),
+        "address": "https://%s.example.ts.net:18015/" % name,
+        "seen_by": None,
+        "can": {"readers": False, "remove": False},
+    }
+    return {**entry, **fields}
+
+
 def person(login: str, role: str, name: str | None = None) -> dict[str, object]:
     """One entry of GET /api/people."""
     return {"login": login, "name": name or login, "role": role, "picture": None, "last_seen": None}
@@ -147,6 +159,7 @@ class Stub:
             "backup": {"at": stamp(minutes=1), "error": None, "same_disk": False},
         }
         self.papers: list[dict[str, object]] = []
+        self.links: list[dict[str, object]] = []
         self.github: dict[str, object] = {
             "checked": stamp(minutes=1),
             "busy": False,
@@ -198,7 +211,7 @@ class Stub:
         """The answer to a GET, or None for a path the home does not have."""
         return {
             "/api/home": self.home,
-            "/api/papers": {"papers": self.papers},
+            "/api/papers": {"papers": self.papers, "links": self.links},
             "/api/sources/github": self.github,
             "/api/sources/github/manuscripts": self.manuscripts,
             "/api/sources/folders": {"folders": self.folders},

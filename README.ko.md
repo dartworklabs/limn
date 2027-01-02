@@ -81,7 +81,7 @@ latexmk 4.67, TeX Live 2019로 됩니다. Fedora, Arch, Alpine에서 설치할 �
 ### Limn 설치
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.9.1
+uv tool install git+https://github.com/dartworklabs/limn@v0.9.2
 limn version
 ```
 
@@ -89,7 +89,7 @@ limn version
 GitHub에 SSH로 접속한다면 이 주소로 설치합니다.
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.1
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.2
 ```
 
 시스템의 Python이 3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고 브라우저
@@ -459,6 +459,7 @@ limn url papers
 | 쓰던 인스턴스를 핀과 함께 가져오기 | `limn home import paper2`. 옛 주소는 `limn home settle paper2`를 실행할 때까지 그대로 열립니다 |
 | 이 서버의 폴더에 있는 원고를 소유자가 고를 수 있게 하기 | `limn home roots add /srv/papers` |
 | 논문 목록 보기, 목록에서 빼기 | `limn home papers`, `limn home remove <논문>`. 핀은 남습니다 |
+| 따로 켜 둔 Limn을 목록에 넣기 | `limn home link add https://limn.example.ts.net:18015/ --title "히트펌프 리뷰"`. 논문과 핀은 그곳에 그대로 있습니다 |
 | 다른 디스크에 백업하기 | `limn home backup --to /mnt/backup`. 매일 하나를 만들고 14일 동안 둡니다 |
 | 핀 되살리기 | `limn home restore <파일>` |
 | 켜기, 끄기, 업데이트 | `limn start papers`, `limn stop papers`, `limn update` |

@@ -19,6 +19,9 @@ from limn.home.control_parse import (
     AskBackup,
     Asked,
     AskImport,
+    AskLinkAdd,
+    AskLinkRemove,
+    AskLinks,
     AskMain,
     AskPapers,
     AskRemove,
@@ -28,12 +31,14 @@ from limn.home.control_parse import (
     asked_in,
 )
 from limn.home.launch_service import Folders
+from limn.home.links_service import LinkDesk
 from limn.home.manuscript_service import manuscript_at
 from limn.home.moving_service import Mover
 from limn.home.papers_parse import paper_fields
+from limn.home.readers_service import Adder
 from limn.home.restore_service import PutBack, Restorer
 from limn.home.state_service import last_number
-from limn.home.values import FolderSource, GithubSource, Paper
+from limn.home.values import FolderSource, GithubSource, Link, Paper
 from limn.platform.files import atomic_write
 from limn.platform.json_parse import is_object
 
@@ -58,6 +63,7 @@ class Control:
     restore: Restorer
     move: Mover
     catalogue: Catalogue
+    links: LinkDesk
 
     def answer(self, document: object) -> Json:
         """Do what is asked."""
@@ -103,6 +109,21 @@ class Control:
                         return {"paper": self._line(paper), "kept": [str(folder) for folder in kept]}
             case AskRepository(name=name):
                 return self._repository(name)
+            case AskLinks():
+                return {"links": [self._link(link) for link in self.links.listed()]}
+            case AskLinkAdd(title=title, address=address, login=login, readers=readers):
+                match self.links.add(title, address, Adder(login, None, readers)):
+                    case CannotDo() as why:
+                        return _refused(why)
+                    case Link() as link:
+                        return {"link": self._link(link)}
+            case AskLinkRemove(link=wanted, login=login):
+                return _nothing_or(self.links.remove(wanted, login))
+
+    def _link(self, link: Link) -> Json:
+        """One link."""
+        seen_by = self.links.readers.seen_by(link.id)
+        return {"id": link.id, "title": link.title, "address": link.address, "seen_by": seen_by}
 
     def _repository(self, name: str) -> Json:
         """The repository GitHub has under this name, asked now."""

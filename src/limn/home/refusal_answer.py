@@ -10,6 +10,7 @@ CONFLICT = 409
 STATUS: Mapping[str, int] = {
     "not_found": 404,
     "no_such_paper": 404,
+    "no_such_link": 404,
     "repository_not_found": 404,
     "main_not_found": 404,
     "not_allowed": 403,

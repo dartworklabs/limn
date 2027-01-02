@@ -498,6 +498,12 @@ main {
   object-fit: cover;
   object-position: top;
 }
+.cover.away {
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--muted-foreground);
+}
 .cover.drawn {
   padding: 7px 6px;
 }
@@ -715,12 +721,14 @@ dialog h2 {
   font-weight: 600;
   color: var(--foreground);
 }
-#readers-choice > :first-child {
+#readers-choice > :first-child,
+#link-choice > :first-child {
   margin-top: var(--space-4);
 }
 #readers-unread,
 #readers-shared,
 #readers-trouble,
+#link-trouble,
 #group-trouble {
   margin-top: var(--space-3);
 }
@@ -761,6 +769,9 @@ dialog h2 {
 }
 .add .act button {
   min-height: var(--field-h);
+}
+.add .elsewhere {
+  margin: 24px 0 0 -12px;
 }
 .add .trouble {
   margin-top: 16px;

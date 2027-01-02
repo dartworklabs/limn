@@ -71,6 +71,7 @@
 | 논문 빼기 | `owner`. 추가한 사람도 핀이 하나도 없을 때는 뺄 수 있다 |
 | 에이전트 연결과 끊기 | 본인(`viewer` 제외). `owner`는 모두 끊을 수 있다 |
 | 논문을 볼 수 있는 사람 고르기 | `owner`, 그 논문을 추가한 `editor` |
+| 바로가기 추가, 빼기, 볼 수 있는 사람 고르기 | `owner` |
 | 사람과 그룹 바꾸기 | `owner` |
 
 논문 안에서 할 수 있는 일은 단독 서버의 역할표([api.md](api.md) §역할)와 같다. 에이전트는 홈 자신의 변경 경로를 쓰지 못한다.
@@ -143,6 +144,17 @@
 - 홈은 논문 서버들에 요약(`/_home/summary`)을 동시에 묻고 2초까지 기다리며, 답을 5초 동안 기억한다. 한 논문에는 한 번에 하나만 묻고, 한 번 늦은 논문은 다시 답할 때까지 기다리지 않는다. 답하지 않은 논문도 줄은 남고 "지금 불러오지 못했습니다"나 "논문을 여는 중입니다"로 보인다. 연결은 받으면서 답하지 않는 논문에는 [다시 시작]을 보인다.
 - 모두가 보지는 않는 논문에는 자물쇠와 볼 수 있는 사람의 수가 붙는다.
 - 표지는 쪽이 있는 첫 문서의 1쪽이다. Markdown처럼 브라우저가 바로 그리는 문서만 있는 논문은 표지 없이 열린다.
+
+## 바로가기
+
+따로 켜 둔 Limn은 주소와 이름만 적어 같은 목록에서 연다. 다른 계정의 서버처럼 홈으로 옮길 수 없거나 옮기지 않을 논문에 쓴다.
+
+- **옮기는 것은 없다.** 원고, 핀, 빌드, 사람과 역할은 모두 그 Limn의 것이다. 홈은 그 주소에 아무것도 묻지 않으므로 줄에는 이름, 주소, "다른 Limn"만 나오고 확인할 것이나 핀의 수는 나오지 않는다.
+- 목록에서는 논문 다음에 추가한 순서로 서고, 새 탭에서 열린다. [확인할 것]으로 거르면 나오지 않고, 검색은 이름과 주소를 찾는다.
+- `owner`만 더하고 뺀다. 볼 수 있는 사람도 논문과 똑같이 고르며([논문을 볼 수 있는 사람](#논문을-볼-수-있는-사람)), 고르지 않은 사람의 목록에는 나오지 않는다. 이 선택은 **목록에 보이는지만** 정한다. 그 Limn에 들어갈 수 있는지는 그쪽의 명단이 정한다.
+- 주소는 `http`나 `https`이고 로그인 정보가 들어 있으면 받지 않는다. 끝의 `/`만 다른 주소는 같은 주소로 본다.
+
+바로가기는 `papers.json`이 아니라 `links.json`에 있다. `papers.json`에 모르는 종류의 논문이 있으면 홈의 이전 판이 뜨지 못하기 때문이다. `links.json`을 읽을 수 없으면 논문은 그대로 보이고 바로가기만 나오지 않으며, 홈은 그 파일을 고쳐 쓰지 않는다.
 
 ## 논문 추가
 
@@ -267,11 +279,13 @@
 매일 03:00(서버 시각)에 하나를 만들고 14일분을 둔다. 그 시각에 꺼져 있었으면 켜진 뒤 바로 한다. 시각·자리·일수는 `limn home backup --at --to --keep-days`로 바꾼다. 아무 인자 없이 부르면 지금 하나를 만든다.
 
 - 파일은 `limn-<홈>-<날짜>-<시각>.tar.gz` 하나(`0600`)다. 다시 열어 핀 수를 대조한 뒤에야 제 이름을 얻고, 오래된 것은 그 뒤에 지운다. 일수가 지났어도 가장 새로운 7개(일수를 더 짧게 정했으면 그 수)는 남긴다. 오래 꺼져 있던 홈이 켜지자마자 모든 백업을 지우지 않게 하려는 것이다. 날짜가 앞날인 파일은 세지도 지우지도 않는다.
-- 담는 것은 다시 만들 수 없는 것이다: 논문 목록, 설정, 사람·역할·토큰 해시·논문을 볼 수 있는 사람·접근 기록, 논문마다 `build/`와 쪽 그림을 뺀 상태 폴더. 켜진 논문의 사본은 논문 서버가 핀 잠금 아래에서 만든다. GitHub 토큰은 담지 않는다.
+- 담는 것은 다시 만들 수 없는 것이다: 논문 목록, 바로가기, 설정, 사람·역할·토큰 해시·논문을 볼 수 있는 사람·접근 기록, 논문마다 `build/`와 쪽 그림을 뺀 상태 폴더. 켜진 논문의 사본은 논문 서버가 핀 잠금 아래에서 만든다. GitHub 토큰은 담지 않는다.
 - 기본 자리는 데이터 폴더 아래다. 데이터와 같은 디스크면 디스크 고장에는 대비하지 못하므로 `owner`에게 그렇게 보인다.
 - 실패하면 목록 아래의 백업 줄이 이유를 보이고, 될 때까지 한 시간마다 다시 한다.
 
 되살리기는 `limn home restore <파일>`이고 `--paper <id>`로 하나만 고를 수 있다. 홈이 꺼져 있어도 된다. 한 번에 하나만 돌고, 백업에 든 모든 논문의 핀 수를 먼저 대조한 뒤에 바꾸기 시작한다. 도중에 실패하면 어느 논문까지 되살렸는지 말한다. 지금 상태 폴더는 이름을 바꿔 남기고, 핀 번호는 지금과 백업 가운데 큰 쪽에서 이어 간다. 목록에 없던 논문이 되살아나면 그 폴더와 인자, 그리고 누구에게 열리는지를 보인다. 그때부터 그 사람들에게 열리기 때문이다([논문을 볼 수 있는 사람](#논문을-볼-수-있는-사람)).
+
+바로가기는 되살리지 않는다. 백업의 `links.json`에서 주소를 보고 다시 더한다.
 
 **사람과 토큰은 되살리지 않는다.** 옛 명단을 덮으면 내보낸 사람이 다시 들어온다. 명단을 잃었을 때만 홈을 끄고 `--access`로 되살린다. 이때도 지금 명단에 없는 사람을 보이고 확인을 받은 뒤 더하며, 토큰은 되살리지 않는다.
 
@@ -309,6 +323,7 @@ limn url papers                                   # 사람들이 여는 주소
 ```text
 <데이터 폴더>/                 0700
 ├── papers.json                논문 목록 (limn-papers/1)
+├── links.json                 바로가기 (limn-links/1)
 ├── settings.json              허용한 폴더, 백업의 시각·자리·일수
 ├── github.json                GitHub 토큰, 0600
 ├── access/                    people.json · access.json · tokens.json · readers.json · audit.jsonl
@@ -332,6 +347,7 @@ limn url papers                                   # 사람들이 여는 주소
 | `add <폴더>` | 폴더를 논문으로 더한다. `--main`, `--doc`, `--title`, `--build-root`, `--git-pull`, `--owners-only` |
 | `import <인스턴스>` · `settle <논문>` | [쓰던 인스턴스 옮기기](#쓰던-인스턴스-옮기기). `import`도 `--owners-only`를 받는다 |
 | `remove <논문>` | 목록에서 뺀다. 핀은 남는다 |
+| `link [add <주소> --title <이름>\|remove <주소>]` | [바로가기](#바로가기). 인자가 없으면 보여 준다. `add`는 `--owners-only`를 받는다 |
 | `github [add\|remove <소유자>]` | 저장소를 읽는 토큰 |
 | `roots [add\|remove <폴더>]` | `owner`가 화면에서 고를 수 있는 폴더. 홈의 데이터·백업 폴더 안은 허용하지 않고, 허용한 폴더를 담은 자리는 백업 폴더로 받지 않는다 |
 | `backup` · `restore <파일>` | [백업](#백업) |
@@ -346,12 +362,14 @@ limn url papers                                   # 사람들이 여는 주소
 | --- | --- | --- |
 | `GET /api/version` | 들어온 사람 모두 | 버전 |
 | `GET /api/home` | 들어온 사람 모두 | `version`, `address`, `utc_offset`(서버 시각이 UTC보다 앞선 분), `me`, `can`, `sources`, `agents`, `backup` |
-| `GET /api/papers` | 들어온 사람 모두 | `papers`: 아래의 논문 가운데 볼 수 있는 것 |
+| `GET /api/papers` | 들어온 사람 모두 | `papers`: 아래의 논문 가운데 볼 수 있는 것. `links`: 볼 수 있는 바로가기 |
 | `POST /api/papers/add` | `editor` 이상 | `{"source": "github", "repository": <번호>, "main", "build_root"?}` 또는 `{"source": "folder", "folder", "main"}` → 202 `{"ok", "paper", "restored"}`. 둘 다 `readers`를 받는다: `null`은 모두, `{"people": [<로그인>], "groups": [<그룹의 id>]}`는 고른 사람만. 없으면 [논문을 볼 수 있는 사람](#논문을-볼-수-있는-사람)의 표를 따른다 |
 | `POST /api/papers/{id}/retry` · `/restart` · `/refetch` | `editor` 이상 | `{"ok": true}`. `retry`는 `build_root`를 받는다 |
 | `POST /api/papers/{id}/remove` | `owner`, 또는 핀이 없을 때 추가한 사람 | `{"ok": true}` |
 | `GET /api/papers/{id}/readers` | `owner`, 그 논문을 추가한 `editor` | `readers`(위와 같은 모양), `shared`(같은 파일을 여는 다른 논문이 있는지), `unread`(폴더가 어느 저장소의 것인지 알 수 없는 제한한 논문인지. `owner`에게만 참이 된다) |
 | `POST /api/papers/{id}/readers` | 위와 같다 | `{"readers"}` → `{"ok": true}` |
+| `POST /api/links/add` | `owner` | `{"title", "address", "readers"?}` → `{"ok", "link"}` |
+| `POST /api/links/{id}/remove` · `GET`, `POST /api/links/{id}/readers` | `owner` | 논문의 것과 같다. `GET`은 `readers`만 준다 |
 | `GET /api/people` | `editor` 이상 | `people`(`login`, `name`, `role`, `picture`, `last_seen`), `groups`(`id`, `name`, `people`), `can.change`. `owner`에게는 그룹마다 고른 논문의 수 `papers`와, 더할 만한 사람 `neighbours`도 준다 |
 | `POST /api/people/add` · `/role` · `/remove` | `owner` | 본문과 답은 논문의 멤버 관리([api.md](api.md) §인증)와 같다 |
 | `POST /api/groups/add` · `/api/groups/{id}/change` · `/remove` | `owner` | `{"name", "people"}` → `{"ok", "group"}`. `change`는 이름과 사람을 통째로 바꾼다. `remove`는 본문이 없다 |
@@ -374,10 +392,13 @@ limn url papers                                   # 사람들이 여는 주소
 | 빼기 | `403` `has_pins` |
 | 사람·그룹 | `400` `bad_login`·`role_not_settable`, `409` `already_member`·`not_a_member`·`last_owner`·`people_unreadable`·`name_taken` |
 | 논문을 볼 수 있는 사람 | `409` `not_listed`(명단에 없는 사람)·`no_such_group`·`readers_unusable` |
+| 바로가기 | `404` `no_such_link`, `409` `link_exists`·`links_unusable` |
 | 에이전트 연결 | `403` `bad_code`, `429` `too_many_codes`·`too_many_tries` |
 | 백업·되살리기·가져오기 | `backup_failed`·`restore_failed`·`import_failed` |
 
 `papers`의 한 항목은 `id`, `url`, `title`, `main`, `build_root`(문서마다 폴더를 따로 정한 논문은 `null`), `source`(`github`·`folder`), `repository`, `branch`, `folder`, `state`(`connecting`·`failed`·`ready`), `step`(첫 PDF 전에만 `fetch`·`build`·`link`), `answering`, `starting`, `stopped`, `reason`, `error`, `updated`, `by`, `review`, `open`, `cover`, `building`, `stale`(이전 PDF를 보이는 중), `sync`(`reason`, `error`, `diverged`), `seen_by`(볼 수 있는 사람의 수, 모두에게 열렸으면 `null`), `can`을 갖는다.
+
+`links`의 한 항목은 `id`(`link-`로 시작한다), `title`, `address`, `seen_by`, `can`(`readers`, `remove`)을 갖는다.
 
 ## 고장과 처리
 
@@ -394,4 +415,5 @@ limn url papers                                   # 사람들이 여는 주소
 | 논문 서버가 계속 죽거나 답하지 않음 | 그 논문에 이유와 [다시 시작] | `journalctl --user -u limn@<홈>`. 줄 앞에 논문의 `<id>`가 있다 |
 | `people.json`·`access.json`을 읽을 수 없음 | 아무도 들어오지 못한다는 안내 | 파일을 고치거나 `limn home restore --access` |
 | `readers.json`을 읽을 수 없음 | `owner`만 논문을 본다. 다른 사람의 목록은 빈다 | 파일을 고친다. 지우면 모든 논문이 모두에게 열린다 |
+| `links.json`을 읽을 수 없음 | 바로가기가 목록에 나오지 않는다 | 파일을 고치거나 지우고 다시 더한다 |
 | 옛 포트를 다른 프로그램이 씀 | 옛 주소만 열리지 않는다 | 10초마다 저절로 다시 연다 |

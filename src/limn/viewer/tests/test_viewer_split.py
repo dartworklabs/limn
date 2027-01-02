@@ -49,6 +49,8 @@ ENGLISH_PARTS = """() => {
   out.push(document.querySelector('#m-split').textContent);
   return out;
 }"""
+# The Markdown document on screen is drawn. settle() alone does not wait for the worker that parses it.
+MARKDOWN_DRAWN = "MARKDOWN_VIEW.shown===DOC && !MARKDOWN_JOB && !!document.querySelector('#md')"
 FIRST_VISIT_SEEN = {"coach": {"touch": 1, "mouse": 1, "sel": 1, "side": 1}, "outlineClosed": False}
 
 
@@ -1387,6 +1389,7 @@ class SlowPinsAtBoot(SplitBase):
     def test_a_markdown_document_comes_back_at_its_line_when_the_pins_are_late(self):
         """The source is read and drawn before the pins answer: the reload still stands at the line it left."""
         page = self.view("#doc=nt")
+        page.wait_for_function(MARKDOWN_DRAWN)
         page.evaluate("document.querySelector('#left').scrollTop = 1500")
         settle(page)
         page.evaluate("saveView()")

@@ -6,7 +6,8 @@ from pathlib import Path, PurePosixPath
 from typing import TypeAlias
 
 from limn.home.contracts import Chosen, Everybody, NotSaid, Wanted
-from limn.home.values import BuildRoot, GroupId, GroupName, Login, MainFile, RepositoryNumber
+from limn.home.links_parse import address_in
+from limn.home.values import BuildRoot, GroupId, GroupName, Login, MainFile, RepositoryNumber, Title, Url
 from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text
 from limn.platform.values import is_int
@@ -17,6 +18,7 @@ PATH_MAX = 400
 DEVICE_MAX = 40
 CODE_MAX = 64
 NAME_MAX = 40  # letters of a group's name
+TITLE_MAX = 200  # letters of a link's title
 PEOPLE_MAX = 1000  # names in one list
 MANUSCRIPTS = (".tex", ".typ")
 
@@ -37,6 +39,15 @@ class AddFolder:
 
     folder: Path
     main: MainFile
+    readers: Wanted
+
+
+@dataclass(frozen=True)
+class AddLink:
+    """Put another Limn's address on the list."""
+
+    title: Title
+    address: Url
     readers: Wanted
 
 
@@ -154,6 +165,29 @@ def add_request(body: Json) -> AddRepository | AddFolder | InputRejected:
     asked = body.get("build_root")
     root = None if asked is None else build_root(asked, main)
     return root if isinstance(root, InputRejected) else AddRepository(number, main, root, readers)
+
+
+def link_title(value: object) -> Title | InputRejected:
+    """What the list calls a link: one line, its spaces made single."""
+    title = _plain(" ".join(value.split()), TITLE_MAX) if is_text(value) else None
+    return _bad("이름은 %d자까지의 한 줄입니다." % TITLE_MAX) if title is None else Title(title)
+
+
+def link_address(value: object) -> Url | InputRejected:
+    """Where a link leads."""
+    address = address_in(value.strip()) if is_text(value) else None
+    return _bad("주소는 https:// 나 http:// 로 시작하는 웹 주소입니다.") if address is None else address
+
+
+def link_request(body: Json) -> AddLink | InputRejected:
+    """POST /api/links/add."""
+    title, address = link_title(body.get("title")), link_address(body.get("address"))
+    readers = readers_request(body, NotSaid())
+    if isinstance(title, InputRejected):
+        return title
+    if isinstance(address, InputRejected):
+        return address
+    return readers if isinstance(readers, InputRejected) else AddLink(title, address, readers)
 
 
 def refresh_request(body: Json) -> RepositoryNumber | None | InputRejected:

@@ -82,7 +82,7 @@ latexmk 4.67 and TeX Live 2019. The packages of Fedora, Arch and Alpine are in t
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.9.1
+uv tool install git+https://github.com/dartworklabs/limn@v0.9.2
 limn version
 ```
 
@@ -90,7 +90,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.1
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.2
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and
@@ -467,6 +467,7 @@ limn url papers
 | Bring an instance in with its pins | `limn home import paper2`. Its old address keeps working until `limn home settle paper2` |
 | Offer manuscripts that are folders of this machine to the owners | `limn home roots add /srv/papers` |
 | See the papers, take one off the list | `limn home papers`, `limn home remove <paper>`. Pins are kept |
+| List a Limn that runs elsewhere | `limn home link add https://limn.example.ts.net:18015/ --title "Heat pump review"`. Its paper and pins stay there |
 | Keep backups on another disk | `limn home backup --to /mnt/backup`. One is made every day and kept for 14 days |
 | Put pins back | `limn home restore <file>` |
 | Start, stop, update | `limn start papers`, `limn stop papers`, `limn update` |
