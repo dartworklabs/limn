@@ -634,7 +634,8 @@ def test_the_number_under_an_equation_with_a_fraction_is_that_equations(passage)
     """The rules for captions and equation numbers take a printed line put together from several as the rows PDF.js gives:
     an equation with a fraction that reaches over its number, which then stands under it, is still the equation beside
     that number, and "Eq. (3)" in the text a reference to it. So it is in a line that holds a fraction of its own before
-    the name, whose box lies on the name."""
+    the name, whose box lies on the name; and a Roman number there is one by its capitals, which are read at their place
+    in the line."""
     rules = Path(__file__).resolve().parents[1] / "js" / "pdf"
     caption, mention = (json.dumps((rules / name).as_uri()) for name in ("rules-caption.ts", "rules-mention.ts"))
     result = passage(
@@ -648,11 +649,12 @@ def test_the_number_under_an_equation_with_a_fraction_is_that_equations(passage)
       const fraction = (x, y) => [run('a', x, y + 6.8), run('b', x, y - 6.8, false)];
       const p = {...page(text(280), text(268), text(256), run('x = ', 60, 230, false), ...fraction(80, 230),
         run(' + y + z + w + x + y + z + w + x + y + z', 85, 230), run('(3)', 295, 212),
-        run('which at ', 10, 190, false), ...fraction(55, 190), run(' is in Eq. (3) of the day', 60, 190), text(176)),
+        run('which at ', 10, 190, false), ...fraction(55, 190), run(' is in Eq. (3) and Table II', 60, 190), text(176)),
         vt: [1, 0, 0, -1, 0, 300], w: 320, h: 300};
       const {targets, mentions} = pageReferences(p, 1);
       return [p.lines.length, targets.map(({kind, label}) => [kind, label]),
         mentions.map(({kind, labels, box}) => [kind, labels, box.map((side, k) => Math.round(side * [320, 300][k % 2]))])];
     })"""
     )
-    assert result == [7, [["equation", "3"]], [["equation", ["3"], [95, 102, 35, 10]]]]
+    named = [["equation", ["3"], [95, 102, 35, 10]], ["table", ["ii"], [155, 102, 40, 10]]]
+    assert result == [7, [["equation", "3"]], named]

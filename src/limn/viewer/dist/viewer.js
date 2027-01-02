@@ -10156,13 +10156,21 @@ const SEARCH_STACK = Object.freeze({
   PITCH: 1.33,
   ROW: 20,
 });
+function searchColumns(text) {
+  const words = text.trim().split(/\s+/);
+  return words.filter((word, index) => {
+    const isSign = index + 1 < words.length && /^[^\p{L}\p{N}]+$/u.test(word);
+    return !index || !(isSign || /(?:\p{L}{2}|[^\p{L}\p{N}])$/u.test(words[index - 1]));
+  }).length;
+}
 function searchStand(row) {
   const inked = row.filter((rowItem) => rowItem.it.str.trim()),
     written = row
       .map(({ y, size, it: item }, index) =>
-        index && (y !== row[index - 1].y || size !== row[index - 1].size) ? ' ' + item.str : item.str,
+        index && (y !== row[index - 1].y || size !== row[index - 1].size) ? '\n' + item.str : item.str,
       )
       .join(''),
+    stretches = written.split('\n').filter((stretch) => stretch.trim()),
     widths = new Map(),
     levels = [];
   const [first] = inked;
@@ -10177,10 +10185,12 @@ function searchStand(row) {
       [largest, -1],
     ),
     step = SEARCH_STACK.LEVEL * size;
-  for (const { y: itemY, size: itemSize, w: width } of inked) {
-    if (itemSize < SEARCH_STACK.NEAR * size) continue;
-    const level = levels.find((one) => Math.abs(one.y - itemY) <= step / 2);
-    if (!level) levels.push({ y: itemY, widest: width, wide: width });
+  const text = inked
+    .filter((rowItem) => rowItem.size >= SEARCH_STACK.NEAR * size)
+    .sort((one, other) => one.y - other.y);
+  for (const { y: itemY, w: width } of text) {
+    const level = levels.at(-1);
+    if (!level || itemY - level.low > step) levels.push({ low: itemY, y: itemY, widest: width, wide: width });
     else {
       if (width > level.widest) Object.assign(level, { y: itemY, widest: width });
       level.wide += width;
@@ -10206,6 +10216,8 @@ function searchStand(row) {
       tail: null,
       words: written.match(SEARCH_WORDS)?.length ?? 0,
       hasDigits: SEARCH_DIGITS.test(written),
+      opens: searchColumns(stretches[0]),
+      closes: searchColumns(stretches[stretches.length - 1]),
     };
   const final = inked[inked.length - 1],
     number =
@@ -10293,10 +10305,12 @@ function searchStacks(written) {
   };
   const isStacked = (next, before, size) =>
     next.head < before.end - SEARCH_STACK.BACK * size;
-  const isNextRow = ({ last }, { first }, size) =>
-    Math.min(last.size, first.size) >= SEARCH_STACK.NEAR * size &&
-    last.y - first.y > SEARCH_STACK.CLOSE * size &&
-    last.y - first.y < SEARCH_STACK.PITCH * size;
+  const isNextRow = ({ last, closes }, { first, opens }, size) =>
+    Math.max(last.size, first.size) < SEARCH_STACK.NEAR * size
+      ? closes > 1 && opens > 1
+      : Math.min(last.size, first.size) >= SEARCH_STACK.NEAR * size &&
+        last.y - first.y > SEARCH_STACK.CLOSE * size &&
+        last.y - first.y < SEARCH_STACK.PITCH * size;
   const goesOn = (line, next) => {
     if (!line || line.ang !== next.ang || next.head < line.to - SEARCH_STACK.BACK * line.size) return false;
     const isText = searchIsLevel(line, next),
@@ -10317,6 +10331,7 @@ function searchStacks(written) {
     stack.start = Math.min(stack.start ?? stack.x, next.head);
     extend(line, next);
     line.last = next.last;
+    line.closes = next.closes;
     if (isText) line.to = Math.max(line.to, next.to);
     line.tail = next.tail;
     return true;
@@ -10351,6 +10366,7 @@ function searchStacks(written) {
       from = printed.pop()?.from ?? from;
       next.first.joint = true;
       next.first = part.first;
+      next.opens = part.opens;
       next.lead = Math.max(next.lead ?? -Infinity, part.end);
       next.head = Math.min(next.head, part.head);
       extend(next, part);
@@ -10645,8 +10661,8 @@ function searchRagged(lines, index) {
         ? [{ x1: other.box.x1, isMended: searchIsMended(other) }]
         : [],
     ),
-    isMended = searchIsMended(line),
-    edge = peers.reduce((most, peer) => (peer.isMended && !isMended ? most : Math.max(most, peer.x1)), -Infinity),
+    shown = searchIsMended(line) ? peers : peers.filter((peer) => !peer.isMended),
+    edge = shown.reduce((most, peer) => Math.max(most, peer.x1), -Infinity),
     word = Math.min(
       ((nextBox.x1 - nextBox.x0) * text.split(' ')[0].length) / text.length,
       SEARCH_RAGGED.WIDTH * box.size,
@@ -10658,7 +10674,7 @@ function searchRagged(lines, index) {
   )
     return false;
   if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
-  const full = peers.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
+  const full = shown.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
   let closer = false,
     pairs = 0,
     right = -Infinity;
@@ -10718,8 +10734,9 @@ function searchJoin(
     Math.abs(lineBox.size - nextBox.size) > 0.1 ||
     nextBox.x0 > lineBox.x1 ||
     head - nextBox.x1 > 2.5 * lineBox.size ||
-    (((line.torn && searchIsMended(next)) || (next.torn && searchIsMended(line))) &&
-      Math.max(lineBox.x1 - lineBox.x0, nextBox.x1 - nextBox.x0) < SEARCH_STACK.ROW * lineBox.size)
+    ((searchIsMended(line) || searchIsMended(next)) &&
+      Math.max(lineBox.x1 - lineBox.x0, nextBox.x1 - nextBox.x0) <
+        (line.torn || next.torn ? SEARCH_STACK.ROW : SEARCH_RAGGED.WIDTH) * lineBox.size)
   )
     return SEARCH_BREAK.HARD;
   if (lineEdges.col !== nextEdges.col) {

@@ -253,7 +253,8 @@ const SEARCH_DIGITS = /\p{N}(?:[.,]?\p{N}){2}/u;
 // part of a formula, which TeX stretches with the line's other spaces; the columns of a table set 3pt close are 0.65
 // apart. CLOSE and PITCH: how near to each other the rows of a table or a matrix stand, from one baseline to the next; a
 // fraction as large as the text has a bar between its two parts, which are some 1.36 apart, and a line under a letter stands
-// nearer. ROW: how wide the rows of so narrow a table are at the most, while a paragraph's lines are wider.
+// nearer. ROW: how wide the rows of so narrow a table are at the most where one of them holds such a gap, while a
+// paragraph's lines are wider.
 const SEARCH_STACK = Object.freeze({
   UP: 0.8,
   TOP: 0.88,
@@ -268,6 +269,15 @@ const SEARCH_STACK = Object.freeze({
   PITCH: 1.33,
   ROW: 20,
 });
+/** How many columns a stretch of a formula's letters shows: the words white space parts it into, but for what stands
+ * behind a function's name or a sign, and a sign with something behind it. Pure. */
+function searchColumns(text: string): number {
+  const words = text.trim().split(/\s+/);
+  return words.filter((word, index) => {
+    const isSign = index + 1 < words.length && /^[^\p{L}\p{N}]+$/u.test(word);
+    return !index || !(isSign || /(?:\p{L}{2}|[^\p{L}\p{N}])$/u.test(words[index - 1]));
+  }).length;
+}
 /** Where a row's ink stands: its text, and the parts of a formula set off from the text's baseline or smaller than it. The
  * text's size is the one most of the row is set in, of those near its largest (SEARCH_STACK.NEAR), and its baseline the
  * one most of its text stands on, for a sum's sign is as large as the text and hangs off it. The row has ink. Null for
@@ -277,11 +287,12 @@ function searchStand(row: SearchRowItem[]): SearchStand | null {
     // A sum's sign is a letter to PDF.js, and its limits are more: none of them is a word with the other.
     written = row
       .map(({ y, size, it: item }, index) =>
-        index && (y !== row[index - 1].y || size !== row[index - 1].size) ? ' ' + item.str : item.str,
+        index && (y !== row[index - 1].y || size !== row[index - 1].size) ? '\n' + item.str : item.str,
       )
       .join(''),
+    stretches = written.split('\n').filter((stretch) => stretch.trim()),
     widths = new Map<number, number>(),
-    levels: { y: number; widest: number; wide: number }[] = [];
+    levels: { low: number; y: number; widest: number; wide: number }[] = [];
   const [first] = inked;
   let largest = 0;
   for (const { ok, ang, size: itemSize, w: width, it: item } of inked) {
@@ -294,10 +305,12 @@ function searchStand(row: SearchRowItem[]): SearchStand | null {
       [largest, -1],
     ),
     step = SEARCH_STACK.LEVEL * size;
-  for (const { y: itemY, size: itemSize, w: width } of inked) {
-    if (itemSize < SEARCH_STACK.NEAR * size) continue;
-    const level = levels.find((one) => Math.abs(one.y - itemY) <= step / 2);
-    if (!level) levels.push({ y: itemY, widest: width, wide: width });
+  const text = inked
+    .filter((rowItem) => rowItem.size >= SEARCH_STACK.NEAR * size)
+    .sort((one, other) => one.y - other.y);
+  for (const { y: itemY, w: width } of text) {
+    const level = levels.at(-1);
+    if (!level || itemY - level.low > step) levels.push({ low: itemY, y: itemY, widest: width, wide: width });
     else {
       if (width > level.widest) Object.assign(level, { y: itemY, widest: width });
       level.wide += width;
@@ -323,6 +336,8 @@ function searchStand(row: SearchRowItem[]): SearchStand | null {
       tail: null,
       words: written.match(SEARCH_WORDS)?.length ?? 0,
       hasDigits: SEARCH_DIGITS.test(written),
+      opens: searchColumns(stretches[0]),
+      closes: searchColumns(stretches[stretches.length - 1]),
     };
   const final = inked[inked.length - 1], // the line's number in the margin, on its baseline, may stand as far off as it will
     number =
@@ -437,11 +452,14 @@ function searchStacks(written: SearchRowItem[][]): SearchPrinted[] {
   const isStacked = (next: SearchStand, before: SearchStand, size: number) =>
     next.head < before.end - SEARCH_STACK.BACK * size;
   // Whether two rows in the text's size stand as near as the lines of a text or a table do. The parts of a fraction that
-  // large stand further off, for its bar is between them.
-  const isNextRow = ({ last }: SearchStand, { first }: SearchStand, size: number) =>
-    Math.min(last.size, first.size) >= SEARCH_STACK.NEAR * size &&
-    last.y - first.y > SEARCH_STACK.CLOSE * size &&
-    last.y - first.y < SEARCH_STACK.PITCH * size;
+  // large stand further off, for its bar is between them. In small type the rows of a matrix stand as a superscript and a
+  // subscript or the parts of a fraction do, and only their columns tell them.
+  const isNextRow = ({ last, closes }: SearchStand, { first, opens }: SearchStand, size: number) =>
+    Math.max(last.size, first.size) < SEARCH_STACK.NEAR * size
+      ? closes > 1 && opens > 1
+      : Math.min(last.size, first.size) >= SEARCH_STACK.NEAR * size &&
+        last.y - first.y > SEARCH_STACK.CLOSE * size &&
+        last.y - first.y < SEARCH_STACK.PITCH * size;
   // Whether the next row is more of the line, which then holds it. Both are torn where nothing but a gap keeps them apart.
   const goesOn = (line: SearchStand | null | undefined, next: SearchStand) => {
     if (!line || line.ang !== next.ang || next.head < line.to - SEARCH_STACK.BACK * line.size) return false;
@@ -463,6 +481,7 @@ function searchStacks(written: SearchRowItem[][]): SearchPrinted[] {
     stack.start = Math.min(stack.start ?? stack.x, next.head);
     extend(line, next);
     line.last = next.last;
+    line.closes = next.closes;
     if (isText) line.to = Math.max(line.to, next.to);
     line.tail = next.tail;
     return true;
@@ -498,6 +517,7 @@ function searchStacks(written: SearchRowItem[][]): SearchPrinted[] {
       from = printed.pop()?.from ?? from;
       next.first.joint = true;
       next.first = part.first;
+      next.opens = part.opens;
       next.lead = Math.max(next.lead ?? -Infinity, part.end);
       next.head = Math.min(next.head, part.head);
       extend(next, part);
@@ -911,8 +931,8 @@ function searchRagged(lines: SearchLine[], index: number): boolean {
     ),
     // A line of formulas runs over the edge where TeX finds no place to break it: it shows none to a line of text, and
     // another such line none of its own.
-    isMended = searchIsMended(line),
-    edge = peers.reduce((most, peer) => (peer.isMended && !isMended ? most : Math.max(most, peer.x1)), -Infinity),
+    shown = searchIsMended(line) ? peers : peers.filter((peer) => !peer.isMended),
+    edge = shown.reduce((most, peer) => Math.max(most, peer.x1), -Infinity),
     word = Math.min(
       ((nextBox.x1 - nextBox.x0) * text.split(' ')[0].length) / text.length,
       SEARCH_RAGGED.WIDTH * box.size,
@@ -924,7 +944,7 @@ function searchRagged(lines: SearchLine[], index: number): boolean {
   )
     return false;
   if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
-  const full = peers.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
+  const full = shown.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
   let closer = false,
     pairs = 0,
     right = -Infinity;
@@ -972,9 +992,10 @@ function searchHeads(lines: SearchLine[]): number[] {
 // mark (hang) runs on into a line that starts right under it. A line that stands wholly beside the next, further off than
 // an indent, is never of one paragraph with it: a cell in a table's last column over one in its first, a mark of an axis,
 // a bracket over what follows it. That is told from where the printed line starts (head), for a short last line may end
-// before the piece behind a tall formula does. A short torn line (searchStacks) is a table's row as easily as a line of
-// text, and joins no short line that was put together. A line that does not reach its edge joins all the same when ragged
-// says that the next word had no room (searchRagged). Pure.
+// before the piece behind a tall formula does. A short line that was put together (searchStacks) is a table's cell or a
+// row of a display as easily as a line of text, and joins no other short line: one shorter than SEARCH_RAGGED.WIDTH, or
+// than SEARCH_STACK.ROW where either holds a gap that text has not (torn). A line that does not reach its edge joins all
+// the same when ragged says that the next word had no room (searchRagged). Pure.
 function searchJoin(
   line: SearchLine,
   next: SearchLine,
@@ -998,8 +1019,9 @@ function searchJoin(
     Math.abs(lineBox.size - nextBox.size) > 0.1 ||
     nextBox.x0 > lineBox.x1 ||
     head - nextBox.x1 > 2.5 * lineBox.size ||
-    (((line.torn && searchIsMended(next)) || (next.torn && searchIsMended(line))) &&
-      Math.max(lineBox.x1 - lineBox.x0, nextBox.x1 - nextBox.x0) < SEARCH_STACK.ROW * lineBox.size)
+    ((searchIsMended(line) || searchIsMended(next)) &&
+      Math.max(lineBox.x1 - lineBox.x0, nextBox.x1 - nextBox.x0) <
+        (line.torn || next.torn ? SEARCH_STACK.ROW : SEARCH_RAGGED.WIDTH) * lineBox.size)
   )
     return SEARCH_BREAK.HARD;
   // Not both on one column's measure: both on their blocks' edges.
@@ -1283,8 +1305,9 @@ interface SearchPrinted {
 // (head: the leftmost up to the text, end, low, high), its least size, where the ink before its text ends (lead), the gap
 // between its text and the ink off the baseline right behind it, where the row ends with such ink (behind: from end to x),
 // its other gaps, the widest for each size of the largest letters before one, its first and last ink, the first one behind
-// the text (tail), how many words of three letters or more it holds and whether a number of three digits, and whether it
-// was left apart from another row for a gap (torn).
+// the text (tail), how many words of three letters or more it holds and whether a number of three digits, how many columns
+// (searchColumns) its first and its last stretch of one size on one baseline show (opens, closes), and whether it was left
+// apart from another row for a gap (torn).
 interface SearchStand {
   ang: number;
   size: number;
@@ -1304,6 +1327,8 @@ interface SearchStand {
   tail: SearchRowItem | null;
   words: number;
   hasDigits: boolean;
+  opens: number;
+  closes: number;
   torn?: true;
 }
 interface SearchPieceBox {
