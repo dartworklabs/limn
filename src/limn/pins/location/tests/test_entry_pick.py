@@ -263,6 +263,17 @@ TITLES = {
 }
 
 
+# The text in front of a bibliography on the same page: seven lines, two headings among them.
+BODY_TEXT = r"""\section{Intro}
+Heat pumps move heat~\cite{Park2019}.
+They do so in winter.
+
+\section{Conclusion}
+Control matters a lot~\cite{Kim2024a}.\nocite{*}
+More work is needed.
+"""
+
+
 def look_alikes():
     """A .bib of TITLES: three entries of one author, year and journal, an accent, and a title that breaks lines."""
     return "".join(
@@ -317,25 +328,47 @@ class RealBibliographies(Base):
             blocks[-1].append(row)
         return blocks
 
+    def dragged(self, pages, words):
+        """What pick answers for the box around words of page 1, a point wider on each side."""
+        size = subprocess.run(["pdfinfo", str(pages / "main.pdf")], capture_output=True, text=True, check=True).stdout
+        width, height = (float(v) for v in size.split("Page size:")[1].split()[0:3:2])
+        box = (
+            min(w.left for w in words) - 1,
+            min(w.top for w in words),
+            max(w.right for w in words) + 1,
+            max(w.bottom for w in words),
+        )
+        request = location_input.PickRequest(pages, 1, box, (width, height), None, ((width, height),))
+        return pick_resolve.pick(ps.APP.docs[0], request, ps.APP.location_service.context())
+
+    def below_text(self, style, between):
+        """Build a document whose biblatex bibliography in style follows BODY_TEXT on its page, with between in front of
+        the print command. Returns the page folder, the page's words from the top without its number, and that
+        command's line."""
+        if subprocess.run(["kpsewhich", "biblatex.sty"], capture_output=True, check=False).returncode:
+            pytest.skip("biblatex is not installed")
+        self.main.write_text(
+            "\\documentclass{article}\n\\usepackage[T1]{fontenc}\n"
+            "\\usepackage[style=%s,backend=biber]{biblatex}\\addbibresource{refs.bib}\n\\begin{document}\n"
+            "%s%s\\printbibliography\n\n\\end{document}\n" % (style, BODY_TEXT, between),
+            encoding="utf-8",
+        )
+        (self.src / "refs.bib").write_text(look_alikes(), encoding="utf-8")
+        built = ps.APP.build_requests.build_all(ps.APP.docs[0])
+        self.assertIsInstance(built, (BuildOk, BuildOkWithErrors))
+        pages = cur_pages(ps.APP.docs[0])
+        words = [w for w in pick_source.PageWordsCache().read(pages / "main.pdf", 1, None) if w.text != "1"]
+        command = self.main.read_text(encoding="utf-8").splitlines().index("\\printbibliography") + 1
+        return pages, sorted(words, key=lambda w: w.top + w.bottom), command
+
     def check(self, style):
         """Every entry's own lines, dragged whole, answer that entry or nothing; most of them answer."""
         pages = self.build(style)
         lines = (self.src / "refs.bib").read_text(encoding="utf-8").splitlines()
         right = 0
-        D = ps.APP.docs[0]
-        pdf = pages / "main.pdf"
-        size = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True, check=True).stdout
-        width, height = (float(v) for v in size.split("Page size:")[1].split()[0:3:2])
-        for block in self.drags(pdf):
+        for block in self.drags(pages / "main.pdf"):
             words = [word for row in block for word in row]
-            box = (
-                min(w.left for w in words) - 1,
-                min(w.top for w in words),
-                max(w.right for w in words) + 1,
-                max(w.bottom for w in words),
-            )
-            request = location_input.PickRequest(pages, 1, box, (width, height), None, ((width, height),))
-            got = pick_resolve.pick(D, request, ps.APP.location_service.context())
+            got = self.dragged(pages, words)
             if not isinstance(got, pick_resolve.Picked) or got.traced.via != "bib":
                 continue
             entry = " ".join(lines[got.traced.lo - 1 : got.traced.hi]).lower()
@@ -361,3 +394,32 @@ class RealBibliographies(Base):
         for style in ("numeric", "authoryear"):
             with self.subTest(style=style):
                 self.check(style)
+
+    @needs_tex("latexmk", "biber", "pdftoppm", "pdftotext", "synctex")
+    def test_an_undecided_drag_below_body_text_stays_on_the_print_command(self):
+        """The heading of a bibliography and all of its entries are no one entry. Where body text stands above them on the
+        page they are answered with the line that prints them and a warning, as on a page of their own, and not with all
+        of that text and a full score."""
+        for style, between in (("numeric-comp", "\n"), ("authoryear", "")):
+            pages, words, command = self.below_text(style, between)
+            heading = next(at for at, word in enumerate(words) if word.text == "References")
+            for name, held in (("heading", [words[heading]]), ("entries", words[heading + 1 :])):
+                with self.subTest(style=style, drag=name):
+                    body = location_http.pick_answer(self.dragged(pages, held))
+                    self.assertEqual((body["name"], body["lo"], body["hi"]), ("main.tex", command, command))
+                    self.assertEqual(body["score"], 0.0)
+                    self.assertTrue(body["warn"])
+
+    @needs_tex("latexmk", "biber", "pdftoppm", "pdftotext", "synctex")
+    def test_a_drag_over_body_and_bibliography_keeps_the_body(self):
+        """A drag that holds the last line of the text as well as the heading, or the entries too, is no drag on the
+        bibliography alone: its range holds that line of the text."""
+        pages, words, command = self.below_text("numeric-comp", "\n")
+        last = next(at for at, word in enumerate(words) if word.text == "More")
+        heading = next(at for at, word in enumerate(words) if word.text == "References")
+        for name, held in (("heading", words[last : heading + 1]), ("entries", words[last:])):
+            with self.subTest(drag=name):
+                body = location_http.pick_answer(self.dragged(pages, held))
+                self.assertEqual(body["name"], "main.tex")
+                self.assertLessEqual(body["lo"], command - 2)
+                self.assertGreaterEqual(body["hi"], command - 2)

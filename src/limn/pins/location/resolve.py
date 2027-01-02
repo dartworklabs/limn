@@ -412,8 +412,15 @@ def _stands(asked: Picked | PickRefusal, placed: "_Placed", known: BoxLines) -> 
     of the box (known, placed): where the record cannot tell which of its lines the box is on, an answer within those;
     where a macro's text is in the box, any, as the text may be its definition's; and one in another file, which writes
     what is printed at those lines. A refusal or a weak match does not, nor do lines of the same file that set nothing: the
-    end of an align, which SyncTeX names for each of its rows."""
+    end of an align, which SyncTeX names for each of its rows. A biblatex print command among the record's lines stands
+    however weak its match is: none of its entries' words are in the manuscript (bibliography_command)."""
     match asked, known:
+        case Picked(file=file, traced=Traced(raw_lo=lo, raw_hi=hi)), AmongLines() if (
+            file == placed.file.path
+            and placed.raw[0] <= lo <= hi <= placed.raw[1]
+            and bibliography_command(placed.lines, (lo, hi)) == (lo, hi)
+        ):
+            return True
         case Picked(file=file, traced=Traced(raw_lo=lo, raw_hi=hi)), _known if file == placed.file.path and all(
             map(is_bare, placed.lines[lo - 1 : hi])
         ):
