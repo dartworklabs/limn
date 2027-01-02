@@ -447,10 +447,12 @@ def _line_of_words(
 
 def lines_of_words(pdf: Path, page: int, name: str, held: Sequence["PageWord"]) -> tuple[int, int] | None:
     """The first and the last line of the input file name that SyncTeX names at the middles of the words a box holds
-    (held_words), WORDS_ASKED of them at most; None when it names no line of that file for one of them. A word of digits
-    alone, a page's number, is not asked beside others."""
-    words = _spread(_edge_words(held), WORDS_ASKED)
-    told = [hit for _, hit in each(lambda word: _at_middle(pdf, page, word), words)]
+    (held_words); None when it names no line of that file for one of them. WORDS_ASKED are asked at most, the highest, the
+    lowest, the first and the last read among them: what is beside a list is read before or after it."""
+    if not held:
+        return None
+    words = dict.fromkeys([*_highest_and_lowest(held), *_spread(held, WORDS_ASKED - 2)])
+    told = [hit for _, hit in each(lambda word: _at_middle(pdf, page, word), list(words))]
     lines = [hit[1] for hit in told if hit is not None and hit[0] == name]
     return (min(lines), max(lines)) if lines and len(lines) == len(told) else None
 

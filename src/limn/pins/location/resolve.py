@@ -570,11 +570,13 @@ def _print_command(
     lines: Sequence[str], synctex: tuple[int, int], printed: Callable[[], tuple[int, int] | None]
 ) -> tuple[int, int] | None:
     """The lines of the biblatex print command that a drag's points (synctex, the range they give of lines) belong to
-    (bibliography_command), or None. Where the range holds such a command beside other lines, a point of the box may only
-    have been in the blank above the list, which is the text's above it. Then the command still answers when the words of
+    (bibliography_command), or None. Where the range holds lines of such a command and others, a point of the box may only
+    have been in the blank beside the list, which is the text's there. Then the command still answers when the words of
     the box tell it and nothing else: printed asks SyncTeX for the lines of these."""
     command = bibliography_command(lines, synctex)
-    if command is not None or synctex[1] > len(lines) or not bibliography_commands(lines, synctex):
+    if command is not None or not any(
+        bibliography_command(lines, (number, number)) for number in range(synctex[0], synctex[1] + 1)
+    ):
         return command
     told = printed()
     return None if told is None else bibliography_command(lines, told)

@@ -342,16 +342,16 @@ class RealBibliographies(Base):
         request = location_input.PickRequest(pages, 1, box, (width, height), None, ((width, height),))
         return pick_resolve.pick(ps.APP.docs[0], request, ps.APP.location_service.context())
 
-    def below_text(self, style, between):
+    def below_text(self, style, between, option=""):
         """Build a document whose biblatex bibliography in style follows BODY_TEXT on its page, with between in front of
-        the print command. Returns the page folder, the page's words from the top without its number, and that
-        command's line."""
+        the print command and option behind it. Returns the page folder, the page's words from the top without its
+        number, and that command's line."""
         if subprocess.run(["kpsewhich", "biblatex.sty"], capture_output=True, check=False).returncode:
             pytest.skip("biblatex is not installed")
         self.main.write_text(
             "\\documentclass{article}\n\\usepackage[T1]{fontenc}\n"
             "\\usepackage[style=%s,backend=biber]{biblatex}\\addbibresource{refs.bib}\n\\begin{document}\n"
-            "%s%s\\printbibliography\n\n\\end{document}\n" % (style, BODY_TEXT, between),
+            "%s%s\\printbibliography%s\n\n\\end{document}\n" % (style, BODY_TEXT, between, option),
             encoding="utf-8",
         )
         (self.src / "refs.bib").write_text(look_alikes(), encoding="utf-8")
@@ -401,14 +401,21 @@ class RealBibliographies(Base):
         """The heading of a bibliography and all of its entries are no one entry. Where body text stands above them on the
         page they are answered with the line that prints them and a warning, as on a page of their own, and not with all
         of that text and a full score. A box drawn with some room above the heading, where SyncTeX names the text above
-        it, is on the heading too."""
-        for style, between in (("numeric-comp", "\n"), ("authoryear", "")):
-            pages, words, command = self.below_text(style, between)
+        it, is on the heading too, also where the command's option stands on a line of its own."""
+        below = "\n[title={References}]"
+        for style, between, option in (
+            ("numeric-comp", "\n", ""),
+            ("authoryear", "", ""),
+            ("numeric-comp", "\n", below),
+        ):
+            pages, words, command = self.below_text(style, between, option)
             heading = next(at for at, word in enumerate(words) if word.text == "References")
             title = words[heading]
             room = dataclasses.replace(title, top=(words[heading - 1].bottom + 2 * title.top) / 3)
+            above = pick_source.synctex_edit(pages / "main.pdf", 1, (room.left + room.right) / 2, room.top + 1)
+            self.assertLess(above[1], command, "the room is the text's")
             for name, held in (("heading", [title]), ("heading with room", [room]), ("entries", words[heading + 1 :])):
-                with self.subTest(style=style, drag=name):
+                with self.subTest(style=style, option=option, drag=name):
                     body = location_http.pick_answer(self.dragged(pages, held))
                     self.assertEqual((body["name"], body["lo"], body["hi"]), ("main.tex", command, command))
                     self.assertEqual(body["score"], 0.0)
