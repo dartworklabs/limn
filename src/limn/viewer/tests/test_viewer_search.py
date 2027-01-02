@@ -571,7 +571,8 @@ class SearchLogic(unittest.TestCase):
         wider of the two - or after it, over something far wider, with two formulas, with a sum, whose sign is as large
         as the text and hangs off it and makes no word with the limits beside it, with a fraction in the text's size, with
         one that starts the line and whose numerator has a superscript of its own, with its word spaces stretched nearly
-        as wide as its font, and with most of it in small capitals."""
+        as wide as its font, with most of it in small capitals, with a subscript drawn back under a slanted letter, with the
+        text behind the formula a little lower than the text before it, and with a line of its own under a letter."""
         whole = [72, 300, 700, 10]
         two = stacked("tide ", "2", "i", " at ", 72, 120, 700) + stacked("", "a", "b", " noon", 120, 300, 700)
         two[3]["hasEOL"] = False
@@ -607,6 +608,15 @@ class SearchLogic(unittest.TestCase):
             line_item("HE KEEPER READS", 77, 150, 700, 8, eol=False),
         ]
         capitals += stacked(" x", "2", "i", " too", 150, 180, 700)
+        slanted = stacked("ions N", "+", "a", " at noon", 72, 300, 700)
+        slanted[2]["transform"][4] -= 2
+        lower = stacked("the x", "2", "i", " of the tide", 72, 300, 700)
+        lower[-1]["transform"][5] -= 0.7
+        underlined = [
+            line_item("b", 72, 77, 700, 10),
+            line_item("_", 72, 77, 698, 10, eol=False),
+            line_item(" is the tide", 77, 300, 700, 10),
+        ]
         cases = {
             "over something far wider": (
                 stacked("half ", "a", "bcdefghij", " a tide", 72, 300, 700, 3.9, 3.5),
@@ -634,6 +644,9 @@ class SearchLogic(unittest.TestCase):
             "a superscript in a numerator": (scripted, "x2 y of the tide", whole),
             "stretched word spaces": (stretched, "the tide x2 i of it", whole),
             "small capitals": (capitals, "the keeper reads x2 i too", [72, 180, 700, 10]),
+            "a subscript drawn back": (slanted, "ions n+ a at noon", whole),
+            "text a little lower": (lower, "the x2 i of the tide", [72, 300, 699.3, 10]),
+            "an underlined letter": (underlined, "b _ is the tide", whole),
         }
         for name, (items, text, box) in cases.items():
             with self.subTest(name):
@@ -645,8 +658,8 @@ class SearchLogic(unittest.TestCase):
         beside it half a line lower, a sign further up or down than any script, two labels of a figure on one baseline
         or nearly on one, of one size or two, close to each other or not, a column of small text and a larger one beside
         it, a cell a gap away, and a line set the other way. So are the lines of small text beside a label in large type,
-        the numbers over two bars that touch, and a fraction in a table with the row under it. A word of letters from right
-        to left is left as PDF.js gave it."""
+        the numbers over two bars that touch, a label set lower than a line's text ever is, and a fraction in a table with the
+        row under it. A word of letters from right to left is left as PDF.js gave it."""
         reads = "\u05e7\u05d5\u05e8\u05d0"
         hebrew = [line_item(reads, 72, 100, 700, 10), line_item("2", 100, 103.5, 703.6, 7)]
         hebrew[0]["dir"] = "rtl"
@@ -708,6 +721,10 @@ class SearchLogic(unittest.TestCase):
                 line_item("\uac12\uc744 \uc7b0 \ub4a4\uc5d0", 103, 170, 706, 9),
                 line_item("\uacf3\uc744 \ub5a0\ub098", 103, 160, 695, 9),
             ],
+            "a label a little lower": [
+                line_item("so that", 72, 107, 700, 10),
+                line_item("E = mc", 108, 140, 698.5, 10),
+            ],
             "the numbers over two bars": [line_item("12", 72, 82, 700, 10), line_item("31", 81.5, 91.5, 705, 10)],
             "a fraction over the next row": [
                 line_item("1", 72, 75.5, 703.9, 7),
@@ -724,8 +741,9 @@ class SearchLogic(unittest.TestCase):
         """A row of a table is left in the pieces PDF.js and the gaps between the cells cut it into, where the gap is wider
         than the formula's small letters alone, or narrower than they are and wider than a word space, too, beside a cell in
         small type as well, and where PDF.js ends a line at the gap and where it does not, so that no phrase runs from cell
-        to cell. A number in the margin stays a piece of its own beside a line that
-        starts or ends with a fraction or starts with a sum, whose sign hangs off the baseline."""
+        to cell. A number in the margin, on either side, stays a piece of its own with its own size beside a line that
+        starts or ends with a fraction or starts with a sum, whose sign hangs off the baseline, and keeps no line that
+        ends in text from being put together."""
         row = [
             *stacked("q", "2", "i", "", 72, 0, 700),
             *stacked("", "a", "b", " b", 120, 135, 700),
@@ -746,8 +764,10 @@ class SearchLogic(unittest.TestCase):
         for number in page[-1:0:-1]:
             if number["str"].isdigit() and number["transform"][0] == 6:
                 number["transform"] = [*number["transform"][:4], 500, number["transform"][5]]
-        numbers, hits = self.read(page, ["of the tide the tide is"])
-        self.assertEqual((numbers, len(hits[0])), (["1", "2", "3"], 1))
+        numbers, hits = self.read(page, ["a b of the tide the tide is", "so a b it is"])
+        self.assertEqual((numbers, [len(found) for found in hits]), (["1", "2", "3"], [1, 1]))
+        boxes = [box for text, _, box in self.pieces(page) if text in "123"]
+        self.assertEqual(boxes, [[500, 503, 700 - 14 * k, 6] for k in range(3)])
         page[0:0] = [
             line_item("P", 126, 136.5, 721.5, 10, eol=False),
             line_item("n", 136.5, 140, 718.5, 7),
@@ -789,17 +809,135 @@ class SearchLogic(unittest.TestCase):
     def test_two_cells_beside_one_that_is_two_rows_high_are_no_fraction(self):
         """A table may set one cell in the middle of two rows, and its neighbours stand over each other beside it as a
         numerator and a denominator do. PDF.js runs the one into the row it writes it next to. The other one is no part of
-        that line where it holds a word or a number of three digits, whichever side it stands on."""
-        for upper, lower in (("noon", "dusk"), ("104", "208")):
-            for side in ("behind", "before"):
-                tall, left = (72, 96) if side == "behind" else (96, 72)
-                rows = [line_item(upper, left, left + 20, 700, 10), line_item(lower, left, left + 20, 688, 10)]
-                middle = line_item("tide", tall, tall + 20, 694, 10)
-                items = [middle, *rows] if side == "behind" else [*rows, middle]
-                items[0 if side == "behind" else 1]["hasEOL"] = False
-                alone = lower if side == "behind" else upper
-                with self.subTest(upper=upper, side=side):
-                    self.assertIn(alone, [text for text, _, _ in self.pieces(items)])
+        that line where it stands as far off as a table's next row does, whatever the two hold, nor in a table set wider
+        where it holds a word or a number of three digits, a decimal too, whichever side it stands on."""
+        cells = ((12, "1", "2"), (12, "12", "34"), (10, "12", "34"))
+        cells += tuple((14.5, *pair) for pair in (("noon", "dusk"), ("104", "208"), ("57.1", "47.9")))
+        for (pitch, upper, lower), side in itertools.product(cells, ("behind", "before")):
+            tall, left = (72, 106) if side == "behind" else (96, 72)
+            rows = [line_item(text, left, left + 20, 700 - pitch * k, 10) for k, text in enumerate((upper, lower))]
+            middle = line_item("harbour", tall, tall + 30, 700 - pitch / 2, 10)
+            items = [middle, *rows] if side == "behind" else [*rows, middle]
+            items[0 if side == "behind" else 1]["hasEOL"] = False
+            alone = lower if side == "behind" else upper
+            with self.subTest(upper=upper, pitch=pitch, side=side):
+                self.assertIn(alone, [text for text, _, _ in self.pieces(items)])
+
+    def test_the_rows_of_a_matrix_in_a_line_are_no_fraction(self):
+        """A matrix between two stretches of text stands as a fraction as large as the text does, but for its rows, which
+        are as near to each other as two lines. Its columns are no wider apart than words, and a phrase from the end of
+        one row to the start of the next is none."""
+        line = [
+            line_item("the map (", 72, 117, 700, 10, eol=False),
+            *(line_item(sign, x, x + 5, 706.2, 10, eol=x > 120) for sign, x in (("1", 117), ("0", 127))),
+            *(line_item(sign, x, x + 5, 693.8, 10, eol=False) for sign, x in (("0", 117), ("1", 127))),
+            line_item(") is kept", 132, 300, 700, 10),
+        ]
+        self.assertEqual(self.read(line, ["1 0 0 1", "10 01", ") is kept"])[1], [[], [], [[") is kept"]]])
+
+    def test_a_cells_second_line_is_no_numerator_of_the_cell_under_its_gap(self):
+        """A cell of two lines stands in the middle of its row, so its first line is as far above the row's text as a
+        numerator, and what PDF.js writes next starts under it and to its left, as a wider denominator does. The gap
+        before the cell is measured to the cell all the same, for it holds a word, or a number, in the text's size."""
+        for first in ("run", "104"):
+            head = [
+                line_item("Sensor", 80, 113, 700, 12, eol=False),
+                line_item(first, 124, 141.5, 708, 12),
+                line_item("mean", 119.5, 146.8, 700, 12, eol=False),
+                line_item("unit", 158.7, 179.5, 700, 12),
+            ]
+            with self.subTest(first):
+                self.assertEqual(self.read(head, ["sensor " + first])[1], [[]])
+
+    def test_a_rows_number_takes_up_no_denominator_of_the_row_above(self):
+        """A table numbers its rows, and the formula beside each number is a fraction as large as the text. PDF.js runs the
+        number into the row of the numerator, and the denominator of the formula above stands just over that, where a
+        numerator of it might, but to the right of the number: it is no part of this row."""
+        table = []
+        for k, (over, under, wide) in enumerate((("m", "n", 9), ("xy", "m + n", 27), ("w", "z", 7))):
+            y, middle = 655 - 18 * k, 183 + wide / 2
+            table.append(line_item(str(k + 1), 160, 165, y, 10, eol=False))
+            table += [
+                line_item(text, middle - width / 2, middle + width / 2, y + up, 10)
+                for text, width, up in ((over, 5.3 * len(over), 6.7), (under, 5.4 * len(under), -6.8))
+            ]
+        self.assertEqual(self.read(table, ["n 2", "n xy", "2 xy"])[1], [[], [], []])
+
+    def test_a_part_is_measured_with_all_that_was_put_together_with_it(self):
+        """What goes on with a line stands right of all its text, behind the formula too. And a line in small type, itself
+        put together from a letter with two scripts and the words around it, is a part of larger text beside it only where
+        all of it may be: its words together, its smallest letter, and its lowest and highest one. So may a row as large
+        as the text that holds a number behind a letter with two scripts. A letter as large as the text is no part of
+        smaller text it stands under."""
+        self.assertEqual(
+            [
+                text
+                for text, _, _ in self.pieces(
+                    [*stacked("the x", "2", "i", " of the tide", 72, 300, 700), line_item("3", 150, 153.5, 694, 7)]
+                )
+            ],
+            ["the x2 i of the tide", "3"],
+        )
+        small = [
+            line_item("tides x", 72, 97, 704, 7, eol=False),
+            line_item("2", 97, 99.5, 706.5, 5),
+            line_item("i", 97, 99.5, 702.5, 5, eol=False),
+            line_item(" noon", 99.5, 115, 704, 7),
+        ]
+        cases = {
+            "words": ([*small, line_item("height", 117, 147, 700, 10)], ["tides x2 i noon", "height"]),
+            "its smallest letter": (
+                [
+                    line_item("sun x", 72, 97, 705, 10),
+                    line_item("i", 97, 99.5, 703, 5),
+                    line_item("T", 101, 115, 700, 20),
+                ],
+                ["sun x i", "t"],
+            ),
+            "its lowest letter": (
+                [
+                    line_item("sun x", 72, 92, 694, 7),
+                    line_item("i", 92, 94.5, 691.9, 5),
+                    line_item("tide", 95, 115, 700, 10),
+                ],
+                ["sun x i", "tide"],
+            ),
+            "its highest letter": (
+                [
+                    line_item("sun x", 72, 92, 707, 7),
+                    line_item("i", 92, 94.5, 709.5, 5),
+                    line_item("tide", 95, 115, 700, 10),
+                ],
+                ["sun x i", "tide"],
+            ),
+            "its number": (
+                [
+                    *stacked("x", "2", "i", " + 104", 72, 108, 704),
+                    line_item("b", 88, 91.5, 695, 7, eol=False),
+                    line_item(" tide", 108, 130, 700, 10),
+                ],
+                ["x2 i + 104", "b", " tide"],
+            ),
+            "a larger letter": (
+                [
+                    line_item("x", 72, 75.5, 700, 7, eol=False),
+                    line_item("2", 75.5, 80, 702.5, 5),
+                    line_item("E", 76, 83, 698, 10),
+                ],
+                ["x2", "e"],
+            ),
+            "a sign between a part and the text": (
+                [
+                    line_item("2", 81, 84, 703.9, 7),
+                    line_item("b", 75, 78, 696.5, 7),
+                    line_item("tide", 84, 105, 700, 10),
+                ],
+                ["2", "b tide"],
+            ),
+        }
+        for name, (items, texts) in cases.items():
+            with self.subTest(name):
+                self.assertEqual([text for text, _, _ in self.pieces(items)], texts)
 
     def test_scripts_a_cell_away_from_the_text_before_them_are_no_part_of_its_line(self):
         """A numerator may stand far from the text before it, in the middle of a wider denominator, which then starts
@@ -855,6 +993,12 @@ class SearchLogic(unittest.TestCase):
         self.assertEqual(self.read([*line, last], ["tide and ends"])[1], [[["tide and", "ends"]]])
         cells = [line_item("height", 72, 102, 700, 10), line_item("of the tide and", 200, 300, 700, 10)]
         self.assertEqual(self.read([*cells, last], ["tide and ends"])[1], [[]])
+        # A line elsewhere on the page that ends where a figure's label starts makes no line with it.
+        labels = [
+            line_item(*label, 10)
+            for label in (("the height", 72, 300, 700), ("noon", 305, 345, 500), ("dusk", 150, 200, 488))
+        ]
+        self.assertEqual(self.read(labels, ["noon dusk"])[1], [[]])
 
     def test_a_page_of_signs_without_end_is_read(self):
         """A drawing may set more small signs in a row than a call takes arguments, and a letter behind them all. It may
@@ -1503,7 +1647,8 @@ class SearchLogic(unittest.TestCase):
     def test_a_line_of_formulas_past_the_edge_moves_no_edge_of_text_set_flush_left(self):
         """TeX runs a line of formulas over the column's edge where it finds no place to break it. The words of the text
         set flush left around it still wrap at the edge its lines of words show, and where no such line shows one the
-        text is not read on."""
+        text is not read on. A line of formulas itself is held to the edge of its like: where another one goes further
+        and the next word had room, a new paragraph as easily begins."""
         text = "the keepers read the gauges twice a day and wrote"
         pair = [line_item(text, 72, 470, 615, 10), line_item("harbour log for the tide", 72, 250, 602.5, 10)]
         body = [line_item(text, 72, 500, 640, 10), line_item("in the ledger what they had", 72, 420, 627.5, 10)]
@@ -1514,11 +1659,14 @@ class SearchLogic(unittest.TestCase):
             for item in stacked("harbour log of x", "2", "i", " as they wrote", 72, end, 640 - 12.5 * k)
         ]
         whole = line_item(text, 72, 530, 560, 10)
+        after = [line_item("harbour log for the tide", 72, 250, 627.5, 10)]
         for name, page, want in (
             ("control", body + pair, 1),
             ("a line of formulas", body + pair + over, 1),
             ("a line of words", [*body, *pair, whole], 0),
             ("nothing but formulas", formulas, 0),
+            ("a line of formulas that stops short", body + formulas[:4] + after + over, 0),
+            ("a line of formulas at the edge", body + formulas[:4] + after, 1),
         ):
             with self.subTest(name):
                 self.assertEqual(len(self.read(page, ["wrote harbour"])[1][0]), want)
@@ -1635,7 +1783,7 @@ class SearchLogic(unittest.TestCase):
     def test_a_line_read_from_the_right_runs_on_into_the_next_one(self):
         """A paragraph of two lines of Hebrew, and an item's second line under its text: each reaches the left edge or
         starts at the right one as an English line does at the other side. A line that starts further in, and one below a
-        line that ends short, begins something else."""
+        line that ends short, begins something else. The page's letters alone tell from which side it is read."""
         first, second = "\u05d0\u05d1\u05d2 \u05d3\u05d4\u05d5", "\u05d6\u05d7\u05d8 \u05d9\u05db\u05dc"
         query = "\u05d3\u05d4\u05d5 \u05d6\u05d7\u05d8"
         for case, (one, two), want in (
@@ -1647,6 +1795,9 @@ class SearchLogic(unittest.TestCase):
         ):
             with self.subTest(case=case):
                 self.assertEqual(self.counts([(first, *one, 700), (second, *two, 686)], [query]), {query: want})
+        # The spaces between the signs of a formula are no letters of a page that is read from the left.
+        page = [(first, 72, 500, 700), (second, 300, 500, 686), ("x y z u v w p q r s", 72, 300, 500)]
+        self.assertEqual(self.counts(page, [query]), {query: 1})
 
     def test_a_word_set_wide_is_found_where_a_kern_brings_two_of_its_letters_together(self):
         """A pair among single letters is part of the word; where pairs are many, or the letters few enough to be words

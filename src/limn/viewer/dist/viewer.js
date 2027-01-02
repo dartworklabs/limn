@@ -10026,6 +10026,7 @@ function searchLines(items) {
       parts = [],
       isOpen = false,
       pieceBox = null,
+      rows = [],
       unspaced = { size: 0, wide: 0 },
       spacedWide = 0;
     const end = (margin = false) => {
@@ -10040,6 +10041,7 @@ function searchLines(items) {
           plain: !margin,
           margin,
           ...(torn && { torn }),
+          ...(rows.length > 1 && { rows }),
           box:
             pieceBox && pieceBox.ok
               ? {
@@ -10056,6 +10058,7 @@ function searchLines(items) {
       parts = [];
       isOpen = false;
       pieceBox = null;
+      rows = [];
       unspaced = { size: 0, wide: 0 };
       spacedWide = 0;
     };
@@ -10099,9 +10102,19 @@ function searchLines(items) {
             pieceBox.size = Math.max(pieceBox.size, rowItem.size);
           }
         }
+        const { x: x0, y, size, ang } = rowItem,
+          x1 = x0 + rowItem.w,
+          last = rows.at(-1);
+        if (!last || rowItem.joint || x0 - last.x1 > last.size) rows.push({ x0, x1, y, size, ang, from: raw.length });
+        else
+          Object.assign(last, {
+            x0: Math.min(last.x0, x0),
+            x1: Math.max(last.x1, x1),
+            size: Math.max(last.size, size),
+          });
       }
       if (rowItem.it.str) {
-        parts.push({ i: rowItem.i, from: raw.length, ...(rowItem.joint && { joint: true }) });
+        parts.push({ i: rowItem.i, from: raw.length, ...(rowItem.joint && rows.length > 1 && { joint: true }) });
         raw += rowItem.it.str;
         isOpen = /\S$/.test(rowItem.it.str);
       }
@@ -10128,7 +10141,7 @@ function searchStretches({ t: text, at, parts }) {
   return starts.map((start, index) => [start, starts[index + 1] ?? text.length]);
 }
 const SEARCH_WORDS = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]{2}|\p{L}{3,}/gu;
-const SEARCH_DIGITS = /\p{N}{3}/u;
+const SEARCH_DIGITS = /\p{N}(?:[.,]?\p{N}){2}/u;
 const SEARCH_STACK = Object.freeze({
   UP: 0.8,
   TOP: 0.88,
@@ -10139,6 +10152,8 @@ const SEARCH_STACK = Object.freeze({
   BACK: 0.25,
   SPACE: 0.25,
   WORD: 0.64,
+  CLOSE: 0.95,
+  PITCH: 1.33,
   ROW: 20,
 });
 function searchStand(row) {
@@ -10150,7 +10165,6 @@ function searchStand(row) {
       .join(''),
     widths = new Map(),
     levels = [];
-  if (!inked.length) return null;
   const [first] = inked;
   let largest = 0;
   for (const { ok, ang, size: itemSize, w: width, it: item } of inked) {
@@ -10201,12 +10215,12 @@ function searchStand(row) {
     const isText = rowItem.size >= SEARCH_STACK.NEAR * size && Math.abs(rowItem.y - y) <= step,
       gap = rowItem.x - stand.end;
     if (isText && stand.behind) {
-      stand.gaps.push({ gap: stand.behind.x - stand.behind.end, size: stand.behind.size });
+      stand.gaps.push({ gap: stand.behind.item.x - stand.behind.end, size: stand.behind.size });
       stand.behind = null;
     }
     if (font && isText && stand.to === -Infinity) stand.lead = stand.end;
     else if (!isText && stand.to > -Infinity && !stand.tail && rowItem !== number)
-      stand.behind = { x: rowItem.x, end: stand.end, size: font };
+      stand.behind = { item: rowItem, end: stand.end, size: font };
     else if (font && gap > 0 && rowItem !== number) {
       const widest = stand.gaps.at(-1);
       if (widest?.size === font) widest.gap = Math.max(widest.gap, gap);
@@ -10251,9 +10265,14 @@ function searchStacks(written) {
     printed = [];
   stands.forEach((stand, index) => {
     if (!stand?.behind) return;
-    const { x, end, size } = stand.behind,
-      below = stands[index + 1];
-    stand.gaps.push({ gap: (below && below.head < x && below.end > x ? below.head : x) - end, size });
+    const { item, end, size } = stand.behind,
+      below = stands[index + 1],
+      raised = searchStand(rows[index].slice(rows[index].indexOf(item))),
+      isNumerator = item.size < SEARCH_STACK.NEAR * stand.size || !(raised?.words || raised?.hasDigits);
+    stand.gaps.push({
+      gap: (isNumerator && below && below.head < item.x && below.end > item.x ? below.head : item.x) - end,
+      size,
+    });
   });
   const isTorn = ({ gaps, lead, from }, size, end = -Infinity) =>
     gaps.some((one) => one.gap > (one.size < SEARCH_STACK.NEAR * size ? SEARCH_STACK.WORD : 1) * size) ||
@@ -10274,11 +10293,16 @@ function searchStacks(written) {
   };
   const isStacked = (next, before, size) =>
     next.head < before.end - SEARCH_STACK.BACK * size;
+  const isNextRow = ({ last }, { first }, size) =>
+    Math.min(last.size, first.size) >= SEARCH_STACK.NEAR * size &&
+    last.y - first.y > SEARCH_STACK.CLOSE * size &&
+    last.y - first.y < SEARCH_STACK.PITCH * size;
   const goesOn = (line, next) => {
     if (!line || line.ang !== next.ang || next.head < line.to - SEARCH_STACK.BACK * line.size) return false;
     const isText = searchIsLevel(line, next),
       size = Math.max(line.size, next.size);
     if (!isText && !searchIsPart(next, line, isStacked(next, line, size))) return false;
+    if (isStacked(next, line, size) && isNextRow(line, next, size)) return false;
     if (
       next.head - line.end > SEARCH_STACK.WORD * size ||
       isTorn(line, size) ||
@@ -10294,7 +10318,7 @@ function searchStacks(written) {
     extend(line, next);
     line.last = next.last;
     if (isText) line.to = Math.max(line.to, next.to);
-    line.tail = isText ? next.tail : stack;
+    line.tail = next.tail;
     return true;
   };
   const takesUp = (next, part) => {
@@ -10302,7 +10326,8 @@ function searchStacks(written) {
       part.ang !== next.ang ||
       part.end > next.from + SEARCH_STACK.BACK * next.size ||
       part.head >= (next.lead ?? next.from) + SEARCH_STACK.BACK * next.size ||
-      !searchIsPart(part, next, isStacked(next, part, next.size))
+      !searchIsPart(part, next, isStacked(next, part, next.size)) ||
+      isNextRow(part, next, next.size)
     )
       return false;
     if (
@@ -10620,14 +10645,15 @@ function searchRagged(lines, index) {
         ? [{ x1: other.box.x1, isMended: searchIsMended(other) }]
         : [],
     ),
-    edge = peers.reduce((most, { x1, isMended }) => (isMended ? most : Math.max(most, x1)), -Infinity),
+    isMended = searchIsMended(line),
+    edge = peers.reduce((most, peer) => (peer.isMended && !isMended ? most : Math.max(most, peer.x1)), -Infinity),
     word = Math.min(
       ((nextBox.x1 - nextBox.x0) * text.split(' ')[0].length) / text.length,
       SEARCH_RAGGED.WIDTH * box.size,
     );
   if (
     peers.length < SEARCH_RAGGED.LINES ||
-    edge === -Infinity ||
+    peers.every((peer) => peer.isMended) ||
     box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge
   )
     return false;
@@ -10652,8 +10678,8 @@ function searchRagged(lines, index) {
   if (nextBox.x1 - right > SEARCH_EDGE_POINTS) return false;
   return pairs >= SEARCH_RAGGED.PAIRS;
 }
-function searchIsMended({ parts }) {
-  return parts.some((part) => part.joint);
+function searchIsMended({ rows }) {
+  return !!rows;
 }
 function searchHeads(lines) {
   const heads = [];
@@ -10741,7 +10767,7 @@ function searchFlow(lines) {
   const indexes = lines.map((_, index) => index),
     text = indexes.filter((index) => !lines[index].margin),
     order = [...text, ...indexes.filter((index) => lines[index].margin)],
-    letters = text.map((index) => lines[index].t).join(''),
+    letters = text.map((index) => lines[index].t.replace(/\s+/g, '')).join(''),
     leftward = (letters.match(/[\p{Script=Hebrew}\p{Script=Arabic}]/gu) ?? []).length * 2 > letters.length,
     page = text.map((index) => {
       const { box } = lines[index];
@@ -12480,11 +12506,11 @@ let touched = 0;
 function pageRows(page) {
   const rows = [],
     lines = [],
+    starts = [],
     places = [];
   const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = page.vt;
-  page.lines.forEach((line, index) => {
-    const { box } = line;
-    if (!box || !(box.x1 > box.x0)) return;
+  const add = (index, box, from, printed) => {
+    if (!(box.x1 > box.x0)) return;
     const angle = (box.ang * Math.PI) / 180;
     const shown = (along, up) => {
       const x = along * Math.cos(angle) - up * Math.sin(angle),
@@ -12498,13 +12524,9 @@ function pageRows(page) {
     const runX = (endX - startX) / length,
       runY = (endY - startY) / length;
     const [topX, topY] = shown(box.x1, box.y + box.size);
-    const letters = searchLetters(page, index);
     rows.push({
-      text: line.t,
-      printed: line.at
-        .slice(0, line.t.length)
-        .map((place) => letters[place] ?? ' ')
-        .join(''),
+      text: page.lines[index].t.slice(from, from + printed.length),
+      printed,
       left: startX * runX + startY * runY,
       right: endX * runX + endY * runY,
       base: startY * runX - startX * runY,
@@ -12512,31 +12534,50 @@ function pageRows(page) {
       turn: Math.round((Math.atan2(-runY, runX) * 180) / Math.PI) || 0,
     });
     lines.push(index);
+    starts.push(from);
     places.push({
       left: Math.min(startX, endX, topX),
       right: Math.max(startX, endX, topX),
       top: Math.min(startY, endY, topY),
       bottom: Math.max(startY, endY, topY),
     });
+  };
+  page.lines.forEach((line, index) => {
+    if (!line.box) return;
+    const letters = searchLetters(page, index),
+      printed = line.at.slice(0, line.t.length).map((place) => letters[place] ?? ' ');
+    let from = 0;
+    (line.rows ?? [line.box]).forEach((box, row, { length }) => {
+      const next = line.rows?.[row + 1]?.from ?? Infinity;
+      let to = row + 1 < length ? from : printed.length;
+      while (to < printed.length && line.at[to] < next) to++;
+      add(index, box, from, printed.slice(from, to).join(''));
+      from = to;
+    });
   });
-  return { rows, lines, places };
+  return { rows, lines, starts, places };
 }
 
-function pageMentions(page, { rows, lines }) {
+function pageMentions(
+  page,
+  { rows, lines, starts },
+) {
   const printed = page.flow.t.split('');
   rows.forEach((row, index) => {
-    const { at, cut, n: length } = page.flow.rows[lines[index]];
-    for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
+    const { at, cut, n: length } = page.flow.rows[lines[index]],
+      from = starts[index] - cut;
+    for (let i = Math.max(0, from); i < Math.min(length, from + row.printed.length); i++)
+      printed[at + i] = row.printed[i - from];
   });
   return mentionsIn(page.flow.t, printed.join(''));
 }
 
 function pageReferences(page, number) {
-  const { rows, lines, places } = pageRows(page);
+  const { rows, lines, starts, places } = pageRows(page);
   const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
-  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
+  const labelled = new Map(targets.map((target) => [lines[target.row], starts[target.row] + target.end]));
   let line = 0;
-  const mentions = pageMentions(page, { rows, lines }).flatMap((mention) => {
+  const mentions = pageMentions(page, { rows, lines, starts }).flatMap((mention) => {
     while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
     const { at, cut, n: length } = page.flow.rows[line];
     const from = Math.max(mention.from, at) - at + cut,
@@ -13600,28 +13641,10 @@ function passageLines(page) {
       return box;
     }
     const fontSize = (line.box.size * Math.hypot(page.vt[0], page.vt[1])) / page.h;
-    const [, top, , height] = stacked ? glyph(textUnit(page, line, units)) : bounds;
-    return { index, raw, units, runs, bounds, centre: top + height / 2, fontSize, glyph };
+    return { index, raw, units, runs, bounds, centre: bounds[1] + bounds[3] / 2, fontSize, glyph };
   });
   passagePages.set(page, lines);
   return lines;
-}
-
-function textUnit(page, { box, parts, at }, units) {
-  const text = parts.find((part) => {
-    const item = page.items[part.i],
-      { transform: matrix } = item,
-      baseline = (matrix[5] * matrix[0] - matrix[4] * matrix[1]) / Math.hypot(matrix[0], matrix[1]);
-    return (
-      item.str.trim() && box && Math.abs(baseline - box.y) < 0.01 && Math.abs(searchHeight(matrix) - box.size) < 0.01
-    );
-  });
-  return text
-    ? Math.max(
-        0,
-        units.findIndex((place) => at[place] >= text.from),
-      )
-    : 0;
 }
 
 function clusterAt(line, { from, to }, x, after = false) {

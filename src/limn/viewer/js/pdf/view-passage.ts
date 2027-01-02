@@ -87,31 +87,10 @@ function passageLines(page: SearchPage) {
       return box;
     }
     const fontSize = (line.box.size * Math.hypot(page.vt[0], page.vt[1])) / page.h;
-    const [, top, , height] = stacked ? glyph(textUnit(page, line, units)) : bounds;
-    return { index, raw, units, runs, bounds, centre: top + height / 2, fontSize, glyph };
+    return { index, raw, units, runs, bounds, centre: bounds[1] + bounds[3] / 2, fontSize, glyph };
   });
   passagePages.set(page, lines);
   return lines;
-}
-
-// The first unit of a line put together from several rows that stands on the baseline of the line's text, in its size: a
-// formula reaches further over the text than under it or the other way, and the line's centre is its text's. The first of
-// all where there is none.
-function textUnit(page: SearchPage, { box, parts, at }: SearchPage['lines'][number], units: number[]) {
-  const text = parts.find((part) => {
-    const item = page.items[part.i],
-      { transform: matrix } = item,
-      baseline = (matrix[5] * matrix[0] - matrix[4] * matrix[1]) / Math.hypot(matrix[0], matrix[1]);
-    return (
-      item.str.trim() && box && Math.abs(baseline - box.y) < 0.01 && Math.abs(searchHeight(matrix) - box.size) < 0.01
-    );
-  });
-  return text
-    ? Math.max(
-        0,
-        units.findIndex((place) => at[place] >= text.from),
-      )
-    : 0;
 }
 
 // The first printed cluster of a stretch whose centre is at or beyond the requested horizontal position, or its end.

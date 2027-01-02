@@ -66,16 +66,18 @@ const REST = 250, // ms without a press, a key or a scroll before the next page 
 const INDEXES = new WeakMap<PdfDocument, ReferenceIndex>();
 let touched = 0;
 
-/** The upright and turned rows of a read page as the caption rules take them, with each row's line and its rectangle on
- * the page. The rules see a turned row in its own direction. */
+/** The upright and turned rows of a read page as the caption rules take them, with each row's line, where it starts in
+ * the line's text and its rectangle on the page. The rules see a turned row in its own direction, and a line that was put
+ * together from several (searchStacks) as those: an equation's denominator stands nearer to the number under it than its
+ * baseline does, and a wide equation is no line of text that shows where its column ends. */
 function pageRows(page: SearchPage) {
   const rows: PageRow[] = [],
     lines: number[] = [],
+    starts: number[] = [],
     places: Area[] = [];
   const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = page.vt;
-  page.lines.forEach((line, index) => {
-    const { box } = line;
-    if (!box || !(box.x1 > box.x0)) return;
+  const add = (index: number, box: NonNullable<SearchPage['lines'][number]['box']>, from: number, printed: string) => {
+    if (!(box.x1 > box.x0)) return;
     const angle = (box.ang * Math.PI) / 180;
     const shown = (along: number, up: number) => {
       const x = along * Math.cos(angle) - up * Math.sin(angle),
@@ -89,13 +91,9 @@ function pageRows(page: SearchPage) {
     const runX = (endX - startX) / length,
       runY = (endY - startY) / length;
     const [topX, topY] = shown(box.x1, box.y + box.size);
-    const letters = searchLetters(page, index);
     rows.push({
-      text: line.t,
-      printed: line.at
-        .slice(0, line.t.length)
-        .map((place) => letters[place] ?? ' ')
-        .join(''),
+      text: page.lines[index].t.slice(from, from + printed.length),
+      printed,
       left: startX * runX + startY * runY,
       right: endX * runX + endY * runY,
       base: startY * runX - startX * runY,
@@ -103,33 +101,52 @@ function pageRows(page: SearchPage) {
       turn: Math.round((Math.atan2(-runY, runX) * 180) / Math.PI) || 0,
     });
     lines.push(index);
+    starts.push(from);
     places.push({
       left: Math.min(startX, endX, topX),
       right: Math.max(startX, endX, topX),
       top: Math.min(startY, endY, topY),
       bottom: Math.max(startY, endY, topY),
     });
+  };
+  page.lines.forEach((line, index) => {
+    if (!line.box) return;
+    const letters = searchLetters(page, index),
+      printed = line.at.slice(0, line.t.length).map((place) => letters[place] ?? ' ');
+    let from = 0;
+    (line.rows ?? [line.box]).forEach((box, row, { length }) => {
+      const next = line.rows?.[row + 1]?.from ?? Infinity;
+      let to = row + 1 < length ? from : printed.length;
+      while (to < printed.length && line.at[to] < next) to++;
+      add(index, box, from, printed.slice(from, to).join(''));
+      from = to;
+    });
   });
-  return { rows, lines, places };
+  return { rows, lines, starts, places };
 }
 
-/** The references that a page's text names, in order. `rows` and `lines` are those of pageRows. */
-function pageMentions(page: SearchPage, { rows, lines }: Pick<ReturnType<typeof pageRows>, 'rows' | 'lines'>) {
+/** The references that a page's text names, in order. `rows`, `lines` and `starts` are those of pageRows. */
+function pageMentions(
+  page: SearchPage,
+  { rows, lines, starts }: Pick<ReturnType<typeof pageRows>, 'rows' | 'lines' | 'starts'>,
+) {
   const printed = page.flow.t.split('');
   rows.forEach((row, index) => {
-    const { at, cut, n: length } = page.flow.rows[lines[index]];
-    for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
+    const { at, cut, n: length } = page.flow.rows[lines[index]],
+      from = starts[index] - cut;
+    for (let i = Math.max(0, from); i < Math.min(length, from + row.printed.length); i++)
+      printed[at + i] = row.printed[i - from];
   });
   return mentionsIn(page.flow.t, printed.join(''));
 }
 
 /** The captions, equation numbers and references of a read page. A caption's own label is no reference. */
 function pageReferences(page: SearchPage, number: number): PageReferences {
-  const { rows, lines, places } = pageRows(page);
+  const { rows, lines, starts, places } = pageRows(page);
   const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
-  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
+  const labelled = new Map(targets.map((target) => [lines[target.row], starts[target.row] + target.end]));
   let line = 0;
-  const mentions = pageMentions(page, { rows, lines }).flatMap((mention) => {
+  const mentions = pageMentions(page, { rows, lines, starts }).flatMap((mention) => {
     while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
     // A reference broken over a line end is linked where its number stands.
     const { at, cut, n: length } = page.flow.rows[line];

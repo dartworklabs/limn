@@ -11,8 +11,8 @@ from helpers import run_node
 
 @pytest.fixture(scope="module")
 def passage():
-    """Exercise the viewer's actual line layout and cluster geometry with a fixed-width, five-point font advance, and the
-    two readers of the words under a link."""
+    """Exercise the viewer's actual line layout and cluster geometry with a fixed-width, five-point font advance, the two
+    readers of the words under a link, and what a page's text gives the rules for captions and references."""
     js = Path(__file__).resolve().parents[1] / "js"
     flow, selection, fold, names, references = helpers_js.module_texts(
         [
@@ -61,7 +61,13 @@ def passage():
         )
     source.extend(
         module[fn.start : fn.end]
-        for module, name in ((names, "wordsIn"), (references, "flowUnder"))
+        for module, name in (
+            (names, "wordsIn"),
+            (references, "flowUnder"),
+            (references, "pageRows"),
+            (references, "pageMentions"),
+            (references, "pageReferences"),
+        )
         for fn in helpers_js.top_level_functions(module)
         if fn.name == name
     )
@@ -552,9 +558,9 @@ def test_a_press_on_a_paragraph_that_starts_and_ends_with_a_fraction_takes_it_al
 
 
 def test_a_drag_goes_from_paragraph_to_paragraph_over_lines_with_tall_formulas(passage):
-    """The pitch of a paragraph's lines and the size of their text tell where the next paragraph goes on. A line whose
-    formula reaches further up than down stands where its text does, whether the formula is behind the text or starts the
-    line, and one whose scripts are more letters than its text has the text's size."""
+    """The pitch of a paragraph's lines and the size of their text tell where the next paragraph goes on. It does after a
+    line whose formula reaches further up than down, whether the formula is behind the text or starts the line, and after
+    one whose scripts are more letters than its text, for that has the text's size."""
     result = passage("""(() => {
       const script = (str, x, y, eol) => ({...run(str, x, y, eol), transform: [7, 0, 0, 7, x, y], width: 3.5 * str.length});
       const quote = (...items) => {
@@ -622,3 +628,31 @@ def test_a_page_is_read_for_drags_up_to_its_limit_and_for_the_search_beyond_it(p
         read(long(65536), true), read(long(65537), true), read(long(65537), false)]);
     })()""")
     assert result == [8192, "RangeError", 8193, 1, "RangeError", 1]
+
+
+def test_the_number_under_an_equation_with_a_fraction_is_that_equations(passage):
+    """The rules for captions and equation numbers take a printed line put together from several as the rows PDF.js gives:
+    an equation with a fraction that reaches over its number, which then stands under it, is still the equation beside
+    that number, and "Eq. (3)" in the text a reference to it. So it is in a line that holds a fraction of its own before
+    the name, whose box lies on the name."""
+    rules = Path(__file__).resolve().parents[1] / "js" / "pdf"
+    caption, mention = (json.dumps((rules / name).as_uri()) for name in ("rules-caption.ts", "rules-mention.ts"))
+    result = passage(
+        "Promise.all([import("
+        + caption
+        + "), import("
+        + mention
+        + """)]).then(([{targetsOn}, {mentionsIn}]) => {
+      Object.assign(globalThis, {targetsOn, mentionsIn});
+      const text = y => run('the keepers read the gauge of the harbour twice a day and wr', 10, y);
+      const fraction = (x, y) => [run('a', x, y + 6.8), run('b', x, y - 6.8, false)];
+      const p = {...page(text(280), text(268), text(256), run('x = ', 60, 230, false), ...fraction(80, 230),
+        run(' + y + z + w + x + y + z + w + x + y + z', 85, 230), run('(3)', 295, 212),
+        run('which at ', 10, 190, false), ...fraction(55, 190), run(' is in Eq. (3) of the day', 60, 190), text(176)),
+        vt: [1, 0, 0, -1, 0, 300], w: 320, h: 300};
+      const {targets, mentions} = pageReferences(p, 1);
+      return [p.lines.length, targets.map(({kind, label}) => [kind, label]),
+        mentions.map(({kind, labels, box}) => [kind, labels, box.map((side, k) => Math.round(side * [320, 300][k % 2]))])];
+    })"""
+    )
+    assert result == [7, [["equation", "3"]], [["equation", ["3"], [95, 102, 35, 10]]]]

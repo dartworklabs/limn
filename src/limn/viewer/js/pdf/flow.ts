@@ -38,12 +38,13 @@ import { pageSelection } from './state-seams.ts';
 // is wider than the font's size, as a jump ahead is: LuaLaTeX writes such text from right to left, and a word may be
 // several items; a line LibreOffice wrote from its left end is taken from its right one first (searchReading). A line's
 // number in the margin (searchNumbers) is always a piece of its own, marked margin, and does not count as a piece of
-// its line. Each piece is {t, at, parts, end, plain, margin, hang, torn, box}: its text folded (searchFold: at maps into the
-// piece's unfolded text), per item with text the item's index i, where its text starts in the unfolded piece (from) and
-// whether PDF.js had ended the line before it (joint), the last character of its own text (end: a line-final hyphen is
+// its line. Each piece is {t, at, parts, end, plain, margin, hang, torn, rows, box}: its text folded (searchFold: at maps
+// into the piece's unfolded text), per item with text the item's index i, where its text starts in the unfolded piece
+// (from) and whether PDF.js had ended the line before it (joint), the last character of its own text (end: a line-final hyphen is
 // told from a dash by it), whether its line is in one piece, whether it is the line's number, whether it is the text
 // after a list's mark that stands clear of it (hang: the next line may run on from it, though the line is not in one
-// piece), and where it stands in PDF units measured in its own direction - {x0, x1 along the line, y: across it, up
+// piece), for a piece put together from several rows each row's box and where its text starts (rows), and where it
+// stands in PDF units measured in its own direction - {x0, x1 along the line, y: across it, up
 // being +, size: font size, ang: the line's angle in whole degrees}, so a page set sideways reads as an upright one and
 // an italic made by slanting an upright font as its upright line (SLANT_MAX) - or null for text that is skewed further,
 // mirrored or of mixed directions. A piece of a line put together again stands on its text's baseline and has its text's
@@ -113,6 +114,7 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
       parts: SearchLine['parts'] = [],
       isOpen = false, // whether its text so far ends in a letter
       pieceBox: (SearchPieceBox & { ok: boolean }) | null = null,
+      rows: NonNullable<SearchLine['rows']> = [], // and the rows it is put together from
       unspaced = { size: 0, wide: 0 }, // the piece's Chinese or Japanese letters
       spacedWide = 0; // and how wide its others are together
     const end = (margin = false) => {
@@ -127,6 +129,7 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
           plain: !margin,
           margin,
           ...(torn && { torn }),
+          ...(rows.length > 1 && { rows }),
           box:
             pieceBox && pieceBox.ok
               ? {
@@ -144,6 +147,7 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
       parts = [];
       isOpen = false;
       pieceBox = null;
+      rows = [];
       unspaced = { size: 0, wide: 0 };
       spacedWide = 0;
     };
@@ -191,9 +195,20 @@ function searchLines(items: PdfTextItem[]): SearchLine[] {
             pieceBox.size = Math.max(pieceBox.size, rowItem.size);
           }
         }
+        const { x: x0, y, size, ang } = rowItem,
+          x1 = x0 + rowItem.w,
+          last = rows.at(-1);
+        // Behind a short script the gap to the text may be wider than the script is high, as it is not behind the line's.
+        if (!last || rowItem.joint || x0 - last.x1 > last.size) rows.push({ x0, x1, y, size, ang, from: raw.length });
+        else
+          Object.assign(last, {
+            x0: Math.min(last.x0, x0),
+            x1: Math.max(last.x1, x1),
+            size: Math.max(last.size, size),
+          });
       }
       if (rowItem.it.str) {
-        parts.push({ i: rowItem.i, from: raw.length, ...(rowItem.joint && { joint: true }) });
+        parts.push({ i: rowItem.i, from: raw.length, ...(rowItem.joint && rows.length > 1 && { joint: true }) });
         raw += rowItem.it.str;
         isOpen = /\S$/.test(rowItem.it.str);
       }
@@ -224,9 +239,10 @@ function searchStretches({ t: text, at, parts }: SearchLine): [number, number][]
 }
 // What tells words and numbers from a formula's letters, which part of a formula holds none of or, in small type, one:
 // a table's cells stand one over the other beside a taller one as a fraction does, and so do two lines beside a large
-// number or a drop cap. Two Chinese, Japanese or Hangul letters are a word.
+// number or a drop cap. Two Chinese, Japanese or Hangul letters are a word, and three digits a number, with a decimal
+// point between them or none.
 const SEARCH_WORDS = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]{2}|\p{L}{3,}/gu;
-const SEARCH_DIGITS = /\p{N}{3}/u;
+const SEARCH_DIGITS = /\p{N}(?:[.,]?\p{N}){2}/u;
 // What puts the rows of one printed line back together (searchStacks), in the font size of its text. UP and DOWN: how
 // far above and below the text's baseline the parts of a formula stand - a superscript, a fraction's numerator and
 // its denominator - and TOP: how far up a numerator's own superscript does. LEAST: how small a part is at the least,
@@ -235,7 +251,9 @@ const SEARCH_DIGITS = /\p{N}{3}/u;
 // size. LEVEL: how far from one baseline text may stand. BACK: how far a row may reach back over the text before it,
 // as a kern does. SPACE: how wide the space between two texts on one baseline is at the most, and WORD: that beside a
 // part of a formula, which TeX stretches with the line's other spaces; the columns of a table set 3pt close are 0.65
-// apart. ROW: how wide the rows of so narrow a table are at the most, while a paragraph's lines are wider.
+// apart. CLOSE and PITCH: how near to each other the rows of a table or a matrix stand, from one baseline to the next; a
+// fraction as large as the text has a bar between its two parts, which are some 1.36 apart, and a line under a letter stands
+// nearer. ROW: how wide the rows of so narrow a table are at the most, while a paragraph's lines are wider.
 const SEARCH_STACK = Object.freeze({
   UP: 0.8,
   TOP: 0.88,
@@ -246,12 +264,14 @@ const SEARCH_STACK = Object.freeze({
   BACK: 0.25,
   SPACE: 0.25,
   WORD: 0.64,
+  CLOSE: 0.95,
+  PITCH: 1.33,
   ROW: 20,
 });
 /** Where a row's ink stands: its text, and the parts of a formula set off from the text's baseline or smaller than it. The
  * text's size is the one most of the row is set in, of those near its largest (SEARCH_STACK.NEAR), and its baseline the
- * one most of its text stands on, for a sum's sign is as large as the text and hangs off it. Null for a row without ink,
- * with right-to-left text or not upright in one direction. Pure. */
+ * one most of its text stands on, for a sum's sign is as large as the text and hangs off it. The row has ink. Null for
+ * one with right-to-left text or not upright in one direction. Pure. */
 function searchStand(row: SearchRowItem[]): SearchStand | null {
   const inked = row.filter((rowItem) => rowItem.it.str.trim()),
     // A sum's sign is a letter to PDF.js, and its limits are more: none of them is a word with the other.
@@ -262,7 +282,6 @@ function searchStand(row: SearchRowItem[]): SearchStand | null {
       .join(''),
     widths = new Map<number, number>(),
     levels: { y: number; widest: number; wide: number }[] = [];
-  if (!inked.length) return null;
   const [first] = inked;
   let largest = 0;
   for (const { ok, ang, size: itemSize, w: width, it: item } of inked) {
@@ -313,12 +332,12 @@ function searchStand(row: SearchRowItem[]): SearchStand | null {
     const isText = rowItem.size >= SEARCH_STACK.NEAR * size && Math.abs(rowItem.y - y) <= step,
       gap = rowItem.x - stand.end;
     if (isText && stand.behind) {
-      stand.gaps.push({ gap: stand.behind.x - stand.behind.end, size: stand.behind.size });
+      stand.gaps.push({ gap: stand.behind.item.x - stand.behind.end, size: stand.behind.size });
       stand.behind = null;
     }
     if (font && isText && stand.to === -Infinity) stand.lead = stand.end;
     else if (!isText && stand.to > -Infinity && !stand.tail && rowItem !== number)
-      stand.behind = { x: rowItem.x, end: stand.end, size: font };
+      stand.behind = { item: rowItem, end: stand.end, size: font };
     else if (font && gap > 0 && rowItem !== number) {
       const widest = stand.gaps.at(-1);
       if (widest?.size === font) widest.gap = Math.max(widest.gap, gap);
@@ -380,12 +399,18 @@ function searchStacks(written: SearchRowItem[][]): SearchPrinted[] {
     stands = rows.map(searchStand),
     printed: { from: number; stand: SearchStand | null }[] = []; // a line is its rows from one to the next line's first
   // A numerator stands off the text before it by as much as its denominator is wider, which is in the next row and then
-  // reaches under it: a cell of a table in the next row does not.
+  // reaches under it. So does the second line of a table's cell, whose first one holds a word or a number in the text's
+  // size.
   stands.forEach((stand, index) => {
     if (!stand?.behind) return;
-    const { x, end, size } = stand.behind,
-      below = stands[index + 1];
-    stand.gaps.push({ gap: (below && below.head < x && below.end > x ? below.head : x) - end, size });
+    const { item, end, size } = stand.behind,
+      below = stands[index + 1],
+      raised = searchStand(rows[index].slice(rows[index].indexOf(item))),
+      isNumerator = item.size < SEARCH_STACK.NEAR * stand.size || !(raised?.words || raised?.hasDigits);
+    stand.gaps.push({
+      gap: (isNumerator && below && below.head < item.x && below.end > item.x ? below.head : item.x) - end,
+      size,
+    });
   });
   // Whether a row of a text of this size has a gap that text has not: one wider than the text's letters, or, behind the
   // small letters of a formula, than a word space.
@@ -411,12 +436,19 @@ function searchStacks(written: SearchRowItem[][]): SearchPrinted[] {
   // Whether a row stands over or under the ink before it, and does not just touch it, as the numbers over two bars do.
   const isStacked = (next: SearchStand, before: SearchStand, size: number) =>
     next.head < before.end - SEARCH_STACK.BACK * size;
+  // Whether two rows in the text's size stand as near as the lines of a text or a table do. The parts of a fraction that
+  // large stand further off, for its bar is between them.
+  const isNextRow = ({ last }: SearchStand, { first }: SearchStand, size: number) =>
+    Math.min(last.size, first.size) >= SEARCH_STACK.NEAR * size &&
+    last.y - first.y > SEARCH_STACK.CLOSE * size &&
+    last.y - first.y < SEARCH_STACK.PITCH * size;
   // Whether the next row is more of the line, which then holds it. Both are torn where nothing but a gap keeps them apart.
   const goesOn = (line: SearchStand | null | undefined, next: SearchStand) => {
     if (!line || line.ang !== next.ang || next.head < line.to - SEARCH_STACK.BACK * line.size) return false;
     const isText = searchIsLevel(line, next),
       size = Math.max(line.size, next.size);
     if (!isText && !searchIsPart(next, line, isStacked(next, line, size))) return false;
+    if (isStacked(next, line, size) && isNextRow(line, next, size)) return false;
     if (
       next.head - line.end > SEARCH_STACK.WORD * size ||
       isTorn(line, size) ||
@@ -432,7 +464,7 @@ function searchStacks(written: SearchRowItem[][]): SearchPrinted[] {
     extend(line, next);
     line.last = next.last;
     if (isText) line.to = Math.max(line.to, next.to);
-    line.tail = isText ? next.tail : stack;
+    line.tail = next.tail;
     return true;
   };
   // Whether the line before a row is a part of it, as the numerator its text starts with is. Torn as in goesOn.
@@ -441,7 +473,8 @@ function searchStacks(written: SearchRowItem[][]): SearchPrinted[] {
       part.ang !== next.ang ||
       part.end > next.from + SEARCH_STACK.BACK * next.size ||
       part.head >= (next.lead ?? next.from) + SEARCH_STACK.BACK * next.size ||
-      !searchIsPart(part, next, isStacked(next, part, next.size))
+      !searchIsPart(part, next, isStacked(next, part, next.size)) ||
+      isNextRow(part, next, next.size)
     )
       return false;
     if (
@@ -876,15 +909,17 @@ function searchRagged(lines: SearchLine[], index: number): boolean {
         ? [{ x1: other.box.x1, isMended: searchIsMended(other) }]
         : [],
     ),
-    // A line of formulas runs over the edge where TeX finds no place to break it, and shows no edge.
-    edge = peers.reduce((most, { x1, isMended }) => (isMended ? most : Math.max(most, x1)), -Infinity),
+    // A line of formulas runs over the edge where TeX finds no place to break it: it shows none to a line of text, and
+    // another such line none of its own.
+    isMended = searchIsMended(line),
+    edge = peers.reduce((most, peer) => (peer.isMended && !isMended ? most : Math.max(most, peer.x1)), -Infinity),
     word = Math.min(
       ((nextBox.x1 - nextBox.x0) * text.split(' ')[0].length) / text.length,
       SEARCH_RAGGED.WIDTH * box.size,
     );
   if (
     peers.length < SEARCH_RAGGED.LINES ||
-    edge === -Infinity ||
+    peers.every((peer) => peer.isMended) ||
     box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge
   )
     return false;
@@ -910,11 +945,12 @@ function searchRagged(lines: SearchLine[], index: number): boolean {
   return pairs >= SEARCH_RAGGED.PAIRS;
 }
 /** Whether a line was put together from several rows (searchStacks). Pure. */
-function searchIsMended({ parts }: SearchLine): boolean {
-  return parts.some((part) => part.joint);
+function searchIsMended({ rows }: SearchLine): boolean {
+  return !!rows;
 }
 /** Where the printed line each line is a piece of starts, by the pieces right before it: a line stays cut at a formula that
- * is too tall for it (searchStacks), and the piece behind that is no cell of a table. Pure. */
+ * is too tall for it (searchStacks), and the piece behind that is no cell of a table. TeX's largest bracket (\Bigg) is
+ * three font sizes high; what ends further up or down where this line starts is elsewhere on the page. Pure. */
 function searchHeads(lines: SearchLine[]): number[] {
   const heads: number[] = [];
   lines.forEach(({ box }, index) => {
@@ -1025,7 +1061,7 @@ function searchFlow(lines: SearchLine[]): SearchFlow {
   const indexes = lines.map((_, index) => index),
     text = indexes.filter((index) => !lines[index].margin),
     order = [...text, ...indexes.filter((index) => lines[index].margin)],
-    letters = text.map((index) => lines[index].t).join(''),
+    letters = text.map((index) => lines[index].t.replace(/\s+/g, '')).join(''),
     leftward = (letters.match(/[\p{Script=Hebrew}\p{Script=Arabic}]/gu) ?? []).length * 2 > letters.length,
     page = text.map((index) => {
       const { box } = lines[index];
@@ -1263,7 +1299,7 @@ interface SearchStand {
   high: number;
   least: number;
   lead: number | null;
-  behind: { x: number; end: number; size: number } | null;
+  behind: { item: SearchRowItem; end: number; size: number } | null;
   gaps: { gap: number; size: number }[];
   tail: SearchRowItem | null;
   words: number;
@@ -1279,7 +1315,8 @@ interface SearchPieceBox {
 }
 // One piece of a line (searchLines): its folded text, the map back to its own text, the items it holds, its last
 // character, whether its line is in one piece, whether it is of a printed line left in several for a gap (torn), whether
-// it is the line's number in the margin, and its geometry (null for text skewed past a slant, or mirrored).
+// it is the line's number in the margin, its geometry (null for text skewed past a slant, or mirrored) and that of each
+// row it was put together from, with where its text starts in the line's own, where it was (searchStacks).
 interface SearchLine {
   t: string;
   at: number[];
@@ -1290,6 +1327,7 @@ interface SearchLine {
   torn?: true;
   margin: boolean;
   box: SearchPieceBox | null;
+  rows?: (SearchPieceBox & { from: number })[];
 }
 // A page's text as one flow (searchFlow): the flow, for each line where it starts, how many characters the trim cuts off
 // its head and its trimmed length, and the lines' numbers in the flow's order.
