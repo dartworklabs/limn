@@ -1093,6 +1093,9 @@ dialog h2 {
 #follow-unsent:not(:empty) {
   margin: var(--space-3) 0;
 }
+#follow-unsent > :first-child {
+  margin-bottom: var(--space-2);
+}
 #follow-trouble {
   margin-top: var(--space-3);
 }
