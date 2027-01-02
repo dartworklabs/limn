@@ -35,9 +35,8 @@ class Pending:
 
     phase is how far the replacement got: installing; recovering, when the candidate failed and is taken back;
     deferring, when it is taken back because a server was in use; failed, when it could not be taken back. names are the
-    servers that have to run previous in the end: those that ran when the replacement began, and for deferring also those
-    that somebody has started since. begun are the ones that deferring has begun to bring back, each written down before
-    it is restarted."""
+    servers that ran when the replacement began. begun are the ones that deferring has begun to bring back, each written
+    down before it is restarted; one that somebody has started since can be among them."""
 
     previous: str
     candidate: str
@@ -91,13 +90,14 @@ def read_pending(raw: str) -> Pending:
     return Pending(previous, candidate, digest, _unit_names(names), template, phase, tuple(_unit_names(begun)))
 
 
-def settled_result(raw: str, version: str, status: str, now: int) -> str | None:
-    """The record of an installation of version that a person approved in Settings and that ended before it could say how,
-    with this status. None when the record is of anything else, and when there is none that can be read."""
+def settled_result(raw: str, ended: Callable[[str], str]) -> str | None:
+    """The record of an installation that a person approved in Settings and that ended before it could say how, with the
+    status that ended gives for its version. None when it has a status of its own, and when there is no record that can be
+    read."""
     try:
         data = _loads(raw)
     except ValueError:
         return None
-    if not _object(data) or data.get("status") != "preparing" or data.get("version") != version:
+    if not _object(data) or data.get("status") != "preparing" or not isinstance(version := data.get("version"), str):
         return None
-    return json.dumps({**data, "status": status, "at": now})
+    return json.dumps({**data, "status": ended(version)})

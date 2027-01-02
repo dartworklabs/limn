@@ -5,6 +5,7 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -15,7 +16,13 @@ import pytest
 from hypothesis import given, strategies as st
 
 from limn.administration import update_fleet_service
-from limn.administration.update_fleet_service import FleetDeferred, idle_fleet, restart_fleet, return_fleet
+from limn.administration.update_fleet_service import (
+    FleetDeferred,
+    idle_fleet,
+    restart_fleet,
+    return_fleet,
+    still_idle,
+)
 from limn.administration.update_signal_parse import Busy, Idle, InvalidSignal, Recent, StaleSignal, parse_signal
 from limn.platform.readiness import start_readiness
 
@@ -215,18 +222,37 @@ def test_activity_before_a_later_restart_is_told_as_activity(account: Path, monk
     assert (account / "restarts").read_text() == "try-restart a\n"
 
 
+STOPPED = {"state": "inactive", "pid": 0, "signal": ""}
+BROKEN = {"state": "failed", "pid": 0, "signal": ""}
+
+
+def clock(monkeypatch: pytest.MonkeyPatch, tick: Callable[[], None] = lambda: None) -> None:
+    """A time of its own for the fleet: a second passes only while it waits, and tick is what happens meanwhile."""
+    seconds = [0.0]
+
+    def sleep(some: float) -> None:
+        """Nobody waits for real."""
+        seconds[0] += some
+        tick()
+
+    monkeypatch.setattr(update_fleet_service, "time", SimpleNamespace(monotonic=lambda: seconds[0], sleep=sleep))
+
+
 @pytest.mark.parametrize(
-    ("now", "left_alone"),
+    ("now", "later", "done"),
     [
-        ({"signal": f"limn-v1 1.0.0 101 {NOW} {NOW} 1"}, True),
-        ({"signal": f"limn-v1 1.0.0 101 {NOW - 600} {NOW - 700} 0"}, True),
-        ({"version": "1.1.0"}, False),
-        ({"signal": f"limn-v1 1.0.0 99 {NOW} {NOW} 1"}, False),
-        ({"signal": ""}, False),
-        ({"state": "failed", "pid": 0, "signal": ""}, False),
-        ({"state": "inactive", "pid": 0, "signal": "", "job": "77"}, False),
-        ({"state": "inactive", "pid": 0, "signal": ""}, True),
-        ({"state": "deactivating"}, True),
+        ({"signal": f"limn-v1 1.0.0 101 {NOW} {NOW} 1"}, None, ""),
+        ({"signal": f"limn-v1 1.0.0 101 {NOW - 600} {NOW - 700} 0"}, None, ""),
+        ({"version": "1.1.0"}, None, "try-restart"),
+        ({"signal": f"limn-v1 1.0.0 99 {NOW} {NOW} 1"}, None, "try-restart"),
+        ({"signal": ""}, None, "try-restart"),
+        (BROKEN, None, "restart"),
+        ({**BROKEN, "state": "auto-restart"}, None, "restart"),
+        (STOPPED, None, ""),
+        ({**STOPPED, "job": "77"}, {"pid": 300}, ""),
+        ({**STOPPED, "job": "77"}, {"pid": 200, "version": "1.1.0"}, "try-restart"),
+        ({"state": "deactivating", "version": "1.1.0", "job": "77"}, STOPPED, ""),
+        ({"state": "deactivating", "version": "1.1.0"}, {**BROKEN, "state": "auto-restart"}, "restart"),
     ],
     ids=[
         "in use",
@@ -235,23 +261,103 @@ def test_activity_before_a_later_restart_is_told_as_activity(account: Path, monk
         "signal of another process",
         "no signal",
         "failed",
-        "between its stop and its start",
+        "about to be started again",
         "stopped",
-        "stopping",
+        "starting on the old release",
+        "starting on the new release",
+        "being stopped",
+        "breaking down",
     ],
 )
 def test_a_postponed_update_restarts_only_what_is_not_known_to_run_the_old_release(
-    account: Path, monkeypatch: pytest.MonkeyPatch, now: dict[str, object], left_alone: bool
+    account: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    now: dict[str, object],
+    later: dict[str, object] | None,
+    done: str,
 ) -> None:
     """The process itself must have named the old release; how long ago does not matter. Everything else on record is
-    brought back to it, but for a unit that a person stopped."""
+    brought back to it, but for a unit that a person stopped. What systemd is at is let to its end first. A process is
+    replaced only while it is there, so that a stop that comes at the last moment holds."""
     monkeypatch.setattr(update_fleet_service, "_ready", lambda *_args: True)
+    clock(monkeypatch, lambda: unit(account, "paper", **(later or now)))
     unit(account, "paper", **now)
-    unit(account, "paper", after=True, pid=300)
+    unit(account, "paper", after=True, pid=400)
     begun: list[str] = []
     return_fleet(["paper"], "1.0.0", binary=account / "limn", begun=(), begin=begun.append)
-    assert (account / "restarts").exists() != left_alone
-    assert begun == ([] if left_alone else ["paper"])
+    restarts = account / "restarts"
+    assert (restarts.read_text() if restarts.exists() else "") == (f"{done} paper\n" if done else "")
+    assert begun == (["paper"] if done else [])
+
+
+@pytest.mark.parametrize("ends", [STOPPED, BROKEN], ids=["stopped", "broke down"])
+def test_a_server_that_a_person_stops_while_it_is_brought_back_stays_stopped(
+    account: Path, monkeypatch: pytest.MonkeyPatch, ends: dict[str, object]
+) -> None:
+    """It is not running when its answer is awaited. That is a failure only when nobody stopped it."""
+    clock(monkeypatch)
+    unit(account, "paper", version="1.1.0")
+    unit(account, "paper", after=True, **ends)
+    wanted = nullcontext() if ends is STOPPED else pytest.raises(RuntimeError, match="^recovery failed for paper ")
+    with wanted:
+        return_fleet(["paper"], "1.0.0", binary=account / "limn", begun=(), begin=lambda _name: None)
+    assert (account / "restarts").read_text() == "try-restart paper\n"
+
+
+@pytest.mark.parametrize("then", [{"pid": 300}, BROKEN, None], ids=["comes up", "breaks down again", "is refused"])
+def test_a_broken_instance_that_is_not_the_updates_own_gets_one_start(
+    account: Path, then: dict[str, object] | None
+) -> None:
+    """Somebody started it while uv replaced the package, and there was nothing to run. Whether it runs now is not what
+    the return depends on."""
+    unit(account, "paper")
+    unit(account, "other", **BROKEN)
+    if then:
+        unit(account, "other", after=True, **then)
+    begun: list[str] = []
+    return_fleet(["paper"], "1.0.0", binary=account / "limn", begun=(), begin=begun.append)
+    assert (account / "restarts").read_text() == "restart other\n"
+    assert not begun
+
+
+@pytest.mark.parametrize(
+    ("name", "now", "told"),
+    [
+        ("other", {"signal": ""}, FleetDeferred),
+        ("other", {"pid": 300, "signal": f"limn-v1 1.1.0 300 {NOW} {NOW} 0"}, FleetDeferred),
+        ("other", BROKEN, FleetDeferred),
+        ("other", STOPPED, None),
+        ("paper", {"pid": 300, "signal": ""}, FleetDeferred),
+        ("paper", {"signal": "nonsense"}, RuntimeError),
+        ("paper", BROKEN, RuntimeError),
+        ("paper", STOPPED, RuntimeError),
+    ],
+    ids=[
+        "another that has not said a word",
+        "another that is up",
+        "another that did not come up",
+        "another that is stopped",
+        "a new process that has not said a word",
+        "unreadable",
+        "broken",
+        "stopped",
+    ],
+)
+def test_a_start_during_the_installation_is_use(
+    account: Path, name: str, now: dict[str, object], told: type[RuntimeError] | None
+) -> None:
+    """A process takes a while to say its first word, and every one that the update had looked at had said it. What is
+    wrong with one of those is a failure as ever."""
+    unit(account, "paper")
+    unit(account, name, **now)
+    if told is None:
+        assert still_idle(["paper"]) == {"paper": 101}
+        return
+    with pytest.raises(RuntimeError) as error:
+        still_idle(["paper"])
+    assert type(error.value) is told
+    if isinstance(error.value, FleetDeferred):
+        assert str(error.value) == f"{name}: started just now" and error.value.retry == 900
 
 
 @pytest.mark.parametrize("answers", [True, False])
@@ -320,7 +426,7 @@ def test_recovery_retries_all_targets_after_failure(account: Path) -> None:
         ("version", "wrong version"),
         ("unchanged-pid", "did not replace"),
         ("stopped", "active Limn instances changed"),
-        ("changed-fleet", "active Limn instances changed"),
+        ("changed-fleet", "other: started just now"),
     ],
 )
 def test_cannot_certify_a_skipped_or_wrong_restart(account: Path, problem: str, message: str) -> None:

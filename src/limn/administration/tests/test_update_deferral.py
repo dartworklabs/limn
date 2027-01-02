@@ -43,6 +43,7 @@ class Server:
     used: int = 0
     starts: int = 0
     stopped: bool = False
+    speaks: int = 0  # when its process first tells systemd of itself
 
 
 class Account:
@@ -62,6 +63,7 @@ class Account:
         self.working = False  # whether that one has a request under way at every look
         self.faults: dict[str, str] = {}  # the instances that fail on NEW, and how
         self.lost: dict[str, str] = {}  # those that fail when they are started on OLD again, and how
+        self.slow = 0  # the seconds from the start of a process to its first word
         self.at, self.cut = 0, 0
 
     def point(self) -> None:
@@ -103,6 +105,7 @@ class Account:
     def install(self, _tools: swap.Tools, wheel: Path, version: str) -> None:
         """uv takes the old release away before it places the other one."""
         assert wheel.read_text() == version
+        self.happened(f"replacing {self.installed}")
         self.installed = ""
         self.point()
         self.installed = version
@@ -127,7 +130,7 @@ class Account:
         runs = OLD if fault == "version" else self.installed
         up = bool(self.installed) and fault != "down"
         server.pid, server.runs, server.used = (self.pids, runs, self.clock) if up else (0, "", self.clock)
-        server.starts, server.stopped = server.starts + 1, False
+        server.starts, server.stopped, server.speaks = server.starts + 1, False, self.clock + self.slow
         self.happened(f"started {name}")
 
     def systemctl(self, verb: str, *args: str, **_how: object) -> str:
@@ -141,14 +144,16 @@ class Account:
             self.point()
             if self.faults.get(name) == "systemd" and verb == "try-restart":
                 raise RuntimeError("systemctl --user try-restart failed")
-            self.start(name)
+            if verb == "restart" or server.pid:
+                self.start(name)
             self.point()
             return ""
         assert verb == "show"
         if name == self.visited:
             server.used = self.clock
         busy = int(name == self.visited and self.working)
-        signal = f"limn-v1 {server.runs} {server.pid} {self.clock} {server.used} {busy}" if server.pid else ""
+        speaks = server.pid and self.clock >= server.speaks
+        signal = f"limn-v1 {server.runs} {server.pid} {self.clock} {server.used} {busy}" if speaks else ""
         state = (
             ("active", "running") if server.pid else ("inactive", "dead") if server.stopped else ("failed", "failed")
         )
@@ -300,10 +305,12 @@ def test_a_server_that_systemd_restarted_in_between_goes_back_as_well(account):
     assert limn.starts() == {"a": 2, "b": 2, "c": 2}
 
 
-def test_an_instance_started_during_the_installation_goes_back_as_well(account):
+@pytest.mark.parametrize("slow", [0, 40])
+def test_an_instance_started_during_the_installation_goes_back_as_well(account, slow):
     """It is not on record and came up on the new release. Left there, it would stop every later check, which finds that
-    it does not run what is installed."""
+    it does not run what is installed. It may not have said a word yet when the update comes to look."""
     limn = account("ab")
+    limn.slow = slow
     limn.on[f"installed {NEW}"] = lambda: limn.add("c")
     assert limn.check()
     assert_taken_back(limn)
@@ -311,15 +318,74 @@ def test_an_instance_started_during_the_installation_goes_back_as_well(account):
     assert_the_next_check_updates(limn)
 
 
-def test_an_instance_that_did_not_start_during_the_installation_is_left_to_systemd(account):
-    """It is not on record and runs nothing. What is wrong with it is not the updater's to settle, and must not end the
-    return as failed."""
+def test_a_server_restarted_by_hand_during_the_installation_only_postpones_the_update(account):
+    """Its new process has not said a word yet. Somebody is at work there; the release has done nothing wrong."""
+    limn = account("ab")
+    limn.slow = 40
+    limn.on[f"installed {NEW}"] = lambda: limn.start("b")
+    assert limn.check()
+    assert_taken_back(limn)
+    assert limn.starts() == {"a": 0, "b": 2}
+    assert_the_next_check_updates(limn)
+
+
+@pytest.mark.parametrize("on_old", [False, True])
+def test_an_instance_that_did_not_start_during_the_installation_is_not_the_releases_fault(account, on_old):
+    """Somebody started it and it did not come up, perhaps because uv had no package in place just then. It gets one more
+    start on the old release. When it does not come up there either, that must not end the return as failed."""
     limn = account("ab")
     limn.faults = {"c": "down"}
-    limn.on[f"installed {NEW}"] = lambda: (limn.add("c"), limn.open("a"))
+    limn.lost = {"c": "down"} if on_old else {}
+    limn.on[f"installed {NEW}"] = lambda: limn.add("c")
     assert limn.check()
-    assert limn.starts() == {"a": 0, "b": 0, "c": 1}
+    assert limn.installed == OLD and limn.starts() == {"a": 0, "b": 0, "c": 2}
+    assert limn.versions() == {"a": OLD, "b": OLD, "c": "" if on_old else OLD}
     assert not owned(limn.state / "pending.json") and not read(limn.state / "blocked")
+
+
+@pytest.mark.parametrize("power", [False, True])
+def test_an_instance_started_at_the_last_moment_comes_back_after_a_cut(account, power):
+    """Somebody starts one more just before uv takes the new package away. No record names it, and when the power fails
+    then, no server comes up by itself."""
+
+    def history(cut: int = 0) -> Account:
+        """One account whose first check ends at this place."""
+        limn = account("ab")
+        limn.on["started a"] = lambda: limn.open("b")
+        limn.on[f"replacing {NEW}"] = lambda: limn.add("c")
+        assert limn.check(cut) == (not cut)
+        if cut and power:
+            limn.power_fails()
+        return limn
+
+    whole = history()
+    assert_taken_back(whole)
+    places = [cut for cut in range(1, whole.at + 1) if phase(history(cut)) == "deferring"]
+    assert len(places) > 10
+    nothing = 0
+    for cut in places:
+        limn = history(cut)
+        nothing += limn.installed == "" and "c" in limn.servers
+        assert limn.check()
+        assert_taken_back(limn)
+        assert_the_next_check_updates(limn)
+    assert nothing == 1
+
+
+def test_the_old_package_is_back_before_systemd_is_asked_for_anything(account, monkeypatch):
+    """After a power failure systemd may not answer for a while. The package must not wait for it: without one no server
+    starts, whoever starts it."""
+    limn = account("ab")
+    limn.on["started a"] = lambda: limn.open("b")
+
+    def systemctl(verb: str, *args: str, **how: object) -> str:
+        """The user's manager, which is not there while the new package is taken back."""
+        assert phase(limn) != "deferring" or limn.installed == OLD
+        return limn.systemctl(verb, *args, **how)
+
+    monkeypatch.setattr(fleet, "systemctl", systemctl)
+    assert limn.check()
+    assert_taken_back(limn)
 
 
 def test_an_instance_stopped_during_the_installation_stays_stopped(account):
@@ -471,22 +537,41 @@ def test_a_server_stopped_by_a_person_is_not_held_against_the_release(account):
     assert limn.starts() == {"a": 0, "b": 2, "c": 0}
 
 
-def test_the_first_instance_of_an_account_gets_the_old_unit_file(account, monkeypatch):
-    """There was none when the update began: the new release wrote one, and somebody started an instance with it."""
+@pytest.mark.parametrize("cut", [False, True])
+def test_the_first_instance_of_an_account_gets_the_old_unit_file(account, monkeypatch, cut):
+    """There was none when the update began: the new release wrote one, and somebody started an instance with it. systemd
+    has to read the old one again, also when the run that wrote it ended before that."""
     limn = account("")
     template = limn.home / "limn@.service"
     template.unlink()
+    read_by_systemd = [""]
+
+    def reload() -> None:
+        """systemd reads the file."""
+        read_by_systemd[0] = template.read_text()
 
     def refresh(_tools: swap.Tools) -> None:
-        """The installed release writes its own."""
-        template.write_text(f"# limn:generated\n{limn.installed}\n")
-        limn.happened(f"refreshed {limn.installed}")
+        """The installed release writes its own and has it read, and finds nothing to do when it is there already."""
+        text = f"# limn:generated\n{limn.installed}\n"
+        if not template.exists() or template.read_text() != text:
+            template.write_text(text)
+            limn.happened(f"refreshed {limn.installed}")
+            reload()
+
+    def killed() -> None:
+        """The updater ends between the two."""
+        raise Cut
 
     monkeypatch.setattr(swap, "refresh_unit", refresh)
+    monkeypatch.setattr(swap, "reload_units", reload)
     limn.on[f"refreshed {NEW}"] = lambda: limn.add("a")
+    if cut:
+        limn.on[f"refreshed {OLD}"] = killed
+        assert not limn.check()
+        assert read_by_systemd == [f"# limn:generated\n{NEW}\n"]
     assert limn.check()
     assert_taken_back(limn)
-    assert template.read_text() == f"# limn:generated\n{OLD}\n"
+    assert read_by_systemd == [template.read_text()] == [f"# limn:generated\n{OLD}\n"]
     assert_the_next_check_updates(limn)
 
 
@@ -548,7 +633,7 @@ def test_the_independent_program_finishes_a_postponed_update(account, tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == f"deferred {NEW}: a server was in use; back on {OLD}\n"
-    assert (limn.home / "asked").read_text().split() == ["list-units", "daemon-reload", "list-units"]
+    assert (limn.home / "asked").read_text().split() == ["daemon-reload", "list-units"]
     assert not owned(limn.state / "pending.json") and not read(limn.state / "blocked")
 
 
@@ -609,8 +694,9 @@ def test_an_approval_that_was_cut_off_keeps_its_result(account, monkeypatch):
     assert whole.at - first > 10
     for cut in range(first, whole.at + 1):
         limn, owner = history(cut)
-        assert owner.told() in ("preparing", "busy")
-        assert limn.check()
+        if phase(limn):
+            assert owner.told() == "preparing"
+            assert limn.check()
         assert_taken_back(limn)
         assert owner.told() == "busy", cut
         assert limn.check() and read(limn.state / "last").startswith("deferred: ")
@@ -643,12 +729,14 @@ def test_an_approval_waits_for_the_old_package_to_be_back(account, monkeypatch, 
 
 
 def test_an_approval_that_ends_early_is_not_told_as_an_earlier_postponement(account, monkeypatch):
-    """The account was postponed an hour ago. The installation approved now is killed while its package is prepared."""
+    """One approval was postponed, and the account's last result still says so. The next one is killed while its package is
+    prepared."""
     limn = account("ab")
     limn.on[f"installed {NEW}"] = lambda: limn.open("b")
-    assert limn.check()
-    limn.an_hour_later()
     owner = Owner(limn, monkeypatch)
+    assert owner.approve() and owner.told() == "busy"
+    assert read(limn.state / "last").startswith(f"deferred {NEW}: ")
+    limn.an_hour_later()
     assert not owner.approve(cut=1)
     assert phase(limn) == ""
     assert owner.told() == "failed"
@@ -664,3 +752,84 @@ def test_an_instance_started_during_an_approved_installation_only_postpones_it(a
     assert_taken_back(limn)
     assert limn.starts() == {"a": 0, "b": 0, "c": 2}
     assert_the_next_check_updates(limn)
+
+
+def test_a_return_that_fails_after_a_cut_is_not_told_as_a_postponement(account, monkeypatch):
+    """Everything was back but the record when the updater was killed. The run that ends it finds a server that does not
+    answer any more."""
+
+    def history(cut: int = 0) -> tuple[Account, Owner]:
+        """One account on which an approved installation meets a visitor, and ends at this place."""
+        limn = account("ab")
+        limn.on["started a"] = lambda: limn.open("b")
+        owner = Owner(limn, monkeypatch)
+        owner.approve(cut)
+        return limn, owner
+
+    last = max(cut for cut in range(1, history()[0].at + 1) if phase(history(cut)[0]) == "deferring")
+    limn, owner = history(last)
+    assert limn.versions() == {"a": OLD, "b": OLD}
+    limn.lost = {"a": "http"}
+    with pytest.raises(RuntimeError, match="recovery failed for a "):
+        limn.check()
+    assert owner.told() == "failed"
+
+
+@pytest.mark.parametrize(("release", "ends"), [("good", "updated"), ("bad", "rolled_back"), ("unprepared", "failed")])
+def test_later_checks_do_not_change_how_an_approval_ended(account, monkeypatch, release, ends):
+    """Its process was killed once all was done but to say so, or before anything was. An hour later the timer's own check
+    of the same release, or of the next one, meets somebody at work: that is not the end of the approved one."""
+    limn = account("ab")
+    limn.faults = {"a": "http"} if release == "bad" else {}
+    owner = Owner(limn, monkeypatch)
+    if release == "unprepared":
+        assert not owner.approve(cut=1)
+    else:
+        told = viewer._record
+        with monkeypatch.context() as patch:
+            patch.setattr(viewer, "_record", lambda *args: told(*args) if args[2] in ("queued", "preparing") else None)
+            assert owner.approve()
+    assert not phase(limn)
+    assert owner.told() == ends
+    limn.faults = {}
+    if release != "unprepared":
+        monkeypatch.setattr(swap, "latest_version", lambda: "0.4.81")
+    limn.an_hour_later()
+    limn.on["started a"] = lambda: limn.open("b")
+    assert limn.check()
+    assert read(limn.state / "last").startswith("deferred: b: used in the last 15 minutes while ")
+    assert owner.told() == ends
+    limn.an_hour_later()
+    assert limn.check() and read(limn.state / "last").startswith("updated ")
+    assert owner.told() == ends
+
+
+@pytest.mark.parametrize("checks", [1, 2])
+def test_the_settings_see_the_end_that_comes_while_they_look(account, monkeypatch, checks):
+    """The recovery ends between two looks at the account's files, and the next check may write over what told of it. An
+    answer of "failed" would end the dialog's waiting."""
+    limn = account("ab")
+    limn.on["started a"] = lambda: limn.open("b")
+    owner = Owner(limn, monkeypatch)
+    install = swap.install
+
+    def killed(tools: swap.Tools, wheel: Path, version: str) -> None:
+        """The updater ends before the old package is back."""
+        if version == OLD:
+            raise Cut
+        install(tools, wheel, version)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(swap, "install", killed)
+        assert not owner.approve()
+    assert owner.told() == "preparing"
+    look = viewer.cut_off
+
+    def meanwhile(state: Path, version: str) -> str:
+        """The timer comes first."""
+        for _ in range(checks):
+            assert limn.check()
+        return look(state, version)
+
+    monkeypatch.setattr(viewer, "cut_off", meanwhile)
+    assert owner.told() == "busy"

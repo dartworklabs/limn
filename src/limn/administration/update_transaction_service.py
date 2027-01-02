@@ -4,9 +4,9 @@ import hashlib
 import shlex
 import subprocess
 import tempfile
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import partial
 from operator import attrgetter
 from pathlib import Path
 
@@ -16,10 +16,10 @@ from .update_fleet_service import (
     FleetDeferred,
     ManualWindow,
     idle_fleet,
-    live_names,
     preflight_fleet,
     restart_fleet,
     return_fleet,
+    still_idle,
 )
 from .update_journal_parse import Pending, journal_entry, program_name, read_pending, settled_result, version_key
 from .update_journal_store import owned, private_dir, read, sync_dir, user_units, write
@@ -134,8 +134,7 @@ def recover(state: Path, tools: Tools, *, in_use: bool = False) -> None:
 
     in_use says that the candidate did not fail: a server was in use when its turn came. The servers that still run the
     previous release are left alone then, and the candidate is not skipped. The journal keeps this, and the servers that
-    were begun with, for a run that finishes what this one could not. An approval in Settings that has no result yet gets
-    it here, for the process that was to record it may be gone.
+    were begun with, for a run that finishes what this one could not.
 
     When uv could not put the previous release back (a full disk, a killed process), nothing has been restarted: the
     journal stays, and the next check or the next start of the account's systemd tries again. Any later failure, and a
@@ -155,9 +154,6 @@ def recover(state: Path, tools: Tools, *, in_use: bool = False) -> None:
             _record(state, pending)
 
     try:
-        if deferred:  # While uv replaces the package a power failure would leave a server down that nobody remembers.
-            pending = replace(pending, names=list(dict.fromkeys([*pending.names, *live_names()])))
-            _record(state, pending)
         private_dir(state / "installed")
         wheel = state / "installed" / wheel_name(pending.previous)
         if not owned(wheel) or hashlib.sha256(wheel.read_bytes()).hexdigest() != pending.digest:
@@ -177,14 +173,13 @@ def recover(state: Path, tools: Tools, *, in_use: bool = False) -> None:
             reload_units()
         elif deferred:  # somebody has started the account's first instance meanwhile, and it needs a template
             refresh_unit(tools)
+            reload_units()  # an earlier run may have written it and ended before systemd read it
         elif template.exists():
             template.unlink()
             reload_units()
         if deferred:
             return_fleet(pending.names, pending.previous, binary=tools.limn, begun=pending.begun, begin=begin)
             result = f"deferred {pending.candidate}: a server was in use; back on {pending.previous}"
-            if told := settled_result(read(state / "viewer-result"), pending.candidate, "busy", int(time.time())):
-                write(state / "viewer-result", told)
         else:
             restart_fleet(pending.names, pending.previous, binary=tools.limn, recovery=True)
             write(state / "blocked", pending.candidate)
@@ -199,6 +194,26 @@ def recover(state: Path, tools: Tools, *, in_use: bool = False) -> None:
             _record(state, replace(pending, phase="failed"))
             write(state / "last", failed)
         raise RuntimeError(failed) from exc
+
+
+def cut_off(state: Path, version: str) -> str:
+    """How an installation ended whose process could not say so (killed, power off), from what it left: the status that the
+    settings show for it."""
+    if pending := read(state / "pending.json"):  # the recovery is due, or has failed for good
+        return "failed" if read_pending(pending).phase == "failed" else "preparing"
+    if read(state / "blocked") == version:
+        return "rolled_back"
+    last = read(state / "last")
+    if last.startswith(f"deferred {version}:"):  # recover has taken it back for a server in use
+        return "busy"
+    return "updated" if last.startswith("updated ") and last.endswith(f" to {version}") else "failed"
+
+
+def settle_approval(state: Path) -> None:
+    """Write down how an approved installation ended that could not say so itself. A check does this before it writes its
+    own end over what tells it."""
+    if told := settled_result(read(state / "viewer-result"), partial(cut_off, state)):
+        write(state / "viewer-result", told)
 
 
 @dataclass(frozen=True)
@@ -280,7 +295,7 @@ def run_update(state: Path, tools: Tools, current: str, approval: Approval | Non
         install(tools, state / "installed" / wheel_name(candidate), candidate)
         refresh_unit(tools)
         if approval:
-            if idle_fleet(None, approval.window) != approval.fleet:
+            if still_idle(approval.fleet, approval.window) != approval.fleet:
                 raise RuntimeError("active instances changed during installation")
             restart_fleet(sorted(fleet), candidate, binary=tools.limn, window=approval.window)
         else:

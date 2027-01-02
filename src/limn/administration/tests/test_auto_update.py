@@ -263,20 +263,17 @@ def test_the_servers_a_return_has_begun_with_are_on_record(begun):
         read_pending(json.dumps({**json.loads(text), "begun": begun}))
 
 
-@pytest.mark.parametrize("raw", ["", "{", "[]", '{"status":"preparing"}'])
-def test_a_record_that_is_not_of_this_installation_is_not_settled(raw):
-    """Nobody approved it, or the file cannot be read: there is nothing to write."""
-    assert settled_result(raw, "0.9.4", "busy", 9) is None
+@pytest.mark.parametrize("raw", ["", "{", "[]", '{"status":"preparing"}', '{"status":"updated","version":"0.9.4"}'])
+def test_only_an_approval_without_an_end_gets_one(raw):
+    """Nobody approved anything, the file cannot be read, or the installation has said how it ended."""
+    assert settled_result(raw, lambda version: "busy") is None
 
 
-@pytest.mark.parametrize("status", ["busy", "failed", "rolled_back", "applied"])
-def test_only_an_installation_still_under_way_is_settled(status):
-    """The record of an earlier approval of the same release stays as it was told, its time included."""
-    told = {"version": "0.9.4", "status": status, "at": 1}
-    under_way = {**told, "status": "preparing"}
-    assert settled_result(json.dumps(told), "0.9.4", "busy", 9) is None
-    assert settled_result(json.dumps(under_way), "0.9.5", "busy", 9) is None
-    assert json.loads(settled_result(json.dumps(under_way), "0.9.4", "busy", 9)) == {**told, "status": "busy", "at": 9}
+def test_an_approval_gets_the_end_of_its_own_release():
+    """Everything else in the record stays, also when it was made."""
+    record = {"version": "0.9.4", "status": "preparing", "at": 1}
+    settled = settled_result(json.dumps(record), {"0.9.4": "busy"}.__getitem__)
+    assert json.loads(settled) == {**record, "status": "busy"}
 
 
 def test_cli_help_never_writes_or_calls_systemd(tmp_path):
@@ -547,7 +544,8 @@ def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatc
     monkeypatch.setattr(swap, "idle_fleet", lambda version, window: targets)
     monkeypatch.setattr(swap, "prepare", stage)
     monkeypatch.setattr(swap, "restart_fleet", restart)
-    monkeypatch.setattr(swap, "live_names", lambda: list(targets))
+    monkeypatch.setattr(swap, "still_idle", lambda names, window: targets)
+    monkeypatch.setattr(swap, "reload_units", lambda: None)
     monkeypatch.setattr(swap, "return_fleet", lambda names, version, **_how: log.append((names, version, "returned")))
     with account_lock(state):
         if scenario in ("changed", "restart_error", "revoked"):

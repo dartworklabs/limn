@@ -6,8 +6,8 @@ import re
 import stat
 import subprocess
 import time
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Collection
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -120,10 +120,13 @@ class ManualWindow:
 
 
 def _idle_pid(name: str, props: dict[str, str], version: str | None, window: ManualWindow | None = None) -> int:
-    """Refuse recent use and unknown activity, including when the installer has replaced the CLI."""
+    """Refuse recent use and unknown activity, including when the installer has replaced the CLI. version is None once it
+    has: every process had told of itself before, so one that has not said a word was started since, and that is use."""
     pid = _running(name, props)
     signal = parse_signal(props["StatusText"], pid=pid, now=activity_seconds())
     match signal:
+        case InvalidSignal() if version is None and not props["StatusText"]:
+            raise FleetDeferred(f"{name}: started just now", 900)
         case InvalidSignal():
             raise RuntimeError(f"{name}: missing or invalid activity signal")
         case StaleSignal():
@@ -140,15 +143,28 @@ def _idle_pid(name: str, props: dict[str, str], version: str | None, window: Man
             return pid
 
 
+def _stopped(props: dict[str, str]) -> bool:
+    """Whether a person has stopped the unit, or nobody has started it. One that broke down is not in this state."""
+    return (props["ActiveState"], props["SubState"], props["MainPID"]) == ("inactive", "dead", "0")
+
+
 def _snapshot(
-    version: str | None, window: ManualWindow | None = None, *, preview: bool = False, once: bool = False
+    version: str | None,
+    window: ManualWindow | None = None,
+    *,
+    known: Collection[str] | None = None,
+    preview: bool = False,
+    once: bool = False,
 ) -> dict[str, int]:
-    """Only a confirmed stopped instance can be left out of the shared installation check."""
+    """Only a confirmed stopped instance can be left out of the shared installation check. An instance that is not among
+    the known ones postpones the update, in whatever state it is: somebody has just started it."""
     result: dict[str, int] = {}
     for name in _names(once):
         props = _show(name, once)
-        if (props["ActiveState"], props["SubState"], props["MainPID"]) == ("inactive", "dead", "0"):
+        if _stopped(props):
             continue
+        if known is not None and name not in known:
+            raise FleetDeferred(f"{name}: started just now", 900)
         result[name] = _running(name, props) if preview else _idle_pid(name, props, version, window)
     return result
 
@@ -159,30 +175,40 @@ def running_fleet(once: bool = False) -> dict[str, int]:
     return _snapshot(None, preview=True, once=once)
 
 
-def idle_fleet(version: str | None, window: ManualWindow | None = None) -> dict[str, int]:
-    """Return all active names and PIDs or raise RuntimeError if any service cannot be safely replaced. version is None
-    once another release is installed: an instance that was started since then runs that one, and its start is use."""
+def idle_fleet(version: str, window: ManualWindow | None = None) -> dict[str, int]:
+    """Return all active names and PIDs or raise RuntimeError if any service cannot be safely replaced."""
     return _snapshot(version, window)
 
 
-def live_names() -> list[str]:
-    """The instances with a process now, whatever state they are in."""
-    return [name for name in _names() if _show(name)["MainPID"] != "0"]
+def still_idle(names: Collection[str], window: ManualWindow | None = None) -> dict[str, int]:
+    """The PIDs of the same instances once another release is installed. RuntimeError when one of them cannot be safely
+    replaced or is gone, FleetDeferred when somebody uses one or has started another."""
+    fleet = _snapshot(None, window, known=names)
+    if fleet.keys() != set(names):
+        raise RuntimeError("active Limn instances changed during installation")
+    return fleet
 
 
-def _left_behind(props: dict[str, str], version: str, *, recorded: bool) -> bool:
-    """Whether a postponed update has to restart the unit to bring it back to version. A process is left alone when it has
-    named that version itself: systemd keeps its words until it ends, so their age does not matter. A unit without a
-    process is left alone when a person stopped it, and when it is not recorded as one that the update found running or
-    has restarted: it starts with what is installed."""
-    if props["MainPID"] == "0":
-        return recorded and (props["ActiveState"], props["SubState"], props["Job"]) != ("inactive", "dead", "")
+def _tells(props: dict[str, str], version: str) -> bool:
+    """Whether the unit's process has named this version itself. systemd keeps its words until it ends, so their age does
+    not matter."""
     signal = parse_signal(props["StatusText"], pid=int(props["MainPID"]), now=activity_seconds())
     match signal:
         case Idle(running) | Busy(running) | Recent(running) | StaleSignal(running):
-            return running != version
+            return running == version
         case InvalidSignal():
-            return True
+            return False
+
+
+def _at_rest(name: str) -> dict[str, str]:
+    """The unit's status once systemd has no job left for it and does not stop it any more, so that a `limn stop` under way
+    has ended. RuntimeError when that takes longer than _RESTART_SECONDS."""
+    deadline = time.monotonic() + _RESTART_SECONDS
+    while (props := _show(name))["Job"] or props["ActiveState"] == "deactivating":
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{name}: systemd did not finish its job in {_RESTART_SECONDS} s")
+        time.sleep(1)
+    return props
 
 
 def _restarted(name: str, previous_pid: int) -> bool:
@@ -273,9 +299,7 @@ def restart_fleet(
     When one of those before it has broken down since, that is a failure of version, whoever uses the others."""
     if len({_unit(name) for name in names}) != len(names):
         raise RuntimeError("duplicate Limn restart target")
-    before = {} if recovery else _snapshot(None, window)
-    if not recovery and before.keys() != set(names):
-        raise RuntimeError("active Limn instances changed during installation")
+    before = {} if recovery else still_idle(names, window)
     done: list[str] = []
     failures: list[str] = []
     for name in names:
@@ -298,11 +322,28 @@ def restart_fleet(
         raise RuntimeError("recovery failed for " + ", ".join(failures))
 
 
+def _start_again(name: str) -> None:
+    """Start an instance that broke down and is not the update's own: somebody started it while uv replaced the package,
+    and there was nothing to run. Whether it answers now is for the next check, which looks at every instance."""
+    with suppress(RuntimeError):
+        _managed(name, _show(name)["FragmentPath"])
+        systemctl("restart", _unit(name), timeout=_RESTART_SECONDS)
+
+
+def _stopped_meanwhile(name: str) -> bool:
+    """Whether a person has stopped the instance while it was brought back. False when systemd does not say."""
+    try:
+        return _stopped(_at_rest(name))
+    except RuntimeError:
+        return False
+
+
 def return_fleet(
     names: list[str], version: str, *, binary: Path, begun: tuple[str, ...], begin: Callable[[str], None]
 ) -> None:
     """Bring back to version what a postponed update has put on another one, and leave the rest alone: somebody may be
-    using it. It looks at every target on record and at every instance that came up since.
+    using it. It looks at every target on record and at every instance that came up since. What a person has stopped
+    stays stopped.
 
     begin is told of each server before it is restarted, and begun is what an earlier run was told. Such a server has to
     answer on version before this returns, also when it runs that already: the earlier run may have ended before it saw an
@@ -310,16 +351,21 @@ def return_fleet(
     failures: list[str] = []
     for name in dict.fromkeys([*names, *begun, *_names()]):
         try:
-            props = _show(name)
+            props = _at_rest(name)
             pid = int(props["MainPID"])
-            if _left_behind(props, version, recorded=name in names or name in begun):
+            if _stopped(props):
+                continue
+            if not pid and name not in names and name not in begun:
+                _start_again(name)
+            elif not pid or not _tells(props, version):
                 _managed(name, props["FragmentPath"])
                 begin(name)
-                _replace("restart", name, version, pid, binary)
-            elif name in begun and pid:
+                _replace("try-restart" if pid else "restart", name, version, pid, binary)
+            elif name in begun:
                 _certify(name, version, 0, binary)
         except RuntimeError as error:
-            failures.append(f"{name} ({error})")
+            if not _stopped_meanwhile(name):
+                failures.append(f"{name} ({error})")
     if failures:
         raise RuntimeError("recovery failed for " + ", ".join(failures))
 
