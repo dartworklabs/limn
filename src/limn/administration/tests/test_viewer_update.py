@@ -19,7 +19,7 @@ def account(tmp_path, monkeypatch):
     monkeypatch.setenv("LIMN_READINESS_INSTANCE", "paper")
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv("LIMN_USER_UNIT_DIR", str(tmp_path / "units"))
-    monkeypatch.setattr(service, "systemctl", lambda *args: "enabled")
+    monkeypatch.setattr(service, "systemctl", lambda *args, **_options: "enabled")
     monkeypatch.setattr(service, "reload_units", lambda: None)
     monkeypatch.setattr(service, "running_fleet", lambda **_options: {"paper": os.getpid()})
     monkeypatch.setattr(service, "release_commit", lambda *args: "a" * 40)
@@ -114,7 +114,7 @@ def test_an_installation_that_was_killed_does_not_stay_in_preparation(account, m
     with pytest.raises(KeyboardInterrupt):
         service.execute(state, tools, "1.0.0")
 
-    def systemctl(*args):
+    def systemctl(*args, **_options):
         """The state of the unit; no answer at all for an empty one."""
         if not unit:
             raise RuntimeError("systemctl --user show failed")
@@ -251,7 +251,7 @@ def test_simultaneous_owner_requests_dispatch_once(account, monkeypatch):
     service.configure(state, tools, ["paper", "tailscale", *logins])
     starts = []
 
-    def control(*args):
+    def control(*args, **_options):
         if args[0] == "start":
             starts.append(args)
         return "enabled"

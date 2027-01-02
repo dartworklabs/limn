@@ -18,8 +18,10 @@ from limn.administration import (
     update_fleet_service as fleet,
     update_systemd_service as systemd,
     update_transaction_service as swap,
+    update_viewer_service as viewer,
 )
-from limn.administration.update_journal_store import state_dir
+from limn.administration.update_journal_store import account_lock, private_dir, read, state_dir
+from limn.administration.update_viewer_parse import Grant
 
 OLD, NEW, NOW = "0.4.79", "0.4.80", 2000
 LOST = "Failed to reload daemon: Transport endpoint is not connected"
@@ -61,7 +63,8 @@ try-restart | restart)
     sed -e "s/^MainPID=.*/MainPID=$pid/" -e "s/^StatusText=.*/StatusText=limn-v1 $(cat version) $pid 2000 1000 0/" \\
         "$name.show" > next && mv next "$name.show"
     case "$message" in during:*) printf '1\\n2\\n' > "$name.between" ;; esac ;;
-daemon-reload) ;;
+is-enabled) echo enabled ;;
+daemon-reload | start) ;;
 *) exit 99 ;;
 esac
 case "$message" in after:* | during:*) echo "${message#*:}" >&2; exit 1 ;; esac
@@ -99,7 +102,7 @@ def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             f"StatusText=limn-v1 {OLD} {pid} {NOW} 1000 0\nFragmentPath={tmp_path}/limn@.service\n"
         )
 
-    def prepare(version, current, workspace, installed, uv):
+    def prepare(version, current, workspace, installed, uv, **_approved):
         """The wheels of both versions, without a download."""
         wheels = [workspace / f"dartwork_limn-{v}-py3-none-any.whl" for v in (current, version)]
         for wheel in wheels:
@@ -130,9 +133,14 @@ def pauses(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return waited
 
 
+def tools(account: Path) -> swap.Tools:
+    """The programs of the account. uv is only named: no package is installed."""
+    return swap.Tools(Path("/usr/bin/uv"), account / "limn", Path(sys.executable))
+
+
 def update(account: Path) -> None:
     """One scheduled run of the updater."""
-    swap.run_update(state_dir(), swap.Tools(Path("/usr/bin/uv"), account / "limn", Path(sys.executable)), OLD)
+    swap.run_update(state_dir(), tools(account), OLD)
 
 
 def calls(account: Path, verb: str) -> int:
@@ -249,3 +257,98 @@ def test_a_call_that_hangs_is_asked_again_but_a_restart_is_not(monkeypatch: pyte
     with pytest.raises(RuntimeError, match=r"restart failed \(no answer in 15 s\)"):
         systemd.systemctl("restart", landed=lambda: False)
     assert asked == ["show"] * 4 + ["restart"]
+
+
+UNREAD = "Failed to get unit file state for limn-auto-update.timer: Transport endpoint is not connected"
+
+
+@pytest.fixture
+def grant(account: Path, monkeypatch: pytest.MonkeyPatch) -> Grant:
+    """The owner who may approve updates in the settings of paper, which runs as this process."""
+    monkeypatch.setattr(viewer, "release_commit", lambda *_args: "a" * 40)
+    status = account / "paper.show"
+    status.write_text(status.read_text().replace("101", str(os.getpid())))
+    private_dir(state_dir())
+    viewer.configure(state_dir(), tools(account), ["paper", "local", "alice"])
+    grant = viewer.grant_for(state_dir(), "local", "alice")
+    assert grant
+    return grant
+
+
+def approve(account: Path, grant: Grant) -> None:
+    """The owner asks for NEW in the settings dialog and confirms it."""
+    viewer.submit(state_dir(), viewer.propose(state_dir(), grant, OLD, NEW, account), 0)
+
+
+def install_approved(account: Path) -> None:
+    """One run of the unit that installs what an owner approved."""
+    with account_lock(state_dir()):
+        viewer.execute(state_dir(), tools(account), OLD)
+
+
+@pytest.mark.parametrize("answered", [0, 1], ids=["first look", "look before the commit"])
+def test_an_approved_installation_goes_on_when_systemd_drops_a_connection(
+    account: Path, grant: Grant, pauses: list[int], answered: int
+) -> None:
+    """The approval is used up when the installation starts, so a connection lost at either look at the timer would cost
+    the owner another one. Nobody waits for the installation: it asks again."""
+    approve(account, grant)
+    (account / "fail-is-enabled").write_text("\n" * answered + UNREAD + "\n")
+    install_approved(account)
+    assert viewer.outcome(state_dir(), grant, account)["status"] == "updated"
+    assert (state_dir() / "last").read_text() == f"updated {OLD} to {NEW}"
+    assert pauses == [2]
+
+
+def test_an_approved_installation_stops_when_the_timer_was_turned_off(
+    account: Path, grant: Grant, pauses: list[int]
+) -> None:
+    """A timer that is off ends is-enabled with a failure and no error text. That is an answer: nothing is installed and
+    it is not asked again."""
+    approve(account, grant)
+    (account / "fail-is-enabled").write_text(" \n" * 4)
+    with pytest.raises(RuntimeError, match="^systemctl --user is-enabled failed$"):
+        install_approved(account)
+    assert viewer.outcome(state_dir(), grant, account)["status"] == "failed"
+    assert (account / "version").read_text() == OLD
+    assert pauses == []
+
+
+@pytest.mark.parametrize("verb", ["is-enabled", "start"])
+def test_a_request_of_the_dialog_does_not_wait_for_systemd(
+    account: Path, grant: Grant, pauses: list[int], verb: str
+) -> None:
+    """The dialog gives up after 30 seconds: an offer, and an approval it cannot hand on, fail at the first lost
+    connection, and the approval leaves no installation behind."""
+    lost, failure = f"{UNREAD}\n", f"^systemctl --user {verb} failed .Transport endpoint is not connected.$"
+    if verb == "is-enabled":
+        (account / "fail-is-enabled").write_text(lost)
+        with pytest.raises(RuntimeError, match=failure):
+            viewer.propose(state_dir(), grant, OLD, NEW, account)
+    offer = viewer.propose(state_dir(), grant, OLD, NEW, account)
+    (account / f"fail-{verb}").write_text(lost)
+    with pytest.raises(RuntimeError, match=failure):
+        viewer.submit(state_dir(), offer, 0)
+    assert not read(state_dir() / "viewer-job")
+    assert pauses == []
+
+
+def test_the_progress_shown_in_the_dialog_does_not_wait_for_systemd(
+    account: Path, grant: Grant, pauses: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dialog asks for the progress again and again: one it gets no answer about is still in preparation, and one
+    whose unit ended without a result has failed."""
+
+    def killed(*_args: object) -> None:
+        """The process ends here, with nothing more written."""
+        raise KeyboardInterrupt
+
+    approve(account, grant)
+    monkeypatch.setattr(viewer, "run_update", killed)
+    with pytest.raises(KeyboardInterrupt):
+        install_approved(account)
+    (account / "limn-viewer-update.show").write_text("inactive\n")  # all that --value prints
+    (account / "fail-show").write_text(LOST + "\n")
+    assert viewer.outcome(state_dir(), grant, account)["status"] == "preparing"
+    assert viewer.outcome(state_dir(), grant, account)["status"] == "failed"
+    assert pauses == []

@@ -135,11 +135,6 @@ def viewer_unit(tools: Tools, state: Path) -> str:
     return prefix + f"ExecStart={_command(tools.limn)} auto-update _viewer\n"
 
 
-def viewer_systemctl(*args: str) -> str:
-    """Run a viewer update unit operation in the caller's account."""
-    return _systemctl(*args)
-
-
 def _validate_units() -> None:
     for name in (SERVICE, TIMER, RECOVERY):
         path = user_units() / name
