@@ -2,6 +2,8 @@
 
 import json
 import shutil
+from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -10,8 +12,10 @@ from hypothesis import given, strategies as st
 from limn.documents.assets import ASSET_MAX_BYTES, ASSET_POLICY
 from limn.platform.files import in_state_folder
 from limn.platform.git import run_git
+from limn.revisions import git_service
 from limn.revisions.image_parse import references
 from limn.revisions.image_service import ImageReads
+from limn.revisions.refusal_values import StepFailed
 from limn.runtime.documents import Doc
 
 from helpers import ps, req, split_resp
@@ -224,6 +228,36 @@ class RevisionImages(AccessBase):
             code, _, error = self.image(commit, ref=ref)
             self.assertEqual(code, status, error)
             self.assertTrue(json.loads(error)["reason"])
+
+    def test_a_picture_git_could_not_read_is_not_called_missing(self):
+        """Every read of git on the way to the picture's bytes, failed alone, refuses the request as unread, and the next
+        request answers the bytes. Only a picture the version does not have is missing from it."""
+        asked: list[Sequence[str]] = []
+        git_exec = git_service.git_exec
+
+        def failing_at(number, args, *rest):
+            """Git's own answer to the calls of a request, but a failure for the one of this number."""
+            asked.append(args)
+            return StepFailed("timeout") if len(asked) - 1 == number else git_exec(args, *rest)
+
+        def image(number=-1):
+            """The status of a request for the picture and the reason of its refusal, with that call failing."""
+            asked.clear()
+            with mock.patch.object(git_service, "git_exec", side_effect=partial(failing_at, number)):
+                code, _, body = self.image(self.swap)
+            return code, None if code == 200 else json.loads(body)["reason"]
+
+        self.assertEqual(self.image(self.swap)[2], B)  # the history is read, and kept
+        self.assertEqual(image(), (200, None))
+        reads = [" ".join(args[:2]) for args in asked]
+        self.assertEqual(reads, ["ls-tree -z", "cat-file -s", "cat-file blob", "ls-tree -lz", "cat-file blob"])
+        for number, command in enumerate(reads):
+            with self.subTest(number=number, command=command):
+                self.assertEqual(image(number), (404, "diff_unreadable"))
+                self.assertEqual(image(), (200, None))
+        self.md.write_text(SOURCE.replace("chart.svg", "absent.svg"), encoding="utf-8")
+        code, _, body = self.image(self.commit("a picture that is not there"))
+        self.assertEqual((code, json.loads(body)["reason"]), (404, "file_not_found"))
 
     def test_each_commit_uses_its_own_document_even_after_the_link_moves(self):
         """The new reference neither grants past changes to that file nor keeps the old one visible."""

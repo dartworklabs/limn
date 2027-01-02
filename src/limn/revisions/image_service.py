@@ -10,6 +10,7 @@ from limn.platform.files import in_state_folder
 from limn.platform.images import ASSET_MAX_BYTES, AssetTooLarge, asset_suffix
 from limn.platform.text import name_among
 from limn.revisions.image_parse import References, references
+from limn.revisions.refusal_values import DiffFailed
 from limn.runtime.documents import Doc
 
 RECENT = 100
@@ -236,18 +237,19 @@ class ImageReads:
             )
         return {"images": items, **({"images_limited": True} if refs.limited or self.left == 0 else {})}
 
-    def asset(self, repo: Path, sha: str, text: str, number: int) -> ImageRead:
-        """Reparse this side, then read only the selected regular file and only within the common byte cap."""
+    def asset(self, repo: Path, sha: str, text: str, number: int) -> ImageRead | DiffFailed:
+        """Reparse this side, then read only the selected regular file and only within the common byte cap. DiffFailed when
+        git did not say whether the side has it, or did not give all of it."""
         refs = self._refs(repo, text).items
         if not 1 <= number <= len(refs):
             return MissingImage()
         ref = refs[number - 1]
         entry = self._entries(repo, sha, {ref.git_path}).get(ref.git_path)
         if not entry:
-            return MissingImage()
+            return DiffFailed() if self.left == 0 else MissingImage()
         if entry.size > ASSET_MAX_BYTES:
             return AssetTooLarge(entry.size, ASSET_MAX_BYTES)
         data = self._git(repo, ["cat-file", "blob", entry.oid], ASSET_MAX_BYTES)
         if data is None or len(data) != entry.size:
-            return MissingImage()
+            return DiffFailed()
         return Image(ref.path, data)
