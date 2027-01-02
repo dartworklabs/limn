@@ -169,15 +169,17 @@ def revision_pin_scope(
     (issue #24) - so a moved or cloned checkout keeps the agent's lines - in the run's registered coordinates, and named
     in the repository lexically (repo_rel), so a folder replaced by a symlink after startup changes neither the pin's
     file nor its recorded ranges; a path the rule cannot place is dropped and the pin's hunks are inferred as before.
+    While git cannot tell which commit the close_ref names, the recorded ranges may be of this one: the pin's own range
+    would be a guess, so the answer is mode "commit" then, not stored.
     Unless the same pin facts were decided for this commit and path range before (ctx.cache), reads the commit's files
     within one of the cache's slots and decides with revisions.scope.pin_scope(); an unreadable commit is mode "commit"
     and not stored. read are the commit's files when the caller has them already (a HWP or Word document's paragraphs)."""
     projected = ctx.pins(pid, D.key, lambda path: repo_rel(D, repo, path))
     if projected is None:
         return PinNotInDoc()
-    named = (
-        (referenced_commit(repo, paths, rows, projected.close_ref, ctx.windows) or None) if projected.changes else None
-    )
+    named = referenced_commit(repo, paths, rows, projected.close_ref, ctx.windows) if projected.changes else ""
+    if named is None:
+        return pin_scope(None, projected, ())
     changes = [RepoRange(change.file, change.lo, change.hi) for change in matching_pin_changes(projected, head, named)]
     # The path range is part of the question: a LaTeX document's range leaves out another document's main file only while
     # its build on screen does not read it (BuildQueries.history_apart), so the same commit can read other files later.

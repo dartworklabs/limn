@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import time
+import unittest
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
@@ -26,8 +27,10 @@ from limn.revisions import (
     execution as revision_execution,
     git_service,
     history_access_service,
+    range_service,
     window_service,
 )
+from limn.revisions.refusal_values import DiffFailed, NoMergeBase
 
 from helpers import extract_js_fn, ps, run_node
 from helpers_access import REPO_OLD, AccessBase, join_revision_workers
@@ -745,6 +748,96 @@ class BaseTooOld(RangeRepo):
             for other in ("0" * 40, self.sha["notes"]):
                 code, body = self.call("GET", query + other)
                 self.assertEqual((code, body["reason"]), (404, "commit_not_recent"), other)
+
+    def test_a_base_git_could_not_look_up_is_unreadable(self):
+        """When git fails over whether alpha is an ancestor, or whether it changed the manuscript, no route says that
+        the history does not have it - the viewer would drop its last-seen record. The next request asks again."""
+        ends = "?commit=%s&base=%s" % (self.sha["after"], self.sha["alpha"])
+        with mock.patch.object(window_service, "REVISION_HISTORY_MAX", 4):
+            for words in (["merge-base", "--is-ancestor"], ["rev-list", "-1"]):
+
+                def fails(args, *rest, words=words):
+                    """git, which ends with an error at words."""
+                    return (128, "", "fatal: no answer") if args[:2] == words else git_service.git(args, *rest)
+
+                for path in ("/api/revision-diff", "/api/revision-build"):
+                    with self.subTest(words=words, path=path):
+                        with (
+                            mock.patch.object(history_access_service, "git", fails),
+                            mock.patch.object(range_service, "git", fails),
+                        ):
+                            code, body = self.call("GET", path + ends)
+                        self.assertEqual((code, body["reason"]), (404, "diff_unreadable"), body)
+                        code, body = self.call("GET", path + ends)
+                        self.assertEqual((code, body["reason"]), (404, "base_too_old"), body)
+
+
+class IsAncestor(unittest.TestCase):
+    """What an end of `git merge-base --is-ancestor` says about a commit, with git in place of a repository: one git
+    ends a read that failed with the status of a no, another with one of its own."""
+
+    def ask(self, *ancestor, history=(0, "new\nold\n", "")):
+        """(the answer, whether the history was read) when git ends the question with ancestor and the list of the
+        history with history."""
+        asked = []
+
+        def git(args, *_rest):
+            """git's two answers."""
+            asked.append(args[0])
+            return history if args[0] == "rev-list" else ancestor
+
+        with mock.patch.object(history_access_service, "git", git):
+            answer = history_access_service.is_ancestor(Path("repo"), "old", "new")
+        return answer, "rev-list" in asked
+
+    def test_a_yes_and_a_silent_no_are_taken_from_git(self):
+        """Neither needs the history."""
+        self.assertEqual(self.ask(0, "", ""), (True, False))
+        self.assertEqual(self.ask(1, "", ""), (False, False))
+
+    def test_any_other_end_is_decided_by_the_whole_history(self):
+        """A commit that is missing from a history read to its end is not of it. One that is there, which git did not
+        find, and a history that was not read to its end tell nothing."""
+        for ended in ((1, "", "error: Could not read abc"), (128, "", "fatal: Not a valid commit name old")):
+            for history, answer in (
+                ((0, "new\nother\n", ""), False),
+                ((0, "new\nold\n", ""), None),
+                ((128, "new\n", "fatal: bad object"), None),
+                ((None, "", ""), None),
+            ):
+                with self.subTest(ended=ended, history=history):
+                    self.assertEqual(self.ask(*ended, history=history), (answer, True))
+
+    def test_a_git_that_was_stopped_is_not_asked_for_more(self):
+        """git out of time or killed has not answered, and the longer walk of the history is not tried after it."""
+        self.assertEqual(self.ask(None, "", ""), (None, False))
+        self.assertEqual(self.ask(-9, "", ""), (None, False))
+
+    def test_a_no_with_an_error_does_not_part_two_ends_of_a_range(self):
+        """Two ends have no commit in common only when git said so in silence, or both histories were read to their end
+        and share none: an error at the question for an ancestor, or only at the one for the merge base, leaves it
+        unknown, and so does a commit that both histories have."""
+        error = "error: Could not read abc"
+        for ancestor, base, walked, answer in (
+            ("", "", (128, ""), NoMergeBase()),
+            (error, error, (0, ""), NoMergeBase()),
+            (error, error, (128, ""), DiffFailed()),
+            ("", error, (128, ""), DiffFailed()),
+            ("", error, (0, "c" * 40 + "\n"), DiffFailed()),
+        ):
+
+            def git(args, *_rest, ancestor=ancestor, base=base, walked=walked):
+                """git, which says no to every question about the two ends."""
+                if args[0] == "rev-list":
+                    return *walked, ""
+                return 1, "", ancestor if "--is-ancestor" in args else base
+
+            with (
+                self.subTest(ancestor=ancestor, base=base, walked=walked),
+                mock.patch.object(history_access_service, "git", git),
+                mock.patch.object(range_service, "git", git),
+            ):
+                self.assertEqual(range_service.resolve_range(Path("repo"), "a" * 40, "b" * 40), answer)
 
 
 class RangeOldSide(RangeRepo):

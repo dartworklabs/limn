@@ -6,6 +6,7 @@ Every case makes its own small Git repository and asks the routes, as the viewer
 Run: uv run pytest -q src/limn/revisions/tests/test_any_repository.py
 """
 
+import contextlib
 import resource
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from limn.platform import files
-from limn.platform.git import run_git
+from limn.platform.git import git as ask_git, run_git
 from limn.revisions import comparison, comparison_spec, git_service, pathspec_service, window_service
 
 from helpers import ps
@@ -197,6 +198,102 @@ class HistoryGitDoesNotList(AnyRepository):
         self.assertEqual((code, [row["id"] for row in listed["revisions"]]), (200, self.ids))
         self.assertNotIn("shallow", listed)
 
+    def silent(self, *words: str) -> contextlib.AbstractContextManager[object]:
+        """While this is entered, the history window's git fails when one of words is among its arguments."""
+
+        def git(args: Sequence[str], *rest: object) -> tuple[int | None, str, str]:
+            """git, which ends with an error at one of words."""
+            return (128, "", "fatal: no answer") if set(words) & set(args) else ask_git(args, *rest)
+
+        return mock.patch.object(window_service, "git", git)
+
+    def refused(self, query: str, reason: str) -> None:
+        """The diff that query asks for is 404 with reason."""
+        code, refused = self.call("GET", "/api/revision-diff?" + query)
+        self.assertEqual((code, refused.get("reason")), (404, reason), refused)
+
+    def test_a_merge_whose_parent_is_gone_is_unreadable_and_comes_back(self):
+        """Whether a commit is a merge the list leaves out is not known while its first parent cannot be read. That is
+        not remembered: once the parent is back, the same request shows the merge."""
+        self.git("checkout", "-q", "-b", "topic")
+        self.commits(1)
+        self.git("checkout", "-q", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "nothing of the manuscript")
+        self.git("merge", "-q", "--no-ff", "-m", "merge topic", "topic")
+        merge = self.git("rev-parse", "HEAD")
+        self.git("commit", "-q", "--allow-empty", "-m", "after the merge")
+        code, listed = self.call("GET", "/api/revisions")
+        self.assertEqual(code, 200)
+        self.assertNotIn(merge, [row["id"] for row in listed["revisions"]])
+        put_back = self.drop(merge + "^1")
+        self.refused("commit=" + merge, "diff_unreadable")
+        put_back()
+        code, shown = self.call("GET", "/api/revision-diff?commit=" + merge)
+        self.assertEqual((code, shown.get("id")), (200, merge), shown)
+
+    def test_an_unknown_id_in_a_whole_history_is_still_not_recent(self):
+        """git ends an id it never heard of as it ends a commit it cannot read; the history, read to its end without the
+        id, tells that it is none of it. So it is for an object that is no commit."""
+        for other in ("12345678" * 5, self.git("rev-parse", "HEAD^{tree}")):
+            self.refused("commit=" + other, "commit_not_recent")
+            self.refused("commit=%s&base=%s" % (self.ids[0], other), "commit_not_recent")
+
+    def test_an_unknown_id_in_a_broken_history_is_unreadable(self):
+        """With an old commit gone after the window was read, nobody can say that an unknown id is not of the history."""
+        self.assertEqual(self.call("GET", "/api/revisions")[0], 200)
+        self.drop("HEAD~4")
+        for query in ("commit=%s&base=%s" % (self.ids[0], "12345678" * 5), "commit=" + "12345678" * 5):
+            with self.subTest(query):
+                self.refused(query, "diff_unreadable")
+
+    def test_a_failed_shallow_check_is_not_remembered(self):
+        """Commits of a clone that may have been cut off are not kept: after a fetch the list has every one."""
+        self.clone("--depth", "2")
+        with self.silent("--is-shallow-repository"):
+            code, listed = self.call("GET", "/api/revisions")
+            self.assertEqual((code, len(listed["revisions"])), (200, 2))
+        self.git("fetch", "-q", "--unshallow")
+        code, listed = self.call("GET", "/api/revisions")
+        self.assertEqual((code, [row["id"] for row in listed["revisions"]]), (200, self.ids))
+
+    def list_beside(self, *before: str, after: Sequence[str] = ()) -> int:
+        """How many commits the list has when git fetch with the options before ends just before it is read, and one
+        with the options after just behind it."""
+
+        def log_rows(*asked: object) -> object:
+            """The list, between the two fetches."""
+            if before:
+                self.git("fetch", "-q", *before)
+            rows = listed_rows(*asked)
+            if after:
+                self.git("fetch", "-q", *after)
+            return rows
+
+        listed_rows = window_service._log_rows
+        with mock.patch.object(window_service, "_log_rows", log_rows):
+            code, listed = self.call("GET", "/api/revisions")
+        self.assertEqual(code, 200)
+        return len(listed["revisions"])
+
+    def test_a_list_read_beside_a_fetch_is_not_remembered(self):
+        """A fetch that completes a shallow clone just after the list was read, or cuts a whole one off just before it,
+        leaves HEAD where it is. The clone was whole at one of the two looks, and the list is cut all the same."""
+        self.clone("--depth", "2")
+        self.assertEqual(self.list_beside(after=["--unshallow"]), 2)
+        self.assertEqual(self.list_beside("--depth", "2"), 2)
+        self.git("fetch", "-q", "--unshallow")
+        code, listed = self.call("GET", "/api/revisions")
+        self.assertEqual((code, [row["id"] for row in listed["revisions"]]), (200, self.ids))
+
+    def test_a_packed_branch_whose_head_cannot_be_read_has_a_history(self):
+        """A branch in packed-refs has no file of its own, and is still not a branch without a commit: when git fails
+        over HEAD there, the history is unread and not empty. So it is when git cannot tell the branches either."""
+        self.git("pack-refs", "--all")
+        self.assertFalse((self.src / ".git" / "refs" / "heads" / "main").exists())
+        for words in (("--verify",), ("--verify", "for-each-ref"), ("--verify", "symbolic-ref")):
+            with self.subTest(words), self.silent(*words):
+                self.assert_unread("history_unreadable")
+
 
 class NothingToList(AnyRepository):
     """What has no history of the manuscript stays without a reason: nothing failed."""
@@ -211,6 +308,21 @@ class NothingToList(AnyRepository):
         self.init()
         self.assertEqual(self.call("GET", "/api/revisions"), (200, none))
         self.git("commit", "-q", "--allow-empty", "-m", "nothing")
+        self.assertEqual(self.call("GET", "/api/revisions"), (200, {"available": True, "revisions": []}))
+
+    def test_an_empty_window_is_not_called_a_repository_without_commits(self):
+        """HEAD was read and no commit holds the manuscript. When git then answers nothing more, whether the repository
+        has commits is not known, and the answer says that the history was not read."""
+        self.init()
+        self.git("commit", "-q", "--allow-empty", "-m", "nothing")
+
+        def only_head(args: Sequence[str], *rest: object) -> tuple[int | None, str, str]:
+            """git, which runs out of time at all but the question for HEAD."""
+            return ask_git(args, *rest) if "--verify" in args else (None, "", "")
+
+        with mock.patch.object(window_service, "git", only_head):
+            unread = {"available": False, "revisions": [], "reason": "history_unreadable"}
+            self.assertEqual(self.call("GET", "/api/revisions"), (200, unread))
         self.assertEqual(self.call("GET", "/api/revisions"), (200, {"available": True, "revisions": []}))
 
 
