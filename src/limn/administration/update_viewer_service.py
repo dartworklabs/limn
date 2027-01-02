@@ -15,8 +15,8 @@ from .update_artifacts_service import release_commit
 from .update_fleet_service import FleetDeferred, ManualWindow, running_fleet
 from .update_journal_parse import read_pending, version_key
 from .update_journal_store import MAX_RECORD_BYTES, account_lock, owned, read, user_units, write
-from .update_schedule_service import MARKER, TIMER, viewer_systemctl as systemctl, viewer_unit, write_runner
-from .update_systemd_service import reload_units
+from .update_schedule_service import MARKER, TIMER, viewer_unit, write_runner
+from .update_systemd_service import reload_units, systemctl
 from .update_transaction_service import Approval, Tools, run_update
 from .update_viewer_parse import Grant, Proposal, parse_grants, parse_proposal, parse_result
 
@@ -46,7 +46,7 @@ def configure(state: Path, tools: Tools | None, args: Sequence[str]) -> None:
     if len(record) > MAX_RECORD_BYTES:
         raise ValueError("viewer update roster too large")
     parse_grants(record)
-    if systemctl("is-enabled", TIMER) != "enabled":
+    if systemctl("is-enabled", TIMER, once=True).strip() != "enabled":
         raise RuntimeError("enable automatic updates first")
     path = user_units() / UNIT
     if owned(path) and not read(path).startswith(MARKER):
@@ -67,10 +67,12 @@ def grant_for(state: Path, provider: str, login: str) -> Grant | None:
     return grant if grant and grant.provider == provider else None
 
 
-def _available(state: Path, grant: Grant, candidate: str) -> None:
+def _available(state: Path, grant: Grant, candidate: str, *, once: bool = False) -> None:
+    """RuntimeError unless the grant still holds, the timer is on and candidate may be installed. once is for a request
+    the settings dialog waits for: a connection that systemd drops is told at once and not asked for again."""
     if (
         grant_for(state, grant.provider, grant.login) != grant
-        or systemctl("is-enabled", TIMER) != "enabled"
+        or systemctl("is-enabled", TIMER, once=once).strip() != "enabled"
         or not read(user_units() / UNIT).startswith(MARKER)
         or owned(state / "pending.json")
         or read(state / "blocked") == candidate
@@ -79,10 +81,10 @@ def _available(state: Path, grant: Grant, candidate: str) -> None:
 
 
 def propose(state: Path, grant: Grant, current: str, candidate: str, people: Path) -> Proposal:
-    """Require this server to be the generated unit's current MainPID."""
+    """Require this server to be the generated unit's current MainPID. The dialog waits for it, so systemd is asked once."""
     if version_key(candidate) <= version_key(current):
         raise ValueError("not a newer release")
-    _available(state, grant, candidate)
+    _available(state, grant, candidate, once=True)
     fleet = running_fleet(once=True)
     if fleet.get(grant.name) != os.getpid():
         raise RuntimeError("not designated instance")
@@ -123,11 +125,13 @@ def _result(state: Path, grant: Grant, people: Path) -> dict[str, object]:
 
 
 def _running() -> bool:
-    """Whether the one-shot unit still works on a job. True when systemd does not say."""
+    """Whether the one-shot unit still works on a job. True when systemd does not say, and it is asked once: the dialog
+    waits for the answer and comes back for the next."""
     try:
-        return systemctl("show", "-p", "ActiveState", "--value", UNIT) not in ("inactive", "failed")
+        state = systemctl("show", "-p", "ActiveState", "--value", UNIT, once=True).strip()
     except ERRORS:
         return True
+    return state not in ("inactive", "failed")
 
 
 def _cut_off(state: Path, version: str) -> str:
@@ -152,10 +156,11 @@ def outcome(state: Path, grant: Grant, people: Path) -> dict[str, object]:
 
 
 def submit(state: Path, proposal: Proposal, cutoff: int) -> None:
-    """Publish a single job under the same lock as CLI, recovery and scheduled installs."""
+    """Publish a single job under the same lock as CLI, recovery and scheduled installs. The dialog waits for it, so
+    systemd is asked once; a job whose unit did not start is taken back and recorded as failed."""
     job = replace(proposal, cutoff=cutoff)
     with account_lock(state):
-        _available(state, job.grant, job.candidate)
+        _available(state, job.grant, job.candidate, once=True)
         fleet = running_fleet(once=True)
         if time.time() >= job.expires or fleet != job.fleet or fleet.get(job.grant.name) != os.getpid():
             raise RuntimeError("expired or changed target")
@@ -165,7 +170,7 @@ def submit(state: Path, proposal: Proposal, cutoff: int) -> None:
         write(state / "viewer-job", json.dumps(asdict(job)))
         _record(state, job, "queued")
         try:
-            systemctl("start", "--no-block", UNIT)
+            systemctl("start", "--no-block", UNIT, once=True)
         except ERRORS:
             write(state / "viewer-job", "")
             _record(state, job, "failed")
@@ -182,6 +187,8 @@ def execute(state: Path, tools: Tools, current: str) -> None:
     grant = job.grant
 
     def validate() -> None:
+        """Ask again what the approval rests on. Nobody waits for it: a dropped connection is outwaited, for the approval
+        is used up already."""
         _available(state, grant, job.candidate)
         if grant.provider != "local" and not people_store.current_owner(Path(job.people), grant.login):
             raise RuntimeError("owner permission revoked")

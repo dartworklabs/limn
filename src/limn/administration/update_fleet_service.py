@@ -18,7 +18,7 @@ from .update_systemd_service import systemctl
 
 _MAX_VERSION_BYTES = 512
 _RESTART_SECONDS = 120  # how long systemd may take to stop one instance and start it again
-_FIELDS = ("Id", "LoadState", "ActiveState", "SubState", "MainPID", "StatusText", "FragmentPath")
+_FIELDS = ("Id", "LoadState", "ActiveState", "SubState", "MainPID", "Job", "StatusText", "FragmentPath")
 
 
 class FleetDeferred(RuntimeError):
@@ -59,7 +59,9 @@ def _names(once: bool = False) -> list[str]:
 
 
 def _show(name: str, once: bool = False) -> dict[str, str]:
-    """Read one complete snapshot, rejecting ambiguous output or an alias to a different unit."""
+    """Read one complete snapshot, rejecting ambiguous output or an alias to a different unit. Job is the number of what
+    systemd still has to do for the unit, "" when that is nothing and also when this systemd prints no such line: an
+    updater that refused every status for it could not be replaced by an update."""
     unit = _unit(name)
     result: dict[str, str] = {}
     output = systemctl("show", "--all", "--no-pager", "--property=" + ",".join(_FIELDS), unit, once=once)
@@ -68,6 +70,7 @@ def _show(name: str, once: bool = False) -> dict[str, str]:
         if not sep or key in result or key not in _FIELDS:
             raise RuntimeError(f"{name}: malformed systemd status")
         result[key] = value
+    result.setdefault("Job", "")
     if result.keys() != set(_FIELDS) or result["Id"] != unit or result["LoadState"] != "loaded":
         raise RuntimeError(f"{name}: cannot confirm loaded unit")
     if not re.fullmatch("[0-9]{1,10}", result["MainPID"]):
@@ -162,10 +165,14 @@ def idle_fleet(version: str, window: ManualWindow | None = None) -> dict[str, in
 
 
 def _restarted(name: str, previous_pid: int) -> bool:
-    """Whether the unit runs a process other than previous_pid, once systemd is between two states no more: a restart
-    whose answer was lost was taken after all. False after _RESTART_SECONDS of waiting for that, too."""
+    """Whether the unit runs a process other than previous_pid, once systemd has no job left for it and it is between two
+    states no more: a restart whose answer was lost was taken after all. One job lasts from the stop to the start, also
+    while the unit is inactive between them. RuntimeError when that takes longer than _RESTART_SECONDS: the restart was
+    taken, and is not to be asked for again."""
     deadline = time.monotonic() + _RESTART_SECONDS
-    while (props := _show(name))["ActiveState"] in ("activating", "deactivating") and time.monotonic() < deadline:
+    while (props := _show(name))["Job"] or props["ActiveState"] in ("activating", "deactivating"):
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{name}: systemd did not finish its restart in {_RESTART_SECONDS} s")
         time.sleep(1)
     return props["ActiveState"] == "active" and int(props["MainPID"]) not in (0, previous_pid)
 

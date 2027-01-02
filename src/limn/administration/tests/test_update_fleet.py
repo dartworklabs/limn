@@ -22,7 +22,11 @@ SYSTEMCTL = """#!/bin/sh
 set -eu
 [ "$1" = --user ] || exit 99
 cd "$HOME"
-for arg in "$@"; do last=$arg; done
+asked=
+for arg in "$@"; do
+    last=$arg
+    case "$arg" in --property=*) asked=$(echo "${arg#*=}" | tr , '|') ;; esac
+done
 case "$2" in
 list-units)
     [ "$last" = 'limn@*.service' ] || exit 99
@@ -32,7 +36,7 @@ list-units)
     done ;;
 show)
     name=${last#limn@}
-    cat "${name%.service}.show" ;;
+    grep -E "^($asked)=" "${name%.service}.show" ;;
 try-restart|restart)
     name=${last#limn@}
     name=${name%.service}
@@ -86,7 +90,7 @@ def unit(
     path = directory / f"{name}.{'next' if after else 'show'}"
     path.write_text(
         f"Id=limn@{name}.service\nLoadState=loaded\nActiveState={state}\nSubState={substate}\n"
-        f"MainPID={pid}\nStatusText={signal}\nFragmentPath={directory}/limn@.service\n"
+        f"MainPID={pid}\nJob=\nStatusText={signal}\nFragmentPath={directory}/limn@.service\n"
     )
     (directory / f"{name}.env").touch()
 
@@ -124,6 +128,28 @@ def test_idle_fleet_excludes_stopped_units(account: Path) -> None:
     unit(account, "stopped", state="inactive", pid=0, signal="")
     unit(account, "paper")
     assert idle_fleet("1.0.0") == {"paper": 101}
+
+
+@pytest.mark.parametrize(
+    "field", ["Id", "LoadState", "ActiveState", "SubState", "MainPID", "StatusText", "FragmentPath"]
+)
+def test_an_incomplete_status_defers_account(account: Path, field: str) -> None:
+    """Every field but the job must be told: nothing is concluded from a status that leaves one out."""
+    unit(account, "paper")
+    status = account / "paper.show"
+    lines = status.read_text().splitlines(keepends=True)
+    status.write_text("".join(line for line in lines if not line.startswith(f"{field}=")))
+    with pytest.raises(RuntimeError, match="^paper: cannot confirm loaded unit$"):
+        idle_fleet("1.0.0")
+
+
+def test_a_job_told_twice_defers_account(account: Path) -> None:
+    """The job may be left out, but not be told in two ways."""
+    unit(account, "paper")
+    with (account / "paper.show").open("a") as status:
+        status.write("Job=77\n")
+    with pytest.raises(RuntimeError, match="^paper: malformed systemd status$"):
+        idle_fleet("1.0.0")
 
 
 @pytest.mark.parametrize("state", ["failed", "activating", "deactivating", "reloading", "unknown"])
