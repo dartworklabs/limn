@@ -8,6 +8,7 @@ import threading
 from collections.abc import Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
 TOKEN = "github_pat_ThisIsTheSecretOfExample"
 ENV = {
@@ -118,11 +119,24 @@ class FakeGithub:
             number = int(path.rpartition("/")[2])
             return (200, json.dumps(self.described(number)).encode()) if number in self.numbers else (404, b"{}")
         name, _, rest = path.removeprefix("/repos/").partition("/git/")
-        bare = self.folder / (name + ".git")
+        owner, called, *more = name.split("/", 3)
+        name, more = owner + "/" + called.partition("?")[0], [unquote(part) for part in more]
+        number = next((n for n, held in self.numbers.items() if held.lower() == name.lower()), None)
+        if number is None:
+            return 404, b"{}"
+        bare = self.folder / (self.numbers[number] + ".git")
         if not bare.is_dir():
             return 404, b"{}"
+        if not rest and not more:
+            return 200, json.dumps(self.described(number)).encode()
+        if not rest:
+            there = git(bare, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads").split()
+            if len(more) == 1:
+                return 200, json.dumps([{"name": one} for one in there] if "&page=1" in path else []).encode()
+            return (200, b"{}") if more[1] in there else (404, b"{}")
         if rest.startswith("trees/"):
-            lines = git(bare, "ls-tree", "-r", "-l", "HEAD").splitlines()
+            at = "refs/heads/" + unquote(rest.removeprefix("trees/").partition("?")[0])
+            lines = git(bare, "ls-tree", "-r", "-l", at).splitlines()
             tree = []
             for line in lines:
                 about, _, file = line.partition("\t")

@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from limn.home.catalogue_service import MISSING, Catalogue
+from limn.home.catalogue_service import MISSING, NO_BRANCH, Catalogue
 from limn.home.clone_service import Cloned, Cloner, room_for
 from limn.home.contracts import (
     CannotDo,
@@ -36,6 +36,7 @@ from limn.home.settings_parse import HomeSettings
 from limn.home.state_service import arrived, as_it_was, mend, never_listed, replace_checkout, runs_over, take_back
 from limn.home.supervisor_service import Supervisor
 from limn.home.values import (
+    Branch,
     BuildRoot,
     Connecting,
     Failed,
@@ -173,6 +174,11 @@ class PaperDesk:
         until, why = self._notes.get(wanted, (0.0, None))
         return why if time.monotonic() < until else None
 
+    def fetches(self, wanted: PaperId) -> bool:
+        """Whether a paper that is open is being fetched anew, or from elsewhere."""
+        with self._guard:
+            return wanted in self._fetching
+
     def is_new(self, wanted: PaperId) -> bool:
         """Whether a paper has been open to nobody yet: it came in this run of the home and has not been answering, or its
         server never ran."""
@@ -243,16 +249,23 @@ class PaperDesk:
     # ------------------------------------------------------------ adding
 
     def add_repository(
-        self, number: RepositoryNumber, main: MainFile, build_root: BuildRoot | None, adder: Adder
+        self,
+        number: RepositoryNumber,
+        main: MainFile,
+        build_root: BuildRoot | None,
+        adder: Adder,
+        branch: Branch | None = None,
     ) -> Added | CannotDo:
-        """Connect a manuscript of a repository the home's tokens can read. To who may not see another paper of it the
-        repository is not there."""
+        """Connect a manuscript of a repository the home's tokens can read, of its default branch or this one. To who may
+        not see another paper of it the repository is not there."""
         repository = self.catalogue.known(number)
         if repository is None or self.catalogue.token_of(repository) is None:
             return MISSING
-        source = GithubSource(repository.number, repository.name, repository.branch)
+        source = GithubSource(repository.number, repository.name, branch or repository.branch)
         if self.readers.closed(self.registry.now(), source, adder.sight):
             return MISSING
+        if not self.catalogue.has(number, branch):
+            return NO_BRANCH
         if (full := room_for(self.folders.data, repository.size, self.free)) is not None:
             return full
         added = self._add(source, main, build_root or BuildRoot("."), adder, Connecting())
@@ -432,7 +445,7 @@ class PaperDesk:
             case GithubSource() as source:
                 pass
         first = not self.folders.checkout(paper.id).exists() and paper.origin is None
-        match self._current(source):
+        match self.current(source):
             case GithubSource() as now:
                 source = now
             case CannotDo() as why:
@@ -481,8 +494,9 @@ class PaperDesk:
         before it takes its place."""
         return self.claimed(replace(paper, source=FolderSource(checkout, False)))
 
-    def _current(self, source: GithubSource) -> GithubSource | CannotDo:
-        """The repository as GitHub names it now: it may have been renamed. Or why GitHub does not say."""
+    def current(self, source: GithubSource) -> GithubSource | CannotDo:
+        """The repository as GitHub names it now: it may have been renamed. Its branch stays, unless it is gone, as after
+        its work was merged: then the default one. Or why GitHub does not say."""
         token = self.catalogue.token_for(source)
         if token is None:
             return MISSING
@@ -490,7 +504,15 @@ class PaperDesk:
             case CannotDo() as why:
                 return why
             case Repository() as repository:
-                return GithubSource(repository.number, repository.name, repository.branch)
+                pass
+        now = GithubSource(repository.number, repository.name, source.branch)
+        if source.branch == repository.branch:
+            return now
+        match self.catalogue.github.has_branch(token, repository, source.branch):
+            case CannotDo() as why:
+                return why
+            case bool() as there:
+                return now if there else replace(now, branch=repository.branch)
 
     def _why_not(self, source: GithubSource, otherwise: CannotDo) -> CannotDo:
         """Why git could not fetch: git's own words are not told apart, so GitHub is asked."""
@@ -566,22 +588,33 @@ class PaperDesk:
             return GONE
         if type(paper.source) is not GithubSource or type(paper.standing) is not Ready:
             return BUSY
+        return self._fetch_later(wanted, lambda held: held)
+
+    def fetch_as(self, wanted: PaperId, size: int, changed: Callable[[Paper], Paper]) -> CannotDo | None:
+        """Fetch the repository that changed gives the paper, of this size (KiB), and only then have the paper be that
+        one. It stays open as it is meanwhile, and when that fails."""
+        if (full := room_for(self.folders.data, size, self.free)) is not None:
+            return full
+        return self._fetch_later(wanted, changed)
+
+    def _fetch_later(self, wanted: PaperId, changed: Callable[[Paper], Paper]) -> CannotDo | None:
+        """Fetch in a thread of its own, unless that is going on already."""
         with self._guard:
             if wanted in self._fetching:
                 return BUSY
             self._fetching.add(wanted)
         self._notes.pop(wanted, None)
-        self._later(self._refetch, wanted)
+        self._later(self._refetch, wanted, changed)
         return None
 
-    def _refetch(self, wanted: PaperId) -> None:
+    def _refetch(self, wanted: PaperId, changed: Callable[[Paper], Paper]) -> None:
         """Fetch beside the checkout, then change them while the server is down. The pins are in a folder of their own.
         Whatever goes wrong, the paper's server runs again at the end, over what is there."""
         try:
             paper = self.paper(wanted)
             if paper is None:
                 return
-            match self._fetched(paper, find_root=False):
+            match self._fetched(changed(paper), find_root=False):
                 case CannotDo() as why:
                     self._note(wanted, why)
                 case Paper() as ready:
@@ -759,7 +792,7 @@ def is_origin(origin: Origin, other: Other) -> bool:
 
 def _fetched_into(held: Paper, ready: Paper) -> Paper:
     """held with what fetching its repository told: somebody may have changed the rest meanwhile."""
-    return replace(held, source=ready.source, title=ready.title)
+    return replace(held, source=ready.source, inside=ready.inside, title=ready.title)
 
 
 def _not_fetched(error: Exception) -> CannotDo:

@@ -8,14 +8,24 @@ from dataclasses import dataclass
 from urllib.parse import quote, urlsplit
 
 from limn.home.contracts import CannotDo
-from limn.home.github_parse import GithubToken, Repository, Tree, TreeFile, repositories_in, repository_in, tree_in
+from limn.home.github_parse import (
+    GithubToken,
+    Repository,
+    Tree,
+    TreeFile,
+    branches_in,
+    repositories_in,
+    repository_in,
+    tree_in,
+)
 from limn.home.manuscript_parse import MAIN_NAMES, is_main, title_in
-from limn.home.values import MainFile, ReasonCode, RepositoryNumber, Title, Words
+from limn.home.values import Branch, MainFile, ReasonCode, RepositoryNumber, Title, Words
 
 API = "https://api.github.com"
 WAIT = 20.0
 MOST = 32 << 20  # of one answer: the file list of a big repository
 PAGE, PAGES = 100, 20
+BRANCH_PAGES = 5
 CANDIDATES = 40
 CANDIDATE_MOST = 512 * 1024
 REDIRECTS = 3
@@ -144,8 +154,43 @@ class Github:
             case Answered(value=value):
                 return repository_in(value) or NOT_FOUND
 
+    def named(self, token: GithubToken, name: str) -> Repository | CannotDo:
+        """One repository by its owner/name, which may be an older one."""
+        match self._json(token, "/repos/" + quote(name)):
+            case CannotDo() as why:
+                return why
+            case Answered(value=value):
+                return repository_in(value) or NOT_FOUND
+
+    def branches(self, token: GithubToken, repository: Repository) -> tuple[Branch, ...] | CannotDo:
+        """The repository's branches, its default one first."""
+        found: list[Branch] = []
+        for page in range(1, BRANCH_PAGES + 1):
+            path = "/repos/%s/branches?per_page=%d&page=%d" % (quote(repository.name), PAGE, page)
+            match self._json(token, path):
+                case CannotDo() as why:
+                    return why
+                case Answered(value=value):
+                    pass
+            listed = branches_in(value)
+            if listed is None:
+                return UNREACHABLE
+            found += listed
+            if len(listed) < PAGE:
+                break
+        return (repository.branch, *(one for one in found if one != repository.branch))
+
+    def has_branch(self, token: GithubToken, repository: Repository, branch: Branch) -> bool | CannotDo:
+        """Whether the branch is there."""
+        path = "/repos/%s/branches/%s" % (quote(repository.name), quote(branch, safe=""))
+        match self._json(token, path):
+            case CannotDo() as why:
+                return False if why is NOT_FOUND else why
+            case Answered():
+                return True
+
     def manuscripts(self, token: GithubToken, repository: Repository) -> Found | CannotDo:
-        """The manuscripts in the last commit of the repository's default branch, looked for in its likeliest files."""
+        """The manuscripts in the last commit of the repository's branch, looked for in its likeliest files."""
         at = "/repos/%s/git" % quote(repository.name)
         match self._json(token, "%s/trees/%s?recursive=1" % (at, quote(repository.branch, safe=""))):
             case CannotDo() as why:

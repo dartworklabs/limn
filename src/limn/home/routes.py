@@ -11,10 +11,11 @@ from limn.home.adding_service import Added, PaperDesk
 from limn.home.agents_service import GOOD_FOR, Agents, NewAgent
 from limn.home.catalogue_service import MISSING, Catalogue, Searched
 from limn.home.contracts import BackupStanding, CannotDo, Listening, NoPaper, Starting, Stopped
+from limn.home.following_service import Followable, Follower
 from limn.home.front_http import HomeRequest, HomeRoute, anyone, editors, owners, people
 from limn.home.links_routes import LinkAnswers
 from limn.home.manuscript_service import manuscripts_below
-from limn.home.papers_answer import Json, Reader, Seen, known_pins, may_remove, paper_answer, papers_answer
+from limn.home.papers_answer import Json, Reader, Seen, known_pins, may_follow, may_remove, paper_answer, papers_answer
 from limn.home.people_routes import readers_fields
 from limn.home.readers_service import Adder
 from limn.home.request_parse import (
@@ -22,6 +23,7 @@ from limn.home.request_parse import (
     AddRepository,
     add_request,
     asked_repository,
+    branch_request,
     build_root,
     redeem_request,
     refresh_request,
@@ -39,6 +41,7 @@ from limn.home.values import (
     MainFile,
     Paper,
     PaperId,
+    ReasonCode,
     RepositoryName,
     RepositoryNumber,
     Source,
@@ -51,6 +54,8 @@ from limn.web.reply import Reply, json_reply
 
 DONE: Json = {"ok": True}
 CRASHED = Words("")
+NOT_YOURS = CannotDo(ReasonCode("not_allowed"), Words("이 서버의 폴더를 쓰는 논문은 소유자만 바꿀 수 있습니다."))
+SHOWN = 20  # files that are named
 NO_BACKUP = "핀을 백업하지 못했습니다. 이 서버의 소유자에게 알리세요."
 
 
@@ -68,6 +73,7 @@ class HomeParts:
     desk: PaperDesk
     summaries: Summaries
     catalogue: Catalogue
+    follower: Follower
     agents: Agents
     links: LinkAnswers
     settings: Callable[[], HomeSettings]
@@ -152,7 +158,8 @@ class HomeAnswers:
         if summary is not None:
             parts.desk.answered(paper.id)
         seen_by = parts.desk.readers.seen_by(paper.id)
-        return Seen(paper, condition, summary, parts.desk.note(paper.id), parts.desk.is_new(paper.id), seen_by)
+        note, fresh = parts.desk.note(paper.id), parts.desk.is_new(paper.id)
+        return Seen(paper, condition, summary, note, fresh, seen_by, parts.desk.fetches(paper.id))
 
     def _in_sight(self, asked: HomeRequest) -> tuple[Paper, ...]:
         """The papers on the list that whoever asks may see."""
@@ -169,8 +176,9 @@ class HomeAnswers:
         """POST /api/papers/add."""
         login = _login(asked.principal)
         match accepted(add_request(asked.body)):
-            case AddRepository(repository=number, main=main, build_root=root, readers=readers):
-                added = self.parts.desk.add_repository(number, main, root, Adder(login, asked.sight, readers))
+            case AddRepository(repository=number, main=main, build_root=root, readers=readers, branch=branch):
+                adder = Adder(login, asked.sight, readers)
+                added = self.parts.desk.add_repository(number, main, root, adder, branch)
             case AddFolder(folder=folder, main=main, readers=readers):
                 added = self.parts.desk.add_folder(folder, main, Adder(login, asked.sight, readers))
         match added:
@@ -196,6 +204,29 @@ class HomeAnswers:
     def refetch(self, asked: HomeRequest) -> Reply | CannotDo:
         """POST /api/papers/<id>/refetch."""
         return _done(self.parts.desk.refetch(PaperId(asked.id)))
+
+    def _may_follow(self, asked: HomeRequest) -> CannotDo | None:
+        """Why this person may not say what the paper follows. One that is not there is told by who looks for it."""
+        paper = self.parts.desk.paper(PaperId(asked.id))
+        return NOT_YOURS if paper is not None and not may_follow(paper, _reader(asked.principal)) else None
+
+    def branches(self, asked: HomeRequest) -> Reply | CannotDo:
+        """POST /api/papers/<id>/branches: what the paper can follow. GitHub is asked now."""
+        if (no := self._may_follow(asked)) is not None:
+            return no
+        match self.parts.follower.look(PaperId(asked.id)):
+            case CannotDo() as why:
+                return why
+            case Followable() as found:
+                return json_reply(followable_fields(found))
+
+    def follow(self, asked: HomeRequest) -> Reply | CannotDo:
+        """POST /api/papers/<id>/follow."""
+        if (no := self._may_follow(asked)) is not None:
+            return no
+        branch = accepted(branch_request(asked.body))
+        refused = self.parts.follower.follow(PaperId(asked.id), branch)
+        return json_reply(DONE, 202) if refused is None else refused
 
     def remove(self, asked: HomeRequest) -> Reply | CannotDo:
         """POST /api/papers/<id>/remove. The pins are counted anew: one may have come since the list was read."""
@@ -239,10 +270,11 @@ class HomeAnswers:
 
     def refresh(self, asked: HomeRequest) -> Reply | CannotDo:
         """POST /api/sources/refresh: the one request that asks GitHub."""
-        number = accepted(refresh_request(asked.body))
-        if number is not None and self._closed(self._repository(number), asked):
+        wanted = accepted(refresh_request(asked.body))
+        if wanted is not None and self._closed(self._repository(wanted.repository), asked):
             return MISSING
-        refused = self.parts.catalogue.refresh(number)
+        number, branch = (None, None) if wanted is None else (wanted.repository, wanted.branch)
+        refused = self.parts.catalogue.refresh(number, branch)
         return json_reply(DONE, 202) if refused is None else refused
 
     def repositories(self, asked: HomeRequest) -> Reply:
@@ -279,17 +311,20 @@ class HomeAnswers:
     def manuscripts(self, asked: HomeRequest) -> Reply:
         """GET /api/sources/github/manuscripts. A repository that is not there for whoever asks is answered as one
         nobody ever looked through."""
-        number = accepted(asked_repository(asked.query))
+        wanted = accepted(asked_repository(asked.query))
+        number, branch = wanted.repository, wanted.branch
         source = self._repository(number)
         closed = self._closed(source, asked)  # asked of any number: the time it takes tells nobody which one is there
         there = self.parts.catalogue.known(number) is not None and not closed
-        searched = self.parts.catalogue.searched(number) if there else Searched()
+        searched = self.parts.catalogue.searched(number, branch) if there else Searched()
         found = searched.found
         return json_reply(
             {
                 "checked": searched.checked,
                 "busy": searched.busy,
                 "truncated": found is not None and found.truncated,
+                "branch": (branch or source.branch) if there else None,
+                "branches": list(searched.branches),
                 "error": None if searched.why is None else searched.why.words,
                 "reason": None if searched.why is None else searched.why.reason,
                 "readers": self._starts_with(source, asked) if there else None,
@@ -366,6 +401,25 @@ class HomeAnswers:
                 return json_reply({"token": secret, "id": made, "login": login, "name": name, "address": address})
 
 
+def followable_fields(found: Followable) -> Json:
+    """What a paper can follow. unsent is null for one that comes from GitHub already."""
+    folder = found.folder
+    return {
+        "repository": found.repository.name,
+        "branch": found.branch,
+        "branches": list(found.branches),
+        "unsent": None
+        if folder is None
+        else {
+            "commits": folder.unsent.commits,
+            "changed": list(folder.unsent.changed[:SHOWN]),
+            "changed_count": len(folder.unsent.changed),
+            "new": list(folder.unsent.new[:SHOWN]),
+            "new_count": len(folder.unsent.new),
+        },
+    }
+
+
 def home_routes(answers: HomeAnswers) -> tuple[HomeRoute, ...]:
     """Every path of the home but its page's files and the one that needs no identity."""
     one = "/api/papers/"
@@ -377,6 +431,8 @@ def home_routes(answers: HomeAnswers) -> tuple[HomeRoute, ...]:
         HomeRoute("POST", one, "/retry", editors, answers.retry),
         HomeRoute("POST", one, "/restart", editors, answers.restart),
         HomeRoute("POST", one, "/refetch", editors, answers.refetch),
+        HomeRoute("POST", one, "/branches", editors, answers.branches),
+        HomeRoute("POST", one, "/follow", editors, answers.follow),
         HomeRoute("POST", one, "/remove", editors, answers.remove),
         HomeRoute("POST", "/api/sources/refresh", None, editors, answers.refresh),
         HomeRoute("GET", "/api/sources/github", None, editors, answers.repositories),

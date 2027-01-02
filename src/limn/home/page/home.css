@@ -1064,3 +1064,35 @@ dialog h2 {
     transition: none !important;
   }
 }
+/* One thing with its name before it: a branch to choose, a repository. */
+.pick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--field-h);
+  margin: var(--space-2) 0;
+}
+.pick > :first-child {
+  flex: 0 0 4.5em;
+  color: var(--subtle-foreground);
+}
+.pick > strong {
+  overflow-wrap: anywhere;
+}
+.pick select {
+  flex: 1;
+  min-width: 0;
+  height: var(--field-h);
+}
+.files {
+  margin: 2px 0 var(--space-2);
+  padding-left: 1.4em;
+  color: var(--subtle-foreground);
+  overflow-wrap: anywhere;
+}
+#follow-unsent:not(:empty) {
+  margin: var(--space-3) 0;
+}
+#follow-trouble {
+  margin-top: var(--space-3);
+}

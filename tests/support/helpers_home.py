@@ -63,6 +63,7 @@ def paper(name: str, **fields: object) -> dict[str, object]:
         "building": False,
         "stale": False,
         "sync": None,
+        "fetching": False,
         "seen_by": None,
         "can": may(),
     }
@@ -71,7 +72,7 @@ def paper(name: str, **fields: object) -> dict[str, object]:
 
 def may(*actions: str) -> dict[str, bool]:
     """A paper's `can` with these actions allowed."""
-    return {name: name in actions for name in ("readers", "retry", "restart", "refetch", "remove")}
+    return {name: name in actions for name in ("readers", "retry", "restart", "refetch", "follow", "remove")}
 
 
 def link(name: str, **fields: object) -> dict[str, object]:
@@ -135,6 +136,7 @@ def every_state() -> list[dict[str, object]]:
             title=LONG_TITLE,
             source="folder",
             repository=None,
+            branch=None,
             folder="/srv/papers/" + "a-long-folder-name" * 6,
             by=None,
             updated=stamp(days=20),
@@ -175,6 +177,8 @@ class Stub:
             "busy": False,
             "truncated": False,
             "error": None,
+            "branch": "main",
+            "branches": ["main"],
             "manuscripts": [
                 {"main": "paper/main.tex", "title": "Queues at a Campus Bakery", "added": None, "former": None},
                 {"main": "paper/supplement.tex", "title": None, "added": None, "former": "bakery-queue"},

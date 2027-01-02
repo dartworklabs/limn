@@ -66,8 +66,8 @@
 | 할 수 있는 일 | 누가 |
 | --- | --- |
 | 논문 목록과 논문 보기 | 들어온 사람 모두. 제한한 논문은 고른 사람과 `owner`만 |
-| GitHub 저장소의 논문 추가, 다시 시도, 다시 시작, 다시 받기 | `editor` 이상인 사람 |
-| 이 서버의 폴더에 있는 논문 추가 | `owner` |
+| GitHub 저장소의 논문 추가, 브랜치 바꾸기, 다시 시도, 다시 시작, 다시 받기 | `editor` 이상인 사람 |
+| 이 서버의 폴더에 있는 논문 추가, 그 논문을 GitHub에서 받게 하기 | `owner` |
 | 논문 빼기 | `owner`. 추가한 사람도 핀이 하나도 없을 때는 뺄 수 있다 |
 | 에이전트 연결과 끊기 | 본인(`viewer` 제외). `owner`는 모두 끊을 수 있다 |
 | 논문을 볼 수 있는 사람 고르기 | `owner`, 그 논문을 추가한 `editor` |
@@ -168,6 +168,15 @@
 
 원고 폴더는 저장소의 뿌리이고, 빌드는 좁게 한다. 빌드 폴더는 원고 파일의 폴더이고, 원고가 `../`로 그 밖의 파일을 읽으면 그것까지 담는 가장 가까운 위 폴더다. 계산 코드와 원고가 한 저장소에 있어도 계산 코드를 빌드마다 복사하지 않는다. 첫 PDF를 만들지 못했으면 화면의 [빌드 폴더 바꾸기]로 더 넓은 폴더를 골라 다시 시도한다.
 
+### GitHub를 기본으로
+
+**원고와 그림은 GitHub에, 핀은 Limn에 둔다.** 저장소의 논문은 고른 브랜치를 따라가고, 거기에 올라온 것이 모두가 보는 것이다. 그래서 누가 어느 컴퓨터에서 고쳤는지 몰라도 된다. 이 서버의 폴더를 쓰는 논문은 그 폴더에 저장된 것을 보이므로, 올리지 않은 원고를 혼자 볼 때와 GitHub를 쓰지 않는 원고에만 쓴다.
+
+- 추가할 때 브랜치를 고른다. 처음 값은 저장소의 기본 브랜치다.
+- 브랜치를 바꾸거나([브랜치 바꾸기], `editor` 이상) 폴더의 논문을 저장소의 논문으로 바꿔도([GitHub에서 받기], `owner`) 같은 논문이다. `<id>`, 주소, 핀, 볼 수 있는 사람이 그대로다. 폴더의 논문이면 그 폴더의 저장소와 브랜치를 읽어 미리 고르고, 저장소 안에서 원고 폴더의 자리도 이어받으므로 핀의 경로가 어긋나지 않는다.
+- 새로 다 받은 뒤에 바꾼다. 받는 동안과 받지 못했을 때는 쓰던 것이 그대로 열려 있다. 서버의 폴더는 읽기만 한다.
+- 폴더에만 있는 것(올리지 않은 커밋, 커밋하지 않은 수정, git이 모르는 파일, 무시하도록 했지만 원고가 이름을 부르는 그림)은 바꾸기 전에 보인다. 막지는 않는다. 나중에 올려도 저절로 들어온다.
+
 저장소를 연결하는 것은 그 저장소의 내용을 그 논문을 볼 수 있는 사람들에게 보이는 일이다. 추가하는 화면에서 볼 사람을 고르고, 명령으로 더할 때는 `--owners-only`로 닫아 둔 뒤 화면에서 고른다.
 
 ### 논문의 상태
@@ -184,7 +193,7 @@
 - 받는 중에 홈이 꺼졌으면 다음에 켜질 때 받다 만 것을 지우고 처음부터 받는다. 폴더를 바꿔 넣는 사이에 꺼졌으면 옆에 둔 것(`checkout.old`, `state.before-*`)을 제자리로 되돌린다. 저장소는 동시에 둘까지 받고, 60초 동안 아무것도 오지 않으면 그만둔다.
 - 디스크에 남은 자리가 5 GB나 저장소 크기의 3배보다 적으면 받지 않는다(507 `disk_full`).
 - 빼면 홈이 받은 저장소는 지우고 핀이 든 상태 폴더는 남긴다. 사용자의 폴더는 건드리지 않는다.
-- 원격의 이력이 갈라지면(force push) 당기지 않고 이유를 보인다. [다시 받기]는 옆에 새로 다 받은 뒤에 바꾼다. 핀은 그대로다. 받지 못했으면 쓰던 것을 그대로 두고 그 이유를 10분 동안 보인다.
+- 원격의 이력이 갈라지거나(force push) 따라가던 브랜치가 없어지면 홈이 1분 안에 저절로 다시 받는다(`mending_service.Mender`). 브랜치가 머지된 뒤 지워졌으면 기본 브랜치로 옮겨 간다. 옆에 새로 다 받은 뒤에 바꾸고 핀은 그대로다. 같은 논문은 낫지 않으면 30분에 한 번만 다시 해 본다. 홈이 받은 저장소에서 누가 커밋하거나 파일을 고쳤으면 저절로 지우지 않고 사람이 [다시 받기]를 누를 때까지 둔다. 받지 못했으면 쓰던 것을 그대로 두고 그 이유를 10분 동안 보인다.
 
 ### 한 원고는 한 곳에서
 
@@ -344,6 +353,7 @@ limn url papers                                   # 사람들이 여는 주소
 | `init <이름>` | 홈을 만들고 켠다. `--owner`, `--auth`, `--data`, `--address`, `--port` |
 | `run [<이름>]` | 터미널에서 켠다 |
 | `papers` | 논문과 각각의 상태. 제한한 논문에는 몇 사람이 보는지도 나온다 |
+| `follow <논문>` | 폴더의 논문을 GitHub에서 받거나 브랜치를 바꾼다. `--branch`, `--yes` |
 | `add <폴더>` | 폴더를 논문으로 더한다. `--main`, `--doc`, `--title`, `--build-root`, `--git-pull`, `--owners-only` |
 | `import <인스턴스>` · `settle <논문>` | [쓰던 인스턴스 옮기기](#쓰던-인스턴스-옮기기). `import`도 `--owners-only`를 받는다 |
 | `remove <논문>` | 목록에서 뺀다. 핀은 남는다 |
@@ -363,8 +373,10 @@ limn url papers                                   # 사람들이 여는 주소
 | `GET /api/version` | 들어온 사람 모두 | 버전 |
 | `GET /api/home` | 들어온 사람 모두 | `version`, `address`, `utc_offset`(서버 시각이 UTC보다 앞선 분), `me`, `can`, `sources`, `agents`, `backup` |
 | `GET /api/papers` | 들어온 사람 모두 | `papers`: 아래의 논문 가운데 볼 수 있는 것. `links`: 볼 수 있는 바로가기 |
-| `POST /api/papers/add` | `editor` 이상 | `{"source": "github", "repository": <번호>, "main", "build_root"?}` 또는 `{"source": "folder", "folder", "main"}` → 202 `{"ok", "paper", "restored"}`. 둘 다 `readers`를 받는다: `null`은 모두, `{"people": [<로그인>], "groups": [<그룹의 id>]}`는 고른 사람만. 없으면 [논문을 볼 수 있는 사람](#논문을-볼-수-있는-사람)의 표를 따른다 |
+| `POST /api/papers/add` | `editor` 이상 | `{"source": "github", "repository": <번호>, "main", "build_root"?, "branch"?}` 또는 `{"source": "folder", "folder", "main"}` → 202 `{"ok", "paper", "restored"}`. 둘 다 `readers`를 받는다: `null`은 모두, `{"people": [<로그인>], "groups": [<그룹의 id>]}`는 고른 사람만. 없으면 [논문을 볼 수 있는 사람](#논문을-볼-수-있는-사람)의 표를 따른다 |
 | `POST /api/papers/{id}/retry` · `/restart` · `/refetch` | `editor` 이상 | `{"ok": true}`. `retry`는 `build_root`를 받는다 |
+| `POST /api/papers/{id}/branches` | `editor` 이상, 폴더의 논문은 `owner` | 따라갈 수 있는 것을 GitHub에 지금 묻는다. `repository`, `branch`(지금 것이나 폴더의 것), `branches`(기본 브랜치가 처음), `unsent`(폴더의 논문만: `commits`는 올리지 않은 커밋 수이고 브랜치를 올린 적이 없으면 `null`, `changed`·`new`는 파일 이름 20개까지, `changed_count`·`new_count`는 그 수. 아니면 `null`) |
+| `POST /api/papers/{id}/follow` | 위와 같다 | `{"branch"?}` → 202. 그 브랜치를 받기 시작한다. 없으면 `branches`가 답하는 `branch`다 |
 | `POST /api/papers/{id}/remove` | `owner`, 또는 핀이 없을 때 추가한 사람 | `{"ok": true}` |
 | `GET /api/papers/{id}/readers` | `owner`, 그 논문을 추가한 `editor` | `readers`(위와 같은 모양), `shared`(같은 파일을 여는 다른 논문이 있는지), `unread`(폴더가 어느 저장소의 것인지 알 수 없는 제한한 논문인지. `owner`에게만 참이 된다) |
 | `POST /api/papers/{id}/readers` | 위와 같다 | `{"readers"}` → `{"ok": true}` |
@@ -373,8 +385,8 @@ limn url papers                                   # 사람들이 여는 주소
 | `GET /api/people` | `editor` 이상 | `people`(`login`, `name`, `role`, `picture`, `last_seen`), `groups`(`id`, `name`, `people`), `can.change`. `owner`에게는 그룹마다 고른 논문의 수 `papers`와, 더할 만한 사람 `neighbours`도 준다 |
 | `POST /api/people/add` · `/role` · `/remove` | `owner` | 본문과 답은 논문의 멤버 관리([api.md](api.md) §인증)와 같다 |
 | `POST /api/groups/add` · `/api/groups/{id}/change` · `/remove` | `owner` | `{"name", "people"}` → `{"ok", "group"}`. `change`는 이름과 사람을 통째로 바꾼다. `remove`는 본문이 없다 |
-| `GET /api/sources/github` · `/api/sources/github/manuscripts?repository=` · `/api/sources/folders` | `editor` 이상, 폴더는 `owner` | 고를 수 있는 저장소, 그 원고, 폴더. 기억한 것만 답한다. 볼 수 없는 논문의 저장소는 홈이 모르는 저장소와 똑같이 답한다. 원고와 폴더에는 다시 더하면 제한이 이어지는지 `limited`와, 아무것도 고르지 않았을 때의 `readers`가 있다 |
-| `POST /api/sources/refresh` | `editor` 이상 | GitHub에 다시 묻기 시작한다. 202 |
+| `GET /api/sources/github` · `/api/sources/github/manuscripts?repository=&branch=` · `/api/sources/folders` | `editor` 이상, 폴더는 `owner` | 고를 수 있는 저장소, 그 원고(`branch` 없이는 기본 브랜치의 것이고, 답에 `branch`와 `branches`가 있다), 폴더. 기억한 것만 답한다. 볼 수 없는 논문의 저장소는 홈이 모르는 저장소와 똑같이 답한다. 원고와 폴더에는 다시 더하면 제한이 이어지는지 `limited`와, 아무것도 고르지 않았을 때의 `readers`가 있다 |
+| `POST /api/sources/refresh` | `editor` 이상 | `{"repository"?, "branch"?}`. GitHub에 다시 묻기 시작한다. 202. `branch`는 기본 브랜치를 살펴본 답의 `branches` 가운데 하나다 |
 | `GET /api/agents` · `POST /api/agents/{id}/revoke` | 사람 | 내 에이전트. `owner`에게는 모두 |
 | `POST /api/agents/code` | `editor` 이상 | `code`, `expires_in`, `address`, `command` |
 | `POST /api/agents/redeem` | **신원 없이** 코드로만 | `token`, `id`, `login`, `name`, `address` |
@@ -385,7 +397,7 @@ limn url papers                                   # 사람들이 여는 주소
 | --- | --- |
 | 입장·역할 | `401` `unauthenticated`·`headerless`·`loopback_agent_off`, `403` `not_member`·`not_allowed`·`viewer_only`·`owner_only`·`bad_origin`·`access_unreadable` |
 | 요청 | `400` `bad_field`, `404` `no_such_paper`(없거나 볼 수 없는 논문)·`not_found`(그 밖의 없는 것), `409` `busy`, `413` `body_too_large`, `500` `internal`. 그 밖의 요청 경계 코드는 [api.md](api.md) §오류 응답과 같다 |
-| 추가 | `404` `repository_not_found`·`main_not_found`, `403` `folder_not_allowed`, `409` `already_added`·`claimed_elsewhere`·`another_folder`, `507` `disk_full` |
+| 추가 | `404` `repository_not_found`·`main_not_found`·`no_such_branch`, `403` `folder_not_allowed`, `409` `already_added`·`not_on_github`(저장소에서 받은 폴더가 아니다)·`claimed_elsewhere`·`another_folder`, `507` `disk_full` |
 | GitHub | `502` `github_unreachable`, `token_missing`·`token_expired`·`clone_failed`·`clone_timeout` |
 | 새 커밋 | `diverged`·`sync_blocked`·`leads_outside`(링크가 원고 폴더를 다른 곳으로 돌린다. 추가할 때와 서버를 켤 때도 쓴다) |
 | 논문 서버 | `503` `starting`·`crashed`·`cannot_start`, `build_failed`. 다른 서버가 맡은 원고면 여기서도 `claimed_elsewhere`이고 `503`이다 |
@@ -396,7 +408,7 @@ limn url papers                                   # 사람들이 여는 주소
 | 에이전트 연결 | `403` `bad_code`, `429` `too_many_codes`·`too_many_tries` |
 | 백업·되살리기·가져오기 | `backup_failed`·`restore_failed`·`import_failed` |
 
-`papers`의 한 항목은 `id`, `url`, `title`, `main`, `build_root`(문서마다 폴더를 따로 정한 논문은 `null`), `source`(`github`·`folder`), `repository`, `branch`, `folder`, `state`(`connecting`·`failed`·`ready`), `step`(첫 PDF 전에만 `fetch`·`build`·`link`), `answering`, `starting`, `stopped`, `reason`, `error`, `updated`, `by`, `review`, `open`, `cover`, `building`, `stale`(이전 PDF를 보이는 중), `sync`(`reason`, `error`, `diverged`), `seen_by`(볼 수 있는 사람의 수, 모두에게 열렸으면 `null`), `can`을 갖는다.
+`papers`의 한 항목은 `id`, `url`, `title`, `main`, `build_root`(문서마다 폴더를 따로 정한 논문은 `null`), `source`(`github`·`folder`), `repository`, `branch`, `folder`, `state`(`connecting`·`failed`·`ready`), `step`(첫 PDF 전에만 `fetch`·`build`·`link`), `answering`, `starting`, `stopped`, `reason`, `error`, `updated`, `by`, `review`, `open`, `cover`, `building`, `stale`(이전 PDF를 보이는 중), `sync`(`reason`, `error`, `diverged`), `fetching`(열어 둔 채 저장소를 새로 받는 중), `seen_by`(볼 수 있는 사람의 수, 모두에게 열렸으면 `null`), `can`을 갖는다.
 
 `links`의 한 항목은 `id`(`link-`로 시작한다), `title`, `address`, `seen_by`, `can`(`readers`, `remove`)을 갖는다.
 
@@ -410,7 +422,7 @@ limn url papers                                   # 사람들이 여는 주소
 | 첫 PDF부터 만들지 못함 | 이유와 [다시 시도]·[빌드 폴더 바꾸기] | 원고가 읽는 파일이 빌드 폴더 밖에 있으면 더 넓은 폴더를 고른다 |
 | GitHub에 닿지 않음 | 이전 PDF와 이유 | 60초마다 저절로 다시 한다 |
 | 토큰 만료, 승인 대기 | `owner`에게는 어느 소유자의 토큰인지 | `limn home github add <소유자>` |
-| 이력이 갈라짐 | 이유와 [다시 받기] | [다시 받기] |
+| 이력이 갈라지거나 브랜치가 없어짐 | 이유와 [다시 받기] | 1분 안에 저절로 다시 받는다. 홈이 받은 저장소에 누가 손댄 흔적이 있을 때만 [다시 받기]를 누른다 |
 | 저장소의 링크가 원고를 밖으로 돌림 | 이유. 이미 열린 논문은 이전 커밋 그대로다 | 저장소에서 그 링크를 고쳐 올린다. 처음 추가할 때였으면 [다시 시도]한다 |
 | 논문 서버가 계속 죽거나 답하지 않음 | 그 논문에 이유와 [다시 시작] | `journalctl --user -u limn@<홈>`. 줄 앞에 논문의 `<id>`가 있다 |
 | `people.json`·`access.json`을 읽을 수 없음 | 아무도 들어오지 못한다는 안내 | 파일을 고치거나 `limn home restore --access` |

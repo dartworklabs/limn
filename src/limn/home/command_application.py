@@ -56,6 +56,7 @@ NAMING = frozenset(
         "another_folder",
         "claimed_elsewhere",
         "repository_not_found",
+        "token_missing",
         "not_found",
         "backup_failed",
         "restore_failed",
@@ -101,6 +102,7 @@ class Options(argparse.Namespace):
     at: str | None = None
     keep_days: int | None = None
     yes: bool = False
+    branch: str | None = None
 
 
 def in_english(answer: Json) -> str:
@@ -313,6 +315,32 @@ def _link(data: Path, options: Options) -> int:
     added = asked(data, question).get("link")
     print("added: %s, %s" % (title, options.what))
     print("%s can see it on the list - who comes in there is decided there" % seen_by(added))
+    return 0
+
+
+def _follow(data: Path, options: Options, tools: CommandTools) -> int:
+    """`limn home follow`: shows what would change, and asks when GitHub lacks something the folder has."""
+    found = asked(data, {"do": "branches", "paper": options.paper})
+    branch, unsent = options.branch or found.get("branch"), found.get("unsent")
+    print("%s, branch %s" % (found.get("repository"), branch))
+    lacks = False
+    for count, files, words in (
+        ("commits", None, "commits that were not pushed"),
+        ("changed_count", "changed", "changed files that were not committed"),
+        ("new_count", "new", "files GitHub does not have"),
+    ):
+        number = unsent.get(count) if is_object(unsent) else 0
+        if number == 0:
+            continue
+        lacks = True
+        print("the folder's branch was never pushed" if number is None else "%s %s" % (number, words))
+        names = unsent.get(files) if is_object(unsent) and files is not None else None
+        for name in names if is_list(names) else ():
+            print("  %s" % name)
+    if lacks and not tools.agreed("The paper will lack these until they are pushed. Go on?", options.yes):
+        return 1
+    asked(data, {"do": "follow", "paper": options.paper, "branch": branch})
+    print("fetching: the paper stays open meanwhile, its pins stay, and the folder is left as it is")
     return 0
 
 
@@ -556,6 +584,9 @@ def _parser() -> argparse.ArgumentParser:
     link.add_argument("what", nargs="?", metavar="address")
     link.add_argument("--title", help="what the list calls it")
     link.add_argument("--owners-only", action="store_true", help="show it to nobody but owners until others are chosen")
+    follow = verb("follow", "Have a paper come from GitHub where it was a folder here, or from another branch")
+    follow.add_argument("paper", help="its id in the address: /p/<id>/")
+    follow.add_argument("--branch", metavar="NAME", help="the branch (default: the one it has, or its folder is on)")
     for name, words, what in (
         ("roots", "The folders of this machine whose manuscripts owners may add from the page", "folder"),
         ("github", "The GitHub tokens with which the home reads repositories, one for each owner", "owner"),
@@ -574,7 +605,7 @@ def _parser() -> argparse.ArgumentParser:
     only = restore.add_mutually_exclusive_group()
     only.add_argument("--paper", metavar="ID", help="this paper alone")
     only.add_argument("--access", action="store_true", help="the list of people instead, when it was lost")
-    for sub in (remove, restore):
+    for sub in (remove, follow, restore):
         sub.add_argument("--yes", action="store_true", help="do not ask")
     return ap
 
@@ -590,6 +621,7 @@ def cmd_home(argv: Sequence[str], tools: CommandTools, github: Github | None = N
         "remove": lambda: _remove(data, options, tools),
         "settle": lambda: _settle(data, options, tools),
         "link": lambda: _link(data, options),
+        "follow": lambda: _follow(data, options, tools),
         "roots": lambda: _roots(data, options),
         "github": lambda: _github(data, options, tools, github or Github()),
         "backup": lambda: _backup(data, options),

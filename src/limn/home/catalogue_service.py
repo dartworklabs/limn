@@ -10,7 +10,7 @@ from limn.home.contracts import CannotDo
 from limn.home.github_parse import GithubToken, Repository
 from limn.home.github_service import Found, Github
 from limn.home.github_store import TokensUnusable
-from limn.home.values import GithubSource, Moment, ReasonCode, RepositoryName, RepositoryNumber, Words
+from limn.home.values import Branch, GithubSource, Moment, ReasonCode, RepositoryName, RepositoryNumber, Words
 
 MISSING = CannotDo(
     ReasonCode("token_missing"),
@@ -36,13 +36,17 @@ class Listing:
     problems: tuple[Problem, ...] = ()
 
 
+NO_BRANCH = CannotDo(ReasonCode("no_such_branch"), Words("그 브랜치가 GitHub에 없습니다. 먼저 올린 뒤 다시 하세요."))
+
+
 @dataclass(frozen=True)
 class Searched:
-    """One repository's manuscripts; why says what kept the last search from an answer."""
+    """One branch's manuscripts, and the branches beside it; why says what kept the last search from an answer."""
 
     checked: Moment | None = None
     busy: bool = False
     found: Found | None = None
+    branches: tuple[Branch, ...] = ()
     why: CannotDo | None = None
 
 
@@ -55,7 +59,7 @@ class Catalogue:
     now: Callable[[], Moment]
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _listing: Listing = field(default_factory=Listing)
-    _searched: dict[RepositoryNumber, Searched] = field(default_factory=dict)
+    _searched: dict[tuple[RepositoryNumber, Branch | None], Searched] = field(default_factory=dict)
 
     def held(self) -> tuple[GithubToken, ...]:
         """The tokens now; none while the file cannot be used, which listing reports."""
@@ -68,16 +72,21 @@ class Catalogue:
         """The repositories as last listed."""
         return self._listing
 
-    def searched(self, number: RepositoryNumber) -> Searched:
-        """A repository's manuscripts as last found."""
-        return self._searched.get(number, Searched())
+    def searched(self, number: RepositoryNumber, branch: Branch | None = None) -> Searched:
+        """The manuscripts as last found of a repository's branch, None for its default one."""
+        return self._searched.get((number, branch), Searched())
+
+    def has(self, number: RepositoryNumber, branch: Branch | None) -> bool:
+        """Whether a repository was last seen with this branch. Its default one, None, it always has."""
+        return branch is None or branch in self.searched(number).branches
 
     def known(self, number: RepositoryNumber) -> Repository | None:
         """A repository of the last list."""
         return next((r for r in self._listing.repositories if r.number == number), None)
 
-    def refresh(self, number: RepositoryNumber | None) -> CannotDo | None:
-        """Ask GitHub for the list, or for one repository's manuscripts, unless that is being asked already."""
+    def refresh(self, number: RepositoryNumber | None, branch: Branch | None = None) -> CannotDo | None:
+        """Ask GitHub for the list, or for the manuscripts of one repository's branch, unless that is being asked
+        already. A branch is one of those that the look through the default one named."""
         if number is None:
             with self._lock:
                 if self._listing.busy:
@@ -89,12 +98,15 @@ class Catalogue:
         token = None if repository is None else self.token_of(repository)
         if repository is None or token is None:
             return MISSING
+        if not self.has(number, branch):
+            return NO_BRANCH
         with self._lock:
-            before = self.searched(number)
+            before = self.searched(number, branch)
             if before.busy:
                 return None
-            self._searched[number] = replace(before, busy=True)
-        threading.Thread(target=self._search, args=(token, repository), name="limn-github-search", daemon=True).start()
+            self._searched[number, branch] = replace(before, busy=True)
+        args = (token, repository, branch)
+        threading.Thread(target=self._search, args=args, name="limn-github-search", daemon=True).start()
         return None
 
     def token_of(self, repository: Repository) -> GithubToken | None:
@@ -104,6 +116,10 @@ class Catalogue:
     def token_for(self, source: GithubSource) -> GithubToken | None:
         """The token that reads a paper's repository."""
         return self._owners(source.name)
+
+    def token_named(self, name: str) -> GithubToken | None:
+        """The token that reads the repository called owner/name."""
+        return self._owners(RepositoryName(name))
 
     def _owners(self, name: RepositoryName) -> GithubToken | None:
         """The token of a repository's owner."""
@@ -132,17 +148,23 @@ class Catalogue:
             found.sort(key=lambda r: r.pushed or "", reverse=True)
             self._listing = Listing(self.now(), False, tuple(found), tuple(problems))
 
-    def _search(self, token: GithubToken, repository: Repository) -> None:
-        """Look through one repository."""
-        searched = Searched(self.now(), False, self.searched(repository.number).found, None)
+    def _search(self, token: GithubToken, repository: Repository, branch: Branch | None) -> None:
+        """Look through one branch. What its neighbours are called is left out when GitHub does not say."""
+        before = self.searched(repository.number, branch)
+        searched = Searched(self.now(), False, before.found, before.branches, None)
         try:
-            match self.github.manuscripts(token, repository):
+            match self.github.branches(token, repository):
+                case CannotDo():
+                    pass
+                case tuple() as branches:
+                    searched = replace(searched, branches=branches)
+            match self.github.manuscripts(token, replace(repository, branch=branch or repository.branch)):
                 case CannotDo() as why:
                     searched = replace(searched, why=why)
                 case Found() as found:
                     searched = replace(searched, found=found)
         finally:
-            self._searched[repository.number] = searched
+            self._searched[repository.number, branch] = searched
 
     def wait_idle(self, most: float) -> bool:
         """Wait until nothing is being asked, for at most this long."""

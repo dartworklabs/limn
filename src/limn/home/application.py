@@ -17,12 +17,14 @@ from limn.home.clone_service import GITHUB, Cloner
 from limn.home.clones_service import Clones
 from limn.home.contracts import CannotDo, Other, OtherHome
 from limn.home.control_application import Control, ControlDoor
+from limn.home.following_service import Follower
 from limn.home.front_http import HomeHandler, HomeWeb
 from limn.home.github_service import API, Github
 from limn.home.github_store import FILE as TOKEN_FILE, read_tokens
 from limn.home.launch_service import Command, Folders, HomeFacts, Launcher, documents_of
 from limn.home.links_routes import LinkAnswers, link_routes
 from limn.home.links_service import LinkDesk
+from limn.home.mending_service import Mender
 from limn.home.moving_service import Mover
 from limn.home.old_doors_application import OldDoors
 from limn.home.page_answer import PAGE_DIR, home_page_answer, read_home_page
@@ -39,6 +41,7 @@ from limn.home.state_service import Copier, as_it_was, stamp_of
 from limn.home.summary_parse import Summary
 from limn.home.summary_service import Summaries
 from limn.home.supervisor_service import Supervisor, python_command
+from limn.home.tracked_service import untouched
 from limn.home.values import (
     FolderSource,
     GithubSource,
@@ -150,6 +153,7 @@ class Home:
     backups: Backups
     control: ControlDoor
     agents: Agents
+    mender: Mender
     ending: threading.Event = field(default_factory=threading.Event)
 
     def handler(self) -> type[HomeHandler]:
@@ -158,13 +162,14 @@ class Home:
 
     def start(self) -> None:
         """Start the papers' servers, open their old addresses, listen to this machine's commands, watch the clock for the
-        next backup and the list for people who left."""
+        next backup, the list for people who left and the papers for those that stopped following GitHub."""
         self.desk.start()
         self.doors.settle()
         threading.Thread(target=self.doors.watch, name="limn-old-doors", daemon=True).start()
         self.control.open()
         threading.Thread(target=self.backups.watch, name="limn-backups", daemon=True).start()
         threading.Thread(target=self.agents.watch, args=(self.ending,), name="limn-agents", daemon=True).start()
+        threading.Thread(target=self.mender.watch, args=(self.ending,), name="limn-mender", daemon=True).start()
 
     def close(self) -> None:
         """End everything that was started, the papers' servers last."""
@@ -306,7 +311,8 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         sight_of,
         needs.say,
     )
-    summaries = Summaries(supervisor.condition, options.key)
+    summaries, follower = Summaries(supervisor.condition, options.key), Follower(desk, catalogue)
+    mender = Mender(desk, summaries.of, lambda wanted: untouched(folders.checkout(wanted)))
     agents = Agents(
         Codes(),
         security.current_tokens,
@@ -340,6 +346,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
             desk,
             summaries,
             catalogue,
+            follower,
             agents,
             link_answers,
             settings,
@@ -385,8 +392,8 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         return summaries.of([paper]).get(paper)
 
     mover = Mover(desk, folders, asked_now, lambda: stamp_of(Moment(needs.now())), arriving)
-    control = ControlDoor(folders, Control(folders, desk, backups, restorer, mover, catalogue, links), needs.say)
-    return Home(options, web, desk, supervisor, summaries, doors, catalogue, backups, control, agents)
+    control = ControlDoor(folders, Control(folders, desk, backups, restorer, mover, follower, links), needs.say)
+    return Home(options, web, desk, supervisor, summaries, doors, catalogue, backups, control, agents, mender)
 
 
 def kept_papers(folders: Folders, papers: Papers) -> tuple[PaperId, ...]:

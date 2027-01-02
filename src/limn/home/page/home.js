@@ -215,6 +215,9 @@ class Paper {
     this.address = asPaperAddress(entry.url);
     this.local = asText(entry.source) === 'folder';
     this.place = asKnownText(this.local ? entry.folder : entry.repository);
+    this.branch = asKnownText(entry.branch);
+    /** whether its repository is being fetched while it stays open */
+    this.fetching = asFlag(entry.fetching);
     this.title = asKnownText(entry.title) || this.place || asText(entry.main);
     this.folders = foldersAbove(asText(entry.main));
     this.buildRoot = asKnownText(entry.build_root); // '' for one whose documents each have their own
@@ -232,6 +235,7 @@ class Paper {
       retry: asFlag(can.retry),
       restart: asFlag(can.restart),
       refetch: asFlag(can.refetch),
+      follow: asFlag(can.follow),
       remove: asFlag(can.remove),
     };
   }
@@ -352,6 +356,16 @@ const button = (id) => part(id, HTMLButtonElement);
 const field = (id) => part(id, HTMLInputElement);
 /** @param {string} id */
 const dialog = (id) => part(id, HTMLDialogElement);
+/** @param {string} id */
+const choices = (id) => part(id, HTMLSelectElement);
+
+/** Offer these branches in a list, with the one that is chosen now. @param {string} id @param {string[]} all @param {string} now */
+function offerBranches(id, all, now) {
+  const list = choices(id);
+  if (JSON.stringify([...list.options].map((one) => one.value)) !== JSON.stringify(all))
+    list.replaceChildren(...all.map((name) => make('option', { value: name }, name)));
+  list.value = now;
+}
 
 /**
  * An element with attributes, listeners (a function under its event's name) and children. A string child is text.
@@ -612,9 +626,10 @@ function newsOf(paper) {
   } else {
     if (condition.starting) notes.append(make('p', { class: 'note' }, say('논문을 여는 중입니다')));
     else if (!condition.answering) notes.append(warning(say('지금 불러오지 못했습니다')));
+    if (paper.fetching) notes.append(make('p', { class: 'note' }, say('GitHub에서 받고 있습니다')));
     if (condition.building) notes.append(make('p', { class: 'note' }, say('PDF를 만들고 있습니다')));
     if (condition.stale) notes.append(warning(say('PDF를 만들지 못해 이전 PDF를 보여 줍니다')));
-    if (condition.sync) {
+    if (condition.sync && !paper.fetching) {
       notes.append(warning(condition.sync.trouble.sentence(say('새 내용을 가져오지 못하고 있습니다.'))));
       if (condition.sync.diverged && paper.may.refetch)
         actions.append(actionButton(paper, 'refetch', say('다시 받기'), true));
@@ -649,6 +664,13 @@ function moreOf(paper) {
           'button',
           { 'data-key': paper.id + '/readers', click: () => void openReaders(paper) },
           say('볼 수 있는 사람'),
+        )
+      : null,
+    paper instanceof Paper && paper.may.follow && !(paper.condition instanceof Failed)
+      ? make(
+          'button',
+          { 'data-key': paper.id + '/follow', click: () => void openFollow(paper) },
+          paper.local ? say('GitHub에서 받기') : say('브랜치 바꾸기'),
         )
       : null,
     paper.may.remove && !(paper instanceof Paper && paper.condition instanceof Failed)
@@ -696,6 +718,9 @@ function drawLine(paper) {
           icon(paper.local ? 'folder' : 'git-branch'),
           make('span', {}, paper.local ? endOf(paper.place) : paper.place),
         ),
+        ['', 'main', 'master'].includes(paper.branch)
+          ? null
+          : make('span', { title: say('브랜치') }, make('span', {}, paper.branch)),
         when ? make('time', { title: paper.updated }, when) : null,
         paper.seenBy === null ? null : make('span', {}, icon('lock'), say('{n}명만', { n: paper.seenBy })),
       ),
@@ -902,7 +927,8 @@ let homeReadAt = -Infinity;
 function nextLook() {
   if (addWatches()) return 2000;
   const moving = papers?.some(
-    ({ condition }) => condition instanceof Connecting || (condition instanceof Ready && condition.building),
+    ({ condition, fetching }) =>
+      fetching || condition instanceof Connecting || (condition instanceof Ready && condition.building),
   );
   return lost || moving ? 5000 : 30000;
 }
@@ -1065,6 +1091,9 @@ class Adding {
     /** @type {Manuscript[] | null} null while they are looked for */
     this.manuscripts = null;
     this.mayType = false;
+    /** @type {string[]} the chosen repository's branches, its default one first */
+    this.branches = [];
+    this.branch = '';
     this.main = '';
     this.sending = false;
     /** why the places, or the manuscripts, could not be read */
@@ -1191,10 +1220,12 @@ async function readRepositories(mine) {
   return null;
 }
 
-/** Choose a repository or a folder and find its manuscripts. @param {string} key */
-function choosePlace(key) {
+/** Choose a repository or a folder and find its manuscripts. @param {string} key @param {string} [branch] of the repository */
+function choosePlace(key, branch = '') {
   if (!adding) return;
+  if (adding.chosen !== key) adding.branches = [];
   adding.chosen = key;
+  adding.branch = branch;
   adding.main = '';
   adding.mayType = false;
   adding.mainsTrouble = '';
@@ -1213,17 +1244,20 @@ function preferFirst(mine) {
 }
 /** Have the server look through a repository and show what it finds. @param {Adding} mine @param {string} key */
 async function readManuscripts(mine, key) {
-  const current = () => mine === adding && mine.chosen === key;
+  const { branch } = mine,
+    at = branch && { branch },
+    current = () => mine === adding && mine.chosen === key && (mine.branch === branch || !branch);
   const gaveUp = (/** @type {string} */ text) => {
     if (!current()) return;
     mine.manuscripts = [];
     mine.mainsTrouble = text;
     drawAdd();
   };
-  const asked = await ask('/api/sources/refresh', { repository: Number(key) });
+  const asked = await ask('/api/sources/refresh', { repository: Number(key), ...at });
   if (!(asked instanceof Answer)) return gaveUp(failure(asked));
   for (let tries = 0; current(); tries++) {
-    const outcome = await ask('/api/sources/github/manuscripts?repository=' + encodeURIComponent(key));
+    const query = new URLSearchParams({ repository: key, ...at });
+    const outcome = await ask('/api/sources/github/manuscripts?' + query);
     if (!(outcome instanceof Answer)) return gaveUp(failure(outcome));
     if (!current()) return;
     try {
@@ -1231,6 +1265,8 @@ async function readManuscripts(mine, key) {
         mine.manuscripts = asList(outcome.body.manuscripts, (entry) => new Manuscript(entry));
         mine.mayType = asFlag(outcome.body.truncated) || !mine.manuscripts.length;
         mine.choice = new Choice(outcome.body.readers);
+        mine.branches = asNames(outcome.body.branches);
+        mine.branch = asKnownText(outcome.body.branch);
         if (outcome.body.error)
           mine.mainsTrouble = Trouble.read(outcome.body).sentence(say('이 저장소를 살펴보지 못했습니다.'));
         preferFirst(mine);
@@ -1388,6 +1424,8 @@ function drawMains(mine) {
   if (!mine.chosen) return;
   const list = mine.manuscripts;
   box('add-path').hidden = !mine.mayType;
+  box('add-branch-line').hidden = mine.branches.length < 2;
+  offerBranches('add-branch', mine.branches, mine.branch);
   if (list === null) box('add-mains').replaceChildren(make('p', { class: 'hint' }, say('원고를 찾고 있습니다.')));
   else {
     const shown = make('div', { class: 'box', role: 'radiogroup', 'aria-labelledby': 'add-main-title' });
@@ -1415,7 +1453,7 @@ function drawMains(mine) {
             warning(mine.mainsTrouble),
             make(
               'button',
-              { class: 'strong', 'data-key': 'mains/again', click: () => choosePlace(mine.chosen) },
+              { class: 'strong', 'data-key': 'mains/again', click: () => choosePlace(mine.chosen, mine.branch) },
               say('다시 시도'),
             ),
           ]
@@ -1443,7 +1481,7 @@ function drawMains(mine) {
       mine.fromFolder
         ? say('논문을 볼 수 있는 사람은 이 폴더의 파일도 모두 볼 수 있습니다. 파일을 저장하면 PDF를 다시 만듭니다.')
         : say(
-            '논문을 볼 수 있는 사람은 이 저장소의 파일도 모두 볼 수 있습니다. 기본 브랜치에 새 커밋이 올라오면 PDF를 다시 만듭니다.',
+            '논문을 볼 수 있는 사람은 이 저장소의 파일도 모두 볼 수 있습니다. 이 브랜치에 새 커밋이 올라오면 PDF를 다시 만듭니다.',
           ),
     ),
   );
@@ -1470,7 +1508,7 @@ async function sendAdd() {
   const outcome = await ask('/api/papers/add', {
     ...(mine.fromFolder
       ? { source: 'folder', folder: mine.chosen }
-      : { source: 'github', repository: Number(mine.chosen) }),
+      : { source: 'github', repository: Number(mine.chosen), ...(mine.branch && { branch: mine.branch }) }),
     main,
     ...(choosesReaders(mine) && { readers: mine.choice.readers }),
   });
@@ -2138,6 +2176,101 @@ async function saveReaders() {
   } else box('readers-trouble').textContent = failure(outcome);
 }
 
+// What a paper follows at GitHub.
+
+/** The names of files, the first few and how many more. @param {string[]} names @param {number} count */
+function fileNames(names, count) {
+  const shown = names.slice(0, 5);
+  return make(
+    'ul',
+    { class: 'files' },
+    ...shown.map((name) => make('li', { translate: 'no' }, name)),
+    count > shown.length ? make('li', {}, say('그 밖에 {n}개', { n: count - shown.length })) : null,
+  );
+}
+/** What the server's folder has and GitHub does not: people would no longer see it. @param {Record<string, unknown>} body */
+function unsentOf(body) {
+  const commits = body.commits === null ? null : asCount(body.commits),
+    changed = asCount(body.changed_count),
+    fresh = asCount(body.new_count),
+    said = [];
+  if (commits === null) said.push(make('p', {}, say('이 폴더가 쓰는 브랜치는 GitHub에 없습니다.')));
+  else if (commits) said.push(make('p', {}, say('올리지 않은 커밋 {n}개', { n: commits })));
+  if (changed)
+    said.push(
+      make('p', {}, say('커밋하지 않은 수정 {n}개', { n: changed })),
+      fileNames(asNames(body.changed), changed),
+    );
+  if (fresh)
+    said.push(make('p', {}, say('GitHub에 없는 파일 {n}개', { n: fresh })), fileNames(asNames(body.new), fresh));
+  if (!said.length) return [];
+  return [warning(say('아직 GitHub에 없는 내용이 있습니다. 먼저 올리지 않으면 바꾼 뒤에 보이지 않습니다.')), ...said];
+}
+
+/** What its form holds; a fresh one for every opening. @type {{paper: Paper, sending: boolean} | null} */
+let following = null;
+/** Open the form of what a paper follows. @param {Paper} paper */
+async function openFollow(paper) {
+  closePanel(true); // the focus comes back to its button when the form is closed
+  const mine = { paper, sending: false };
+  following = mine;
+  box('follow-title').textContent = paper.local ? say('GitHub에서 받기') : say('브랜치 바꾸기');
+  box('follow-of').textContent = paper.title;
+  box('follow-trouble').textContent = '';
+  box('follow-wait').hidden = false;
+  box('follow-form').hidden = button('follow-save').disabled = true;
+  dialog('follow').showModal();
+  box('follow-title').focus();
+  const outcome = await ask(paper.asks + '/branches', {});
+  if (mine !== following) return;
+  box('follow-wait').hidden = true;
+  if (!(outcome instanceof Answer)) {
+    box('follow-trouble').textContent = failure(outcome);
+    return;
+  }
+  try {
+    const { body } = outcome;
+    box('follow-repository').textContent = asText(body.repository);
+    offerBranches('follow-branch', asNames(body.branches), asText(body.branch));
+    box('follow-unsent').replaceChildren(...(body.unsent === null ? [] : unsentOf(asRecord(body.unsent))));
+  } catch {
+    box('follow-trouble').textContent = failure(new Lost());
+    return;
+  }
+  box('follow-says').textContent = paper.local
+    ? say('앞으로 GitHub에 올라온 내용을 저절로 가져와 보여 줍니다. 핀은 그대로 있고, 서버의 폴더도 건드리지 않습니다.')
+    : say('고른 브랜치의 원고로 바꿉니다. 핀은 그대로 있습니다.');
+  box('follow-form').hidden = false;
+  drawFollow();
+}
+/** Offer the change where there is one. */
+function drawFollow() {
+  const mine = following;
+  if (!mine) return;
+  button('follow-save').disabled =
+    mine.sending || (!mine.paper.local && choices('follow-branch').value === mine.paper.branch);
+}
+/** Ask for it. */
+async function saveFollow() {
+  const mine = following;
+  if (!mine || mine.sending) return;
+  mine.sending = true;
+  box('follow-trouble').textContent = '';
+  drawFollow();
+  const outcome = await ask(mine.paper.asks + '/follow', { branch: choices('follow-branch').value });
+  mine.sending = false;
+  void refresh();
+  if (mine !== following) {
+    if (!(outcome instanceof Answer)) toast(failure(outcome)); // the form was closed meanwhile
+    return;
+  }
+  drawFollow();
+  if (outcome instanceof Answer) {
+    dialog('follow').close();
+    toast(say('받는 동안에도 논문은 그대로 열려 있습니다.'));
+  } else box('follow-trouble').textContent = failure(outcome);
+}
+
 // Another Limn is put on the list.
 
 /** What its form holds; a fresh one for every opening. @type {{all: People | null, choice: Choice, sending: boolean} | null} */
@@ -2228,6 +2361,14 @@ function openAccountAgain() {
   if (chosen instanceof HTMLElement) chosen.focus();
 }
 
+/** Give the focus back to a line's ... button when a form about it is closed: the list may have drawn the line anew while
+ * the form was open. @param {string} id */
+function focusLine(id) {
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const opener = document.querySelector(`[data-key="${CSS.escape(id + '/more')}"]`);
+  (opener instanceof HTMLElement ? opener : box('home-title')).focus();
+}
+
 /** Connect the page's own controls. */
 function listen() {
   field('find').addEventListener('input', drawList);
@@ -2287,11 +2428,18 @@ function listen() {
   for (const id of ['readers-close', 'readers-cancel'])
     button(id).addEventListener('click', () => dialog('readers').close());
   button('readers-save').addEventListener('click', () => void saveReaders());
-  dialog('readers').addEventListener('close', () => {
-    // The list may have drawn the line anew while the form was open.
-    if (document.activeElement && document.activeElement !== document.body) return;
-    const opener = document.querySelector(`[data-key="${CSS.escape(dialog('readers').dataset.of + '/more')}"]`);
-    (opener instanceof HTMLElement ? opener : box('home-title')).focus();
+  dialog('readers').addEventListener('close', () => focusLine(dialog('readers').dataset.of ?? ''));
+  for (const id of ['follow-close', 'follow-cancel'])
+    button(id).addEventListener('click', () => dialog('follow').close());
+  button('follow-save').addEventListener('click', () => void saveFollow());
+  choices('follow-branch').addEventListener('change', drawFollow);
+  choices('add-branch').addEventListener('change', () => {
+    if (adding) choosePlace(adding.chosen, choices('add-branch').value);
+  });
+  dialog('follow').addEventListener('close', () => {
+    const of = following?.paper.id ?? '';
+    following = null;
+    focusLine(of);
   });
   window.addEventListener('hashchange', openWhatIsAskedFor);
   button('connect-open').addEventListener('click', openConnect);
