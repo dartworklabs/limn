@@ -82,7 +82,7 @@ latexmk 4.67 and TeX Live 2019. The packages of Fedora, Arch and Alpine are in t
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.9.4
+uv tool install git+https://github.com/dartworklabs/limn@v0.9.6
 limn version
 ```
 
@@ -90,7 +90,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.4
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.6
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and
@@ -474,11 +474,12 @@ limn url papers
 | Put pins back | `limn home restore <file>` |
 | Start, stop, update | `limn start papers`, `limn stop papers`, `limn update` |
 
-To connect an agent, choose **Connect agent** on the page of the home and run the command it shows on the computer where
-the agent works. It keeps a token there and asks whether your agents get the skill in every folder or only in this
-project. The skill follows the version of the home by itself. With `--mcp` the command also prints how to register the
-[MCP](https://modelcontextprotocol.io) server. On Linux without systemd run `limn home run`. On macOS a home runs with
-`--auth local`, on a computer that only you log in to, or behind your own login page (`--auth trusted-proxy`).
+To connect an agent, choose **Connect agent** on the page of the home, copy the text and give it to the agent. The agent
+adds the home as an [MCP](https://modelcontextprotocol.io) server, and you press **Allow** on the page that opens. An
+app that takes an MCP address needs only `https://<your home>/mcp`. Then say "check the pins" in the paper's folder. For
+a computer that cannot open a browser, **Other ways** has a command with a one-time code. On Linux without systemd run
+`limn home run`. On macOS a home runs with `--auth local`, on a computer that only you log in to, or behind your own
+login page (`--auth trusted-proxy`).
 
 The handbook has [everything about homes](docs/handbook/home.md) (in Korean).
 

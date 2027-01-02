@@ -344,7 +344,7 @@ class GuardedHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", disposition)
         self.send_header("X-Content-Type-Options", "nosniff")
         if code == 401:
-            self.send_header("WWW-Authenticate", 'Bearer realm="limn"')
+            self.send_header("WWW-Authenticate", self._challenge())
         if reason is not None:
             self.send_header("X-Limn-Reason", reason)
         if self.close_connection:
@@ -376,6 +376,10 @@ class GuardedHandler(BaseHTTPRequestHandler):
             self.send_header("Cross-Origin-Resource-Policy", fixed.resource_policy)
         self._answered = True
         super().end_headers()
+
+    def _challenge(self) -> str:
+        """The WWW-Authenticate of a 401."""
+        return 'Bearer realm="limn"'
 
     def _path_policy(self) -> PathPolicy | None:
         """The fixed policies of the request's path, or None."""

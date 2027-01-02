@@ -23,7 +23,20 @@ from limn.platform.text import is_text
 _loads: Callable[[bytes], object] = json.loads
 _TOKEN = re.compile(r"limn_[A-Za-z0-9_-]{16,400}")
 _RELEASE = re.compile(r"([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})", re.ASCII)
-_SHOWN = ("state", "step", "answering", "stopped", "error", "open", "review", "updated", "building", "stale")
+_SHOWN = (
+    "source",
+    "branch",
+    "state",
+    "step",
+    "answering",
+    "stopped",
+    "error",
+    "open",
+    "review",
+    "updated",
+    "building",
+    "stale",
+)
 
 
 @dataclass(frozen=True)

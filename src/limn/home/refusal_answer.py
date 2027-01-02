@@ -19,6 +19,7 @@ STATUS: Mapping[str, int] = {
     "folder_not_allowed": 403,
     "bad_code": 403,
     "bad_field": 400,
+    "bad_request": 400,
     "too_many_codes": 429,
     "too_many_tries": 429,
     "disk_full": 507,

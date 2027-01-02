@@ -173,6 +173,7 @@ class Bench:
     def needs(self) -> HomeNeeds:
         """What the other features would do, small enough to be looked at."""
         from limn.administration import AgentOf, token_create, token_revoke
+        from limn.connect import served_message
 
         def create(folder: Path, login: str, device: str, record: object) -> tuple[TokenRow, str]:
             """The real token writer."""
@@ -186,6 +187,7 @@ class Bench:
             one_start=self.one_start,
             create_token=create,
             revoke_token=token_revoke,
+            mcp=served_message,
             tokens_css=":root{--primary:#123}",
             font_version="1",
             messages={},

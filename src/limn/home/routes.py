@@ -12,7 +12,7 @@ from limn.home.agents_service import GOOD_FOR, Agents, NewAgent
 from limn.home.catalogue_service import MISSING, Catalogue, Searched
 from limn.home.contracts import BackupStanding, CannotDo, Listening, NoPaper, Starting, Stopped
 from limn.home.following_service import Followable, Follower
-from limn.home.front_http import HomeRequest, HomeRoute, anyone, editors, owners, people
+from limn.home.front_http import HomeRequest, HomeRoute, Unsigned, anyone, editors, owners, people
 from limn.home.links_routes import LinkAnswers
 from limn.home.manuscript_service import manuscripts_below
 from limn.home.papers_answer import Json, Reader, Seen, known_pins, may_follow, may_remove, paper_answer, papers_answer
@@ -49,9 +49,10 @@ from limn.home.values import (
 )
 from limn.security.token_parse import TokenRow
 from limn.web.answers import accepted
-from limn.web.app import Json as Body, Principal
+from limn.web.app import Principal
 from limn.web.reply import Reply, json_reply
 
+REDEEM = "/api/agents/redeem"
 DONE: Json = {"ok": True}
 CRASHED = Words("")
 NOT_YOURS = CannotDo(ReasonCode("not_allowed"), Words("이 서버의 폴더를 쓰는 논문은 소유자만 바꿀 수 있습니다."))
@@ -389,15 +390,15 @@ class HomeAnswers:
         who = asked.principal
         return _done(self.parts.agents.take_away(asked.id, _login(who), _owns(who)))
 
-    def redeem(self, body: Body, caller: str, host: str) -> Reply | CannotDo:
+    def redeem(self, sent: Unsigned) -> Reply | CannotDo:
         """POST /api/agents/redeem, which needs no identity: the code is one."""
-        asked = accepted(redeem_request(body))
-        match self.parts.agents.redeem(asked.code, asked.device, caller):
+        asked = accepted(redeem_request(sent.body()))
+        match self.parts.agents.redeem(asked.code, asked.device, sent.caller):
             case CannotDo() as why:
                 return why
             case NewAgent(id=made, login=login, secret=secret):
                 name = login.partition("@")[0]
-                address = self.parts.address(host)
+                address = self.parts.address(sent.host)
                 return json_reply({"token": secret, "id": made, "login": login, "name": name, "address": address})
 
 

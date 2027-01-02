@@ -61,6 +61,7 @@ ENTRYPOINT_IMPORTS: EntrypointImports = {
         "PaperId",
         "assemble_home",
         "open_home",
+        "served_message",
         "read_shared_look",
     },
     "limn.server": {

@@ -101,6 +101,10 @@ def read_message(raw: bytes) -> Message | Batch:
     """The message of one line."""
     try:
         value = _load(raw)
+        if b"\\ud" in raw.lower():
+            json.dumps(
+                value, ensure_ascii=False
+            ).encode()  # raises for half of a surrogate pair, which no answer can hold
     except (ValueError, RecursionError):
         return Malformed(None, PARSE_ERROR, "Parse error: a message is one line of UTF-8 JSON without duplicate keys")
     if not is_list(value):
