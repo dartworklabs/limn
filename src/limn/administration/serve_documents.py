@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
-import re
+import os
 import shlex
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeAlias, TypedDict
 
-from limn.platform.files import executable_in_tree, tree_part
+from limn.administration.main_file_service import main_candidates
+from limn.platform.files import executable_in_tree, listed_path, read_below, resolve_below, tree_part
+from limn.platform.lock_files import is_lock_file, not_the_document
+from limn.platform.paragraph_parts import FILE_LIMIT, Unreadable
+from limn.platform.paragraphs import read_paragraphs
+from limn.platform.tex_names import main_name_fault
+from limn.platform.text import is_utf8
 from limn.runtime.documents import (
     DEFAULT_DOC_KEY,
     DOC_KEY_RE,
@@ -17,6 +23,7 @@ from limn.runtime.documents import (
     DOCS_MAX,
     MAP_SUFFIX,
     NO_APART,
+    PARAGRAPH_KINDS,
     TEXT_SUFFIXES,
     Doc,
     DocKind,
@@ -28,7 +35,7 @@ from limn.runtime.documents import (
     kind_has_element_map,
     name_suffix,
 )
-from limn.runtime.startup import APP_NAME, StartupRefused
+from limn.runtime.startup import APP_NAME, StartupRefused, name_refusal
 
 # ---------------------------------------------------------------- document selection (§Multiple documents)
 
@@ -47,9 +54,9 @@ class DocSpec(TypedDict):
 
 @dataclass(frozen=True)
 class DocNotKeyed:
-    """The --doc value is not a string of the form <key>=<name>:<path> (it has no '=')."""
+    """The --doc value is not of the form <key>=<name>:<path> (it has no '=')."""
 
-    spec: object
+    spec: str
 
 
 @dataclass(frozen=True)
@@ -77,6 +84,14 @@ class DocNameEmpty:
 @dataclass(frozen=True)
 class DocNameTooLong:
     """The display name (whitespace collapsed) is longer than DOC_NAME_MAX characters."""
+
+    key: str
+    name: str
+
+
+@dataclass(frozen=True)
+class DocNameNotText:
+    """The display name is not valid UTF-8, so no JSON answer can hold it."""
 
     key: str
     name: str
@@ -163,8 +178,25 @@ class DocDotNamed:
 
 
 @dataclass(frozen=True)
+class DocLockFile:
+    """The file is what a word processor keeps beside an open document (limn.platform.lock_files), not a document."""
+
+    key: str
+    path: Path
+
+
+@dataclass(frozen=True)
+class DocNotReadable:
+    """The HWP or Word file cannot be served as it is (unreadable_document); why says so for a person."""
+
+    key: str
+    main: Path
+    why: str
+
+
+@dataclass(frozen=True)
 class DocKindUnknown:
-    """The main file is neither .tex (LaTeX), .typ (Typst), .pdf (view-only), a figure map (MAP_SUFFIX, exact case), .md (Markdown)
+    """The main file is neither .tex (LaTeX), .typ (Typst), a HWP or Word document (PARAGRAPH_KINDS), .pdf (view-only), a figure map (MAP_SUFFIX, exact case), .md (Markdown)
     nor a text suffix (TEXT_SUFFIXES)."""
 
     key: str
@@ -193,6 +225,7 @@ DocSpecRefusal: TypeAlias = (
     | DocNameUnseparated
     | DocNameEmpty
     | DocNameTooLong
+    | DocNameNotText
     | DocPathEmpty
     | DocOutsideManuscript
     | DocExtendedMalformed
@@ -202,6 +235,8 @@ DocSpecRefusal: TypeAlias = (
     | DocExtendedWrongKind
     | DocFileMissing
     | DocDotNamed
+    | DocLockFile
+    | DocNotReadable
     | DocKindUnknown
 )
 DocsRefusal: TypeAlias = DocSpecRefusal | TooManyDocs | DocKeyRepeated
@@ -226,6 +261,19 @@ def map_awaits_build(main: Path, folder: Path) -> bool:
     return main.name.endswith(MAP_SUFFIX) and not main.exists() and folder.is_dir()
 
 
+def unreadable_document(main: Path) -> str | None:
+    """Why the HWP or Word document main cannot be served, or None when it can: it is read once in full, so a password,
+    a distribution copy or damage is said when the server starts and not by a failed build."""
+    try:
+        raw = read_below(main.parent, main.name, FILE_LIMIT)
+        if raw is None:
+            return "the file cannot be read, or is larger than %d MiB" % (FILE_LIMIT >> 20)
+        read_paragraphs(main.name, raw)
+    except Unreadable as error:
+        return str(error)
+    return None
+
+
 def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec | DocSpecRefusal:
     """Parses one --doc <key>=<display name>:<path>. The path is relative to --manuscript (recommended) or absolute.
 
@@ -233,6 +281,8 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
     - `<key>=<name>:a::b/main.tex` - LaTeX (.typ for Typst). The build root is a (the scope copied into the build copy), and
       main is a/b/main.tex. The build runs in the folder holding main (a/b) - used when main reads another
       folder inside the build root via ../.
+    - `<key>=<name>:x/report.hwp` (.hwpx, .docx) - a HWP or Word document, whose lines are its paragraphs. One that
+      cannot be read is refused with the reason (unreadable_document).
     - `<key>=<name>:x/review.pdf` - a view-only PDF (no rebuild, page/region pins).
     - `<key>=<name>:x/figures.limnmap.json` - a figure document (limn.builds.figure_map.MAP_SUFFIX, exact case): its PDF and
       element map are imported, after its build command when the instance owner gave it one (--doc-build); its folder,
@@ -244,9 +294,75 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
     rule as the shell's `limn add`/`limn doc add` (instance_documents.sh doc_check_path).
     The file must exist (DocFileMissing), except a figure map whose key is in built - the keys given a build command -
     while nothing is there yet and its document folder exists (map_awaits_build): the startup build writes it.
+    A name typed composed (NFC) names a file the disk holds taken apart (NFD) and the other way round, and the DocSpec has
+    the disk's (limn.platform.files.resolve_below).
     Returns the DocSpec, or the first rule the value breaks (DocSpecRefusal), checked in this order: form, key, name,
     path, then the files. Reads the file system only to resolve the paths and check that they exist."""
-    if not isinstance(spec, str) or "=" not in spec:
+    match _named_path(spec):
+        case _NamedPath(key=key, name=name, path=path):
+            pass
+        case (
+            DocNotKeyed()
+            | DocKeyInvalid()
+            | DocNameUnseparated()
+            | DocNameEmpty()
+            | DocNameTooLong()
+            | DocNameNotText()
+            | DocPathEmpty()
+        ) as refusal:
+            return refusal
+    ms = ms.resolve()
+    match _rooted_place(key, path, ms) if "::" in path else _plain_place(key, path, ms):
+        case _DocPlace(root=root, main=main):
+            pass
+        case (
+            DocOutsideManuscript()
+            | DocExtendedMalformed()
+            | DocRootMissing()
+            | DocDotNamed()
+            | DocMainAbsolute()
+            | DocMainOutsideRoot()
+            | DocExtendedWrongKind()
+        ) as refusal:
+            return refusal
+    if not main.is_file() and not (key in built and map_awaits_build(main, root)):
+        return DocFileMissing(key, main)
+    if is_lock_file(main.name):
+        return DocLockFile(key, main)
+    if (dot := dot_part(main, ms)) is not None:
+        return DocDotNamed(key, "path", dot, main)
+    kind = _kind_named(main.name)
+    if kind is None:
+        return DocKindUnknown(key, main)
+    if kind in PARAGRAPH_KINDS.values() and (why := unreadable_document(main)) is not None:
+        return DocNotReadable(key, main, why)
+    return DocSpec(key=key, name=name, kind=kind, src=root, main=main)
+
+
+@dataclass(frozen=True)
+class _NamedPath:
+    """What a --doc value says before any file is looked at: a valid key, a display name with its white space collapsed,
+    and the path as it was written, not empty."""
+
+    key: str
+    name: str
+    path: str
+
+
+def _named_path(
+    spec: str,
+) -> (
+    _NamedPath
+    | DocNotKeyed
+    | DocKeyInvalid
+    | DocNameUnseparated
+    | DocNameEmpty
+    | DocNameTooLong
+    | DocNameNotText
+    | DocPathEmpty
+):
+    """Take <key>=<display name>:<path> apart, or the first rule of form, key, name or path it breaks. Pure."""
+    if "=" not in spec:
         return DocNotKeyed(spec)
     key, rest = spec.split("=", 1)
     key = key.strip()
@@ -260,112 +376,149 @@ def parse_doc_arg(spec: str, ms: Path, built: Collection[str] = ()) -> DocSpec |
         return DocNameEmpty(key)
     if len(name) > DOC_NAME_MAX:
         return DocNameTooLong(key, name)
-    path = path.strip()
-    if not path:
+    if not is_utf8(name):
+        return DocNameNotText(key, name)
+    if not path.strip():
         return DocPathEmpty(key)
-    ms = ms.resolve()
+    return _NamedPath(key, name, path)
 
-    def inside(p: Path, part: Literal["root", "path"]) -> Path | DocOutsideManuscript:
-        """p resolved against --manuscript, or the refusal when it lands outside the manuscript tree."""
-        p = (p if p.is_absolute() else ms / p).resolve()
-        try:
-            p.relative_to(ms)
-        except ValueError:
-            return DocOutsideManuscript(key, part, ms, p)
-        return p
 
-    if "::" in path:
-        root_s, main_s = path.split("::", 1)
-        if "::" in main_s or not root_s.strip() or not main_s.strip():
-            return DocExtendedMalformed(key, path)
-        root = inside(Path(root_s.strip()), "root")
-        if isinstance(root, DocOutsideManuscript):
-            return root
-        if not root.is_dir():
-            return DocRootMissing(key, root)
-        if (dot := dot_part(root, ms)) is not None:
-            return DocDotNamed(key, "root", dot, root)
-        mp = Path(main_s.strip())
-        if mp.is_absolute():
-            return DocMainAbsolute(key, mp)
-        main = (root / mp).resolve()
-        try:
-            main.relative_to(root)
-        except ValueError:
-            return DocMainOutsideRoot(key, main)
-        if name_suffix(main.name) not in (".tex", ".typ") and not main.name.endswith(MAP_SUFFIX):
-            return DocExtendedWrongKind(key, main)
-    else:
-        found = inside(Path(path), "path")
-        if isinstance(found, DocOutsideManuscript):
-            return found
-        main, root = found, found.parent
-    if not main.is_file() and not (key in built and map_awaits_build(main, root)):
-        return DocFileMissing(key, main)
-    if (dot := dot_part(main, ms)) is not None:
-        return DocDotNamed(key, "path", dot, main)
-    suf = name_suffix(main.name)
-    kind: DocKind
-    if main.name.endswith(MAP_SUFFIX):
-        kind = "figure"
-    elif suf == ".tex":
-        kind = "tex"
-    elif suf == ".typ":
-        kind = "typst"
-    elif suf == ".pdf":
-        kind = "pdf"
-    elif suf == ".md":
-        kind = "markdown"
-    elif suf in TEXT_SUFFIXES and not main.name.lower().endswith(MAP_SUFFIX):  # Figures.LIMNMAP.JSON: no map, no text
-        kind = "text"
-    else:
-        return DocKindUnknown(key, main)
-    return DocSpec(key=key, name=name, kind=kind, src=root, main=main)
+@dataclass(frozen=True)
+class _DocPlace:
+    """Where a document is, both resolved: its build root and its main file, which may not be there."""
+
+    root: Path
+    main: Path
+
+
+def _path_as_named(text: str, folder: Path) -> str:
+    """The path in text: as it is written when a file or a folder of that name is in folder, else without the white
+    space around it."""
+    return text if text != text.strip() and os.path.lexists(folder / text) else text.strip()
+
+
+def _in_manuscript(key: str, text: str, part: Literal["root", "path"], ms: Path) -> Path | DocOutsideManuscript:
+    """The path in text resolved against the manuscript folder ms (resolved), or the refusal when it lands outside it."""
+    path = Path(_path_as_named(text, ms))
+    path = path if path.is_absolute() else ms / path
+    try:
+        return resolve_below(path, ms)
+    except ValueError:
+        return DocOutsideManuscript(key, part, ms, path.resolve())
+
+
+def _plain_place(key: str, path: str, ms: Path) -> _DocPlace | DocOutsideManuscript:
+    """The place of the plain form: the main file, and the folder that holds it as the build root."""
+    main = _in_manuscript(key, path, "path", ms)
+    return main if isinstance(main, DocOutsideManuscript) else _DocPlace(main.parent, main)
+
+
+def _rooted_place(
+    key: str, path: str, ms: Path
+) -> (
+    _DocPlace
+    | DocOutsideManuscript
+    | DocExtendedMalformed
+    | DocRootMissing
+    | DocDotNamed
+    | DocMainAbsolute
+    | DocMainOutsideRoot
+    | DocExtendedWrongKind
+):
+    """The place of the form <build root>::<main file>, or the first rule it breaks: its two sides, the root, the main
+    file below it, and a main file of a kind that can have a root of its own."""
+    root_text, main_text = path.split("::", 1)
+    if "::" in main_text or not root_text.strip() or not main_text.strip():
+        return DocExtendedMalformed(key, path)
+    root = _in_manuscript(key, root_text, "root", ms)
+    if isinstance(root, DocOutsideManuscript):
+        return root
+    if not root.is_dir():
+        return DocRootMissing(key, root)
+    if (dot := dot_part(root, ms)) is not None:
+        return DocDotNamed(key, "root", dot, root)
+    below = Path(_path_as_named(main_text, root))
+    if below.is_absolute():
+        return DocMainAbsolute(key, below)
+    try:
+        main = resolve_below(root / below, root)
+    except ValueError:
+        return DocMainOutsideRoot(key, (root / below).resolve())
+    if name_suffix(main.name) not in (".tex", ".typ") and not main.name.endswith(MAP_SUFFIX):
+        return DocExtendedWrongKind(key, main)
+    return _DocPlace(root, main)
+
+
+# The kind each suffix of one kind alone names, next to PARAGRAPH_KINDS.
+_SUFFIX_KINDS: Mapping[str, DocKind] = {".tex": "tex", ".typ": "typst", ".pdf": "pdf", ".md": "markdown"}
+
+
+def _kind_named(name: str) -> DocKind | None:
+    """The kind of document a file of this name is, None when Limn serves none such. A figure map is known by its whole
+    suffix in its exact case: Figures.LIMNMAP.JSON is no map, and no text either. Pure."""
+    if name.endswith(MAP_SUFFIX):
+        return "figure"
+    suffix = name_suffix(name)
+    kind = _SUFFIX_KINDS.get(suffix) or PARAGRAPH_KINDS.get(suffix)
+    if kind is None and suffix in TEXT_SUFFIXES and not name.lower().endswith(MAP_SUFFIX):
+        return "text"
+    return kind
 
 
 def doc_refusal_message(r: DocsRefusal) -> str:
-    """The text the server refuses to start with for each --doc refusal (Korean, worded as it always was)."""
+    """The text the server refuses to start with for each --doc refusal (English, as the CLI is)."""
     match r:
         case DocNotKeyed(spec=spec):
-            return "--doc 는 <키>=<표시 이름>:<경로> 형식입니다: %r" % (spec,)
+            return "--doc takes <key>=<display name>:<path>: %r" % (spec,)
         case DocKeyInvalid(key=key):
-            return "--doc 키는 영문 소문자·숫자·'-' 1–24자여야 합니다: %r" % key
+            return "a --doc key is 1 to 24 of a-z, 0-9 and '-': %r" % key
         case DocNameUnseparated(key=key, spec=spec):
-            return "--doc %s: 표시 이름과 경로 사이에 ':' 가 없습니다: %r" % (key, spec)
+            return "--doc %s: no ':' between the display name and the path: %r" % (key, spec)
         case DocNameEmpty(key=key):
-            return "--doc %s: 표시 이름이 비었습니다" % key
+            return "--doc %s: the display name is empty" % key
         case DocNameTooLong(key=key, name=name):
-            return "--doc %s: 표시 이름은 %d자 이하여야 합니다: %r" % (key, DOC_NAME_MAX, name)
+            return "--doc %s: the display name must be %d characters or fewer: %r" % (key, DOC_NAME_MAX, name)
+        case DocNameNotText(key=key, name=name):
+            return "--doc %s: the display name is not valid UTF-8: %r" % (key, name)
         case DocPathEmpty(key=key):
-            return "--doc %s: 경로가 비었습니다" % key
+            return "--doc %s: the path is empty" % key
         case DocOutsideManuscript(key=key, part=part, manuscript=ms, path=path):
-            what = "빌드 루트" if part == "root" else "경로"
-            return "--doc %s: %s 가 --manuscript(%s) 밖입니다: %s" % (key, what, ms, path)
+            what = "the build root" if part == "root" else "the path"
+            return "--doc %s: %s is outside --manuscript (%s): %s" % (key, what, ms, path)
         case DocExtendedMalformed(key=key, path=text):
-            return "--doc %s: 확장 표기는 <빌드 루트>::<메인.tex> 하나입니다: %r" % (key, text)
+            return "--doc %s: the '::' form is one <build root>::<main file>: %r" % (key, text)
         case DocRootMissing(key=key, root=root):
-            return "--doc %s: 빌드 루트 폴더가 없습니다: %s" % (key, root)
+            return "--doc %s: the build root folder does not exist: %s" % (key, root)
         case DocMainAbsolute(key=key, main=main):
-            return "--doc %s: '::' 뒤 메인은 빌드 루트 기준 상대경로입니다: %s" % (key, main)
+            return "--doc %s: the main file after '::' must be relative to the build root: %s" % (key, main)
         case DocMainOutsideRoot(key=key, main=main):
-            return "--doc %s: 메인 .tex 가 빌드 루트 밖입니다: %s" % (key, main)
+            return "--doc %s: the main file is outside the build root: %s" % (key, main)
         case DocExtendedWrongKind(key=key, main=main):
-            return "--doc %s: '::' 표기는 LaTeX 문서(.tex), Typst 문서(.typ)와 그림 지도(%s)에만 씁니다: %s" % (
-                key,
-                MAP_SUFFIX,
-                main,
+            return (
+                "--doc %s: the '::' form is only for LaTeX (.tex) and Typst (.typ) documents and figure maps (%s): %s"
+                % (
+                    key,
+                    MAP_SUFFIX,
+                    main,
+                )
             )
         case DocFileMissing(key=key, main=main):
-            return "--doc %s: 파일이 없습니다: %s" % (key, main)
+            return "--doc %s: the file does not exist: %s" % (key, main)
         case DocDotNamed(key=key, part=part, dot=dot, path=path):
-            what = "빌드 루트" if part == "root" else "경로"
+            what = "the build root" if part == "root" else "the path"
             return (
-                "--doc %s: %s 에 점으로 시작하는 이름(%s)이 있습니다 - 원고 폴더에서 점 이름(.git·.env 같은) 아래의 파일은 "
-                "Limn 이 읽지 않으므로 이 문서를 보일 수 없습니다: %s" % (key, what, dot, path)
+                "--doc %s: %s has a dot-named part (%s) - Limn never reads a file under a dot-named part of the manuscript "
+                "(.git, .env, ...), so it cannot serve this document: %s" % (key, what, dot, path)
             )
+        case DocLockFile(key=key, path=path):
+            return "--doc %s: %s" % (key, not_the_document(path))
+        case DocNotReadable(key=key, main=main, why=why):
+            return "--doc %s: this document cannot be read (%s): %s" % (key, why, main)
+        case DocKindUnknown(key=key, main=main) if name_suffix(main.name) == ".doc":
+            return "--doc %s: the old Word format (.doc) is not accepted; save it as .docx in Word: %s" % (key, main)
         case DocKindUnknown(key=key, main=main):
             return (
-                "--doc %s: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), %s(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
+                "--doc %s: only .tex (LaTeX), .typ (Typst), .hwp or .hwpx (HWP), .docx (Word), .pdf (view-only), %s (figure), .md (Markdown) or a text suffix (%s) are accepted: %s"
                 % (
                     key,
                     MAP_SUFFIX,
@@ -374,9 +527,12 @@ def doc_refusal_message(r: DocsRefusal) -> str:
                 )
             )
         case TooManyDocs(count=count):
-            return "--doc 는 %d개까지입니다(지금 %d개)" % (DOCS_MAX, count)
+            return "--doc allows at most %d documents (got %d); serve the others from another instance" % (
+                DOCS_MAX,
+                count,
+            )
         case DocKeyRepeated(key=key):
-            return "--doc 키가 겹칩니다: %s" % key
+            return "--doc key is given twice: %s" % key
 
 
 def parse_docs(specs: Sequence[str], ms: Path, built: Collection[str] = ()) -> list[DocSpec] | DocsRefusal:
@@ -588,26 +744,29 @@ def doc_build_refusal_message(r: DocBuildRefusal) -> str:
     """The text the server refuses to start with for each --doc-build refusal."""
     match r:
         case DocBuildNotKeyed(spec=spec):
-            return "--doc-build 는 <키>=<경로> 형식입니다: %r" % (spec,)
+            return "--doc-build takes <key>=<path>: %r" % (spec,)
         case DocBuildUnknownKey(key=key, known=known):
-            return "--doc-build %s: 이 실행에 그 키의 문서가 없습니다(문서: %s)" % (key, ", ".join(known))
+            return "--doc-build %s: this run has no document with that key (documents: %s)" % (key, ", ".join(known))
         case DocBuildNotFigure(key=key):
-            return "--doc-build %s: 빌드 명령은 그림 문서(%s)에만 정합니다" % (key, MAP_SUFFIX)
+            return "--doc-build %s: only a figure document (%s) takes a build command" % (key, MAP_SUFFIX)
         case DocBuildRepeated(key=key):
-            return "--doc-build 키가 겹칩니다: %s" % key
+            return "--doc-build key is given twice: %s" % key
         case DocBuildPathEmpty(key=key):
-            return "--doc-build %s: 경로가 비었습니다" % key
+            return "--doc-build %s: the path is empty" % key
         case DocBuildAbsolute(key=key, path=path):
-            return "--doc-build %s: 경로는 --manuscript 기준 상대 경로입니다: %s" % (key, path)
+            return "--doc-build %s: the path must be relative to --manuscript: %s" % (key, path)
         case DocBuildOutsideTree(key=key, path=path):
             return (
-                "--doc-build %s: 링크를 푼 경로가 원고 트리 밖입니다(원고 폴더 밖, 점으로 시작하는 이름 아래, "
-                "상태 폴더 안): %s" % (key, path)
+                "--doc-build %s: the path, its links followed, is not in the manuscript (outside the folder, under a "
+                "dot-named part, or in the state folder): %s" % (key, path)
             )
         case DocBuildNotExecutable(key=key, path=path):
-            return "--doc-build %s: 실행할 수 있는 일반 파일이 아닙니다(없거나 폴더이거나 실행 권한이 없음): %s" % (
-                key,
-                path,
+            return (
+                "--doc-build %s: not a regular file that can be executed (missing, a folder, or no execute permission): %s"
+                % (
+                    key,
+                    path,
+                )
             )
 
 
@@ -698,15 +857,15 @@ def pair_refusal_message(r: PairRefusal) -> str:
     """The text the server refuses to start with for each --pair refusal."""
     match r:
         case PairBadShape(raw=raw):
-            return "--pair 는 <원문 키>=<번역문 키> 형식입니다: %r" % (raw,)
+            return "--pair takes <source key>=<translation key>: %r" % (raw,)
         case PairUnknownKey(raw=raw, key=key):
-            return "--pair %s: 이 실행에 키 %s 의 문서가 없습니다" % (raw, key)
+            return "--pair %s: this run has no document with the key %s" % (raw, key)
         case PairSameDocument(raw=raw):
-            return "--pair %s: 원문과 번역문은 서로 다른 문서입니다" % raw
+            return "--pair %s: the source and the translation must be two documents" % raw
         case PairNotLatex(raw=raw, key=key):
-            return "--pair %s: %s 는 원고에서 빌드하는 LaTeX 문서가 아닙니다" % (raw, key)
+            return "--pair %s: %s is not a LaTeX document built from the manuscript" % (raw, key)
         case PairDocumentTwice(raw=raw, key=key):
-            return "--pair %s: %s 는 이미 다른 짝에 들어 있습니다(한 문서는 짝 하나에만 속합니다)" % (raw, key)
+            return "--pair %s: %s is in another pair already (a document belongs to one pair)" % (raw, key)
 
 
 def make_docs(
@@ -731,6 +890,10 @@ def doc_start_line(key: str, kind: DocKind, path: str, build_started: bool) -> s
             label = "view-only"
         case "figure":
             label = "figure   "
+        case "hwp":
+            label = "HWP      "
+        case "word":
+            label = "Word     "
         case "markdown":
             label = "Markdown "
         case "text":
@@ -745,40 +908,20 @@ def doc_awaiting_map_line(key: str, path: str) -> str:
     return "note   %-10s no figure map yet (%s) - the startup build runs its build command first" % (key, path)
 
 
-# Preserve a pair of backslashes or an escaped percent, then discard an unescaped percent through the end of its line.
-TEX_COMMENT_RE = re.compile(r"(\\\\|\\%)|%[^\n]*")
-
-
-def main_candidates(src: Path) -> list[Path]:
-    """Prefer top-level LaTeX document classes, falling back to visible Typst files."""
-    cands: list[Path] = []
-    for path in sorted(src.glob("*.tex")):
-        if path.name.startswith("."):
-            continue
-        try:
-            if not path.is_file():
-                continue
-            with path.open(encoding="utf-8", errors="ignore") as source:
-                preamble = source.read(20000)
-        except OSError:
-            continue
-        if r"\documentclass" in TEX_COMMENT_RE.sub(r"\1", preamble):
-            cands.append(path)
-    return cands or [
-        p for p in sorted(src.glob("*.typ")) if not p.name.startswith(".") and not p.is_symlink() and p.is_file()
-    ]
-
-
 def detect_main(src: Path) -> Path | StartupRefused:
     """Select the unique LaTeX main or a single Typst file, or refuse with the candidate list."""
     cands = main_candidates(src)
     if len(cands) == 1:
         return cands[0]
-    how = "found none" if not cands else "found several"
-    suffix = ".typ" if cands and cands[0].suffix.lower() == ".typ" else ".tex"
-    listing = "\n".join("  - %s" % p.name for p in cands) or "  (none)"
+    if not cands:
+        return StartupRefused(
+            "%s: no LaTeX (.tex) or Typst (.typ) main file at the top of %s. Name it with --main, or open a document of "
+            "another kind (.docx, .hwp, .hwpx, .pdf, .md) with --doc <key>=<name>:<path>." % (APP_NAME, src)
+        )
+    suffix = ".typ" if cands[0].suffix.lower() == ".typ" else ".tex"
+    listing = "\n".join("  - %s" % p.name for p in cands)
     return StartupRefused(
-        "%s: %s top-level %s files under %s. Specify one with --main.\n%s" % (APP_NAME, how, suffix, src, listing)
+        "%s: found several top-level %s files under %s. Specify one with --main.\n%s" % (APP_NAME, suffix, src, listing)
     )
 
 
@@ -793,22 +936,53 @@ class RunDocuments:
     main: Path
 
 
+MAIN_TAKES = "--main takes the main file of a LaTeX (.tex) or Typst (.typ) manuscript"
 # Text suffixes (ADR-0029) that are LaTeX's own sources: a file ending in one of them can still be a LaTeX main (latexmk
 # builds it like a .tex), so --main keeps accepting them as it did before text documents.
 LATEX_OWN_SUFFIXES: frozenset[str] = frozenset({".bib", ".sty", ".cls", ".bst"})
 
 
-def pick_documents(
+def _main_named(src: Path, main: Path) -> Path:
+    """The file --main names in the manuscript folder src, under the name the folder lists it by (listed_path); an
+    absolute path, which is no name in the folder, as it is."""
+    return main if main.is_absolute() else src / listed_path(src, main)
+
+
+def main_refusal(main: str) -> StartupRefused | None:
+    """The refusal of a --main that names a document no compiler builds, by its suffix alone, with the --doc form that
+    opens it; None for a name that may be a LaTeX or Typst main."""
+    suffix = name_suffix(main)
+    if main.lower().endswith(".md"):
+        opened = "a Markdown"
+    elif main.lower().endswith(MAP_SUFFIX):
+        opened = "a figure"
+    elif suffix in PARAGRAPH_KINDS:
+        opened = "a HWP or Word"
+    elif suffix == ".pdf":
+        opened = "a PDF"
+    elif suffix in TEXT_SUFFIXES - LATEX_OWN_SUFFIXES:
+        opened = "a text"
+    elif suffix == ".doc":
+        return StartupRefused(
+            MAIN_TAKES
+            + " - save the old Word format (.doc) as .docx in Word, and serve that with --doc <key>=<name>:<path>"
+        )
+    else:
+        return None
+    return StartupRefused("%s - %s document is served with --doc <key>=<name>:%s" % (MAIN_TAKES, opened, main))
+
+
+def chosen_documents(
     src: Path, specs: Sequence[str], main: str | None, builds: Sequence[str] = ()
 ) -> RunDocuments | StartupRefused:
-    """The documents of a command line with manuscript folder src (already resolved), or the refusal, in this order: a
+    """The documents a command line with manuscript folder src (already resolved) names, or the refusal, in this order: a
     missing manuscript folder, --doc together with --main, a bad --doc, an unsupported --main suffix, no unique
     detected main, a missing or dot-named main, or a --main outside the manuscript root folder. The run's main file is
     the first --doc document whose kind builds from source, else the first document's.
 
     --main names the LaTeX or Typst main of a single-document run, which builds; it never makes a Markdown or text document. A
     .md there (any case) is refused with the --doc form that registers one (ADR-0025), and so is a text suffix
-    (TEXT_SUFFIXES, ADR-0029: plot.py, notes.txt), rather than built as LaTeX and failing - except LaTeX's own sources
+    (TEXT_SUFFIXES, ADR-0029: plot.py, notes.txt), a PDF and a HWP or Word document, rather than built as LaTeX and failing - except LaTeX's own sources
     (LATEX_OWN_SUFFIXES: .bib .sty .cls .bst), which latexmk builds like a .tex when they hold a document, as before. A
     figure map (MAP_SUFFIX, any case) is refused with the --doc form too. The suffix is name_suffix's: a dotfile named
     .py or ..py has none, on every Python. The main file - given or detected - is refused when, symlinks resolved, it has
@@ -824,24 +998,13 @@ def pick_documents(
             return StartupRefused(doc_refusal_message(docs))
         first_built = next((d for d in docs if kind_builds_from_source(d["kind"])), docs[0])
         return RunDocuments(docs, first_built["main"])
-    if main and main.lower().endswith(".md"):
-        return StartupRefused(
-            "--main takes the LaTeX main (.tex) - a Markdown document is served with --doc <key>=<name>:%s" % main
-        )
-    if main and main.lower().endswith(MAP_SUFFIX):
-        return StartupRefused(
-            "--main takes the LaTeX main (.tex) - a figure document is served with --doc <key>=<name>:%s" % main
-        )
-    if main and name_suffix(main) in TEXT_SUFFIXES - LATEX_OWN_SUFFIXES:
-        return StartupRefused(
-            "--main takes the LaTeX main (.tex) - a text document is served with --doc <key>=<name>:%s" % main
-        )
-    main_file = (src / main) if main else detect_main(src)
+    if main and (other := main_refusal(main)) is not None:
+        return other
+    main_file = _main_named(src, Path(main)) if main else detect_main(src)
     if isinstance(main_file, StartupRefused):
         return main_file
     if not main_file.exists():
-        suffix = ".typ" if name_suffix(main_file.name) == ".typ" else ".tex"
-        return StartupRefused("Top-level %s does not exist: %s" % (suffix, main_file))
+        return StartupRefused("The main file does not exist: %s" % main_file)
     refused = main_dot_refusal(src, main_file)
     if refused is not None:
         return refused
@@ -849,14 +1012,14 @@ def pick_documents(
         # Preserve a top-level symlink's filename, which is the name latexmk receives inside the build copy.
         main_file = main_file.parent.resolve() / main_file.name
         if main_file.parent != src:
-            message = "--main은 원고 폴더 바로 아래의 파일이어야 합니다."
+            message = "--main takes a file at the top of the manuscript folder."
             if name_suffix(main_file.resolve().name) not in (".tex", ".typ"):
                 folder = shlex.quote(str(main_file.parent))
                 filename = shlex.quote(main_file.name)
-                message += f" 파일이 있는 폴더를 --manuscript {folder} --main {filename} 형식으로 지정하세요."
+                message += f" Name the folder it is in: --manuscript {folder} --main {filename}"
             elif main_file.is_relative_to(src):
                 doc = shlex.quote(f"main=본문:.::{main_file.relative_to(src)}")
-                message += f" 하위 폴더의 메인은 --doc {doc} 형식으로 지정하세요."
+                message += f" For a main file in a folder below, use --doc {doc}"
             return StartupRefused(message)
     if name_suffix(main_file.name) == ".typ":
         if main_file.is_symlink() or not main_file.is_file():
@@ -865,6 +1028,36 @@ def pick_documents(
             [DocSpec(key=DEFAULT_DOC_KEY, name="본문", kind="typst", src=src, main=main_file)], main_file
         )
     return RunDocuments(None, main_file)
+
+
+def pick_documents(
+    src: Path, specs: Sequence[str], main: str | None, builds: Sequence[str] = ()
+) -> RunDocuments | StartupRefused:
+    """The documents of a command line with manuscript folder src (already resolved), or the refusal: the one chosen_documents
+    gives, else that of a name no document can be served by - the manuscript folder's or a document's that no answer can
+    tell (startup.name_refusal), or a LaTeX main file's that no build can end with (latex_name_refusal)."""
+    match chosen_documents(src, specs, main, builds):
+        case StartupRefused() as refused:
+            return refused
+        case RunDocuments() as picked:
+            pass
+    other = {doc["key"] for doc in picked.docs or () if doc["kind"] != "tex"}
+    named = [("the manuscript folder", src), *(("document %s" % key, file) for key, file in served_files(picked))]
+    refusals = [name_refusal(what, path) for what, path in named]
+    refusals += [latex_name_refusal(key, file) for key, file in served_files(picked) if key not in other]
+    return next(filter(None, refusals), picked)
+
+
+def latex_name_refusal(key: str, main: Path) -> StartupRefused | None:
+    """The refusal of LaTeX document key whose main file has a name no build can end with (tex_names.main_name_fault), or
+    None. Pure."""
+    fault = main_name_fault(main.name)
+    if fault is None:
+        return None
+    return StartupRefused(
+        "limn serve: the name of the main file of document %s %s: %s\nRename it, and start again."
+        % (key, fault, main.name)
+    )
 
 
 def served_files(picked: RunDocuments) -> list[tuple[str, Path]]:

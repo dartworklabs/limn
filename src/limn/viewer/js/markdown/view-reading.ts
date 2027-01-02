@@ -2,60 +2,115 @@
 import { $, findAll, findMaybe, findClosest } from '../platform/dom.ts';
 import { setReadingSpot, MARKDOWN_VIEW } from './state.ts';
 import { isMarkdownDoc } from '../documents/state.ts';
+import type { ReadingPlace } from '../documents/state-seams.ts';
 import { DOC, scrollMotion } from '../app/state.ts';
+import { lineOfPlace } from './rules-location.ts';
 import { chosenPassage } from './view-passages.ts';
 import { revealBox, selectionRoom } from '../pdf/input-selection.ts';
 import { setOutlineSelected, markOutline } from '../pdf/view-outline.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 
 let HEADING_JUMP: { el: HTMLElement; doc: string | null } | null = null;
-// The elements that carry lines, in document order (line spans and blocks). Their tops never decrease in that order - a
-// block precedes what it holds and stands no lower - so the one at a height is found by halving (lineElementAt), never
-// by measuring them all.
-function lineElements() {
-  const column = $('#md');
-  return column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
+// The elements that carry lines, in document order (line spans and blocks). Where a reader sees them (shownTop) their tops
+// never decrease in that order - a block precedes what it holds and stands no lower - so the one at a height is found by
+// halving (lineElementAt), never by measuring them all. Each frame of a scroll asks for them, and a long document has tens
+// of thousands of elements to look through, so they are kept until something in the column is added, taken away or
+// numbered anew: a change the observer has not been told of yet is asked for (takeRecords).
+let LINE_COLUMN: HTMLElement | null = null,
+  LINE_ELEMENTS: readonly HTMLElement[] | null = null;
+const LINE_CHANGES = new MutationObserver(() => {
+  LINE_ELEMENTS = null;
+});
+function lineElements(): readonly HTMLElement[] {
+  const column = findMaybe(document, '#md', HTMLElement);
+  if (LINE_CHANGES.takeRecords().length || column !== LINE_COLUMN) LINE_ELEMENTS = null;
+  if (LINE_ELEMENTS) return LINE_ELEMENTS;
+  if (column !== LINE_COLUMN) {
+    LINE_CHANGES.disconnect();
+    LINE_COLUMN = column;
+    if (column)
+      LINE_CHANGES.observe(column, { childList: true, subtree: true, attributeFilter: ['data-line', 'data-lo'] });
+  }
+  LINE_ELEMENTS = column ? findAll(column, '[data-line],[data-lo]', HTMLElement) : [];
+  return LINE_ELEMENTS;
 }
-// The last of elements whose top is at or above y (viewport px), or null before the first. O(log n) measures.
-function lineElementAt(elements: HTMLElement[], y: number) {
+// The code block that a line element stands in when that block scrolls inside itself, else null.
+function scrollingBlock(element: HTMLElement) {
+  const pre = element.dataset.line ? findClosest(element, 'pre', HTMLElement) : null;
+  return pre && pre.scrollHeight > pre.clientHeight ? pre : null;
+}
+// The element whose place in the column a line element has, for a place to come back to: for a line of a code block that
+// scrolls inside itself that block, which a new drawing shows from its first line again, else the element.
+function standing(element: HTMLElement) {
+  const pre = scrollingBlock(element);
+  return (pre && findClosest(pre, '[data-lo]', HTMLElement)) || element;
+}
+// Where a line element's top is seen (viewport px): a line that a scrolling code block does not show measures as if the
+// lines ran on over what stands around it, and counts at the edge of the block behind which it is.
+function shownTop(element: HTMLElement) {
+  const top = element.getBoundingClientRect().top,
+    box = scrollingBlock(element)?.getBoundingClientRect();
+  return box ? Math.min(Math.max(top, box.top), box.bottom) : top;
+}
+// The last of elements whose top is seen at or above y (viewport px), or null before the first. O(log n) measures.
+function lineElementAt(elements: readonly HTMLElement[], y: number) {
   let low = 0,
     high = elements.length - 1,
     at = -1;
   while (low <= high) {
     const middle = (low + high) >> 1;
-    if (elements[middle].getBoundingClientRect().top <= y) {
+    if (shownTop(elements[middle]) <= y) {
       at = middle;
       low = middle + 1;
     } else high = middle - 1;
   }
   return at < 0 ? null : elements[at];
 }
-// The reading spot: the line span or block at the pane's top (lineElementAt), its first line and the px of it above
-// that top.
-function readingAnchor() {
-  const pane = $('#left');
-  if (!$('#md') || !MARKDOWN_VIEW.lines.length) return null;
-  const top = pane.getBoundingClientRect().top,
-    element = lineElementAt(lineElements(), top);
-  return element
-    ? {
-        line: +(element.dataset.line || element.dataset.lo || 0),
-        off: top - element.getBoundingClientRect().top,
-        top: pane.scrollTop,
-      }
-    : null;
+// The element to come back to when y (viewport px) is at the document area's top: the one there (lineElementAt), for a
+// line of a scrolling code block that block (standing).
+function placeElementAt(elements: readonly HTMLElement[], y: number) {
+  const element = lineElementAt(elements, y);
+  return element && standing(element);
 }
-function restoreReadingAnchor(anchor: { line: number; off: number; top: number } | null) {
+// The reading spot: the line span or block at the pane's top (placeElementAt), its first line and the px of it above
+// that top; line 0 at the document's very top. While the column is hidden (under the changes view) or shows a notice,
+// nothing can be measured: the line of the spot kept for the way back. null: there is none.
+function readingAnchor(): ReadingPlace | null {
   const pane = $('#left');
-  if (!anchor) {
-    return;
+  if (!$('#md')) return null;
+  const elements = lineElements(),
+    top = pane.getBoundingClientRect().top,
+    element = pane.scrollTop > 0 ? placeElementAt(elements, top) : null;
+  if (!elements.length || !isColumnShown()) {
+    const spot = MARKDOWN_VIEW.spot;
+    return spot && spot.doc === DOC ? { line: spot.line, off: 0, key: spot.key, lines: spot.lines } : null;
   }
-  const element = lineLeaves(anchor.line, anchor.line)[0];
+  if (!element) return { line: 0, off: 0 };
+  return {
+    line: +(element.dataset.line || element.dataset.lo || 0),
+    off: top - element.getBoundingClientRect().top,
+    key: lineKey(element),
+    lines: MARKDOWN_VIEW.drawnLines,
+  };
+}
+// The line of the drawing on screen where a reading place stands (lineOfPlace).
+function lineNow(place: { line: number; lines?: readonly string[] }) {
+  return lineOfPlace(place, MARKDOWN_VIEW.drawnLines);
+}
+// Scrolls the pane so that the place's line (lineNow) stands at its top again, as far above it as it was
+// (elementForLine). A line no element carries is at the top of the nearest one before it, and a place before every line
+// at the document's top.
+function restoreReadingAnchor(anchor: ReadingPlace | null) {
+  if (!anchor) return;
+  const pane = $('#left'),
+    line = lineNow(anchor),
+    element = elementForLine(line, anchor.key);
   if (!element) {
-    pane.scrollTop = anchor.top;
+    pane.scrollTop = 0;
     return;
   }
-  pane.scrollTop += element.getBoundingClientRect().top + anchor.off - pane.getBoundingClientRect().top;
+  const into = carriesLine(element, line) ? anchor.off : 0;
+  pane.scrollTop += element.getBoundingClientRect().top + into - pane.getBoundingClientRect().top;
 }
 // ---------------- The reading spot across a reflow (docs/handbook/viewer.md §그리기)
 // The column reflows the moment its width changes - a rotation, the panel collapsing beside it, a window resized, the
@@ -63,7 +118,7 @@ function restoreReadingAnchor(anchor: { line: number; off: number; top: number }
 // the spot is read while the width stands - on each scroll's frame and after each draw (readSpot) - and put back once
 // the width has moved (keepReadingSpot): from relayout, and from the column's ResizeObserver, which runs after the
 // layout and before the paint. A scroll the reflow itself makes (an offset cut back to the new height) reads only after
-// the spot is back. Reads the spot now: the line element at the document area's top (lineElementAt) and how far down it
+// the spot is back. Reads the spot now: the line element at the document area's top (placeElementAt) and how far down it
 // the top is (frac, 0-1, and past: the px below the element's end when the top falls in the room after it - the rest of
 // a line's leading, a block's margin, which no reflow changes; el null at the very top), the column's width and the
 // pane's scroll offset (top), and whether the chosen lines (.md-sel) are on screen. A read at a width that is not the
@@ -71,7 +126,7 @@ function restoreReadingAnchor(anchor: { line: number; off: number; top: number }
 // keep). While the column is not laid out (hidden under the changes view, or 0 wide) nothing is read: the spot read
 // before stays - a redraw there too (showDocumentNode) - for keepReadingSpot to put back once the column is shown
 // again. A spot a hidden redraw left to be put back (again) is not read over before that, even at its width: the scroll
-// the column's showing makes is not the person's.
+// the column's showing makes is not the person's. Nor is anything read or put back under a notice, which draws no line.
 function readSpot(force?: boolean) {
   const column = $('#md'),
     pane = $('#left');
@@ -79,12 +134,14 @@ function readSpot(force?: boolean) {
     setReadingSpot(null);
     return;
   }
+  if (!MARKDOWN_VIEW.drawnLines.length) return;
   const spot = MARKDOWN_VIEW.spot,
     width = column.getBoundingClientRect().width;
   if (!isColumnLaidOut(width)) return;
   if (!force && spot && spot.doc === DOC && (spot.w !== width || spot.again)) return;
+  if (!force && spot && spot.off !== null && Math.abs(pane.scrollTop - spot.top) < 1) return; // held (holdPlace)
   const top = pane.getBoundingClientRect().top,
-    element = pane.scrollTop > 0 ? lineElementAt(lineElements(), top) : null,
+    element = pane.scrollTop > 0 ? placeElementAt(lineElements(), top) : null,
     rect = element && element.getBoundingClientRect(),
     into = rect ? top - rect.top : 0;
   setReadingSpot({
@@ -93,7 +150,8 @@ function readSpot(force?: boolean) {
     top: pane.scrollTop,
     el: element,
     line: element ? +(element.dataset.line || element.dataset.lo || 0) : 0,
-    key: element ? (element.dataset.line ? 'line' : 'lo') : '',
+    lines: MARKDOWN_VIEW.drawnLines,
+    key: element ? lineKey(element) : '',
     frac: rect && rect.height ? Math.min(1, Math.max(0, into / rect.height)) : 0,
     past: rect ? Math.max(0, into - rect.height) : 0,
     off: null,
@@ -101,16 +159,57 @@ function readSpot(force?: boolean) {
     again: false,
   });
 }
-// The element that stands for the spot's line now: its element if still drawn, else the one a redraw drew for that line
-// - the same kind (a line span, a block starting there), else the first that carries the line (lineLeaves), else - the
-// line is gone, the source got shorter - the nearest line kept before it (nearestLineElement). null: the very top.
-function spotElement(spot: NonNullable<typeof MARKDOWN_VIEW.spot>) {
-  if (spot.el && spot.el.isConnected) return spot.el;
-  if (!spot.line) return null;
+// Keeps a place that lies past what its element shows so far as the spot, by its px: the view of a reload, read inside a
+// diagram or an image that is not drawn yet - its source or an empty box, shorter, stands there. Read off the screen
+// now, the place would count as past the element's end, and go on by the element's whole growth. So too a place the
+// document is too short to be scrolled to yet, near its end. It is held until the element has grown over it
+// (keepReadingSpot) or the pane is scrolled (readSpot). Answers whether it is held: not when the element holds the place
+// already, nor when the pane stands elsewhere without being at its end.
+function holdPlace(place: ReadingPlace) {
   const column = $('#md'),
-    attribute = spot.key === 'lo' ? 'data-lo' : 'data-line',
-    element = column ? findMaybe(column, '[' + attribute + '="' + spot.line + '"]', HTMLElement) : null;
-  return element || lineLeaves(spot.line, spot.line)[0] || nearestLineElement(spot.line);
+    line = lineNow(place),
+    element = line ? elementForLine(line, place.key) : null;
+  if (!column || !element || !isColumnShown() || !carriesLine(element, line)) return false;
+  const pane = $('#left'),
+    rect = element.getBoundingClientRect(),
+    into = pane.getBoundingClientRect().top - rect.top;
+  const isThere = Math.abs(into - place.off) < 1,
+    isAtEnd = pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1;
+  if (isThere ? place.off <= rect.height : place.off < into || !isAtEnd) return false;
+  setReadingSpot({
+    doc: DOC,
+    w: column.getBoundingClientRect().width,
+    top: pane.scrollTop,
+    el: element,
+    line,
+    lines: MARKDOWN_VIEW.drawnLines,
+    key: lineKey(element),
+    frac: 1,
+    past: place.off - rect.height,
+    off: place.off,
+    sel: isChosenSeen(),
+    again: false,
+  });
+  return true;
+}
+// The element that stands for the spot's line now (lineNow): its element if still drawn, else the one a redraw drew for
+// that line (elementForLine). null: the very top.
+function spotElement(spot: NonNullable<typeof MARKDOWN_VIEW.spot>, line: number) {
+  if (spot.el && spot.el.isConnected) return spot.el;
+  return line ? elementForLine(line, spot.key) : null;
+}
+// The kind of line element a place was read on: a line span, or a block starting on the line.
+function lineKey(element: HTMLElement) {
+  return element.dataset.line ? 'line' : 'lo';
+}
+// The element drawn for line: of the kind it was read on (key), else the first that carries the line (lineLeaves), else
+// - no text on screen is that line: a code block's fence, or a line that is gone - the nearest one that starts before it
+// (nearestLineElement).
+function elementForLine(line: number, key?: string) {
+  const column = $('#md'),
+    attribute = key === 'lo' ? 'data-lo' : 'data-line',
+    element = column ? findMaybe(column, '[' + attribute + '="' + line + '"]', HTMLElement) : null;
+  return element || lineLeaves(line, line)[0] || nearestLineElement(line);
 }
 // The last line element that starts at or before line (lineElements are in document order, their first lines never
 // going back), or null when none does.
@@ -142,28 +241,27 @@ function keepReadingSpot() {
     column = $('#md'),
     pane = $('#left');
   if (!spot || spot.doc !== DOC || !column || !isMarkdownDoc() || MARKDOWN_VIEW.shown !== DOC) return;
+  if (!MARKDOWN_VIEW.drawnLines.length) return;
   const width = column.getBoundingClientRect().width;
   if ((width === spot.w && !spot.again) || !isColumnLaidOut(width)) return;
   if (goOnToHeading()) {
     readSpot(true);
     return;
   } // a jump in flight goes on to its heading's new place: the spot is a point it passes
-  const element = spotElement(spot);
+  const line = lineNow(spot),
+    element = spotElement(spot, line);
   if (!element) {
     if (pane.scrollTop > 0) pane.scrollTop = 0;
   } else {
     const rect = element.getBoundingClientRect(),
-      into =
-        !spot.line || carriesLine(element, spot.line)
-          ? spot.off !== null
-            ? spot.off
-            : spot.frac * rect.height + spot.past
-          : 0; // a nearer line kept: its top
+      isPx = spot.off !== null && (!spot.w || spot.w === width), // px of another width say nothing
+      into = !line || carriesLine(element, line) ? (isPx ? spot.off || 0 : spot.frac * rect.height + spot.past) : 0; // a nearer line kept: its top
     const drift = rect.top + into - pane.getBoundingClientRect().top;
     if (Math.abs(drift) >= 0.5) pane.scrollTop += drift;
   }
   if (spot.sel) revealBox(chosenPassage() || findMaybe(document, '#md .md-sel', HTMLElement), true);
-  readSpot(true);
+  if (spot.off === null || !holdPlace({ line: spot.line, off: spot.off, key: spot.key, lines: spot.lines }))
+    readSpot(true);
 }
 // Something above the reading spot changed its height while the width stood - an image that got its size or gave way to
 // its alt text (onImageLoad, onImageError): the spot is put back as after a reflow (keepReadingSpot), one model for
@@ -215,7 +313,9 @@ function isColumnShown() {
 // Whether any of the chosen lines (.md-sel) stands in the part of the document area they can be seen in
 // (selectionRoom).
 function isChosenSeen() {
-  const chosen = chosenPassage() || document.querySelector('#md .md-sel');
+  // the browser keeps this list; a selector would look through the whole document at each frame of a scroll
+  const column = findMaybe(document, '#md', HTMLElement),
+    chosen = chosenPassage() || column?.getElementsByClassName('md-sel')[0];
   if (!chosen) return false;
   const rect = chosen.getBoundingClientRect(),
     room = selectionRoom();
@@ -225,24 +325,32 @@ function isChosenSeen() {
 // spans of its own and no smaller block in range (a rule, an HTML block) - the smallest things on screen that carry
 // those lines. A table cell's line stands for its row: the row is what is tinted, so a pinned row reads as one band.
 function lineLeaves(first: number, last: number) {
+  return lineLeafFinder()(first, last);
+}
+/** lineLeaves for many ranges of the column as it is now: its elements are read once, for all of them. */
+function lineLeafFinder(): (first: number, last: number) => HTMLElement[] {
   const column = $('#md');
-  if (!column) return [];
-  const lines = findAll(column, '[data-line]', HTMLElement).filter((element) => {
-    const line = +(element.dataset.line || 0);
-    return line >= first && line <= last;
-  });
-  const blocks = findAll(column, '[data-lo]', HTMLElement).filter((element) => {
-    const block = element,
-      start = +(block.dataset.lo || 0),
-      end = +(block.dataset.hi || 0);
-    return start <= last && end >= first && !block.querySelector('[data-line],[data-lo]');
-  });
-  const out = new Set<HTMLElement>();
-  for (const element of [...lines, ...blocks]) {
-    const row = findClosest(element, 'tr[data-lo]', HTMLElement);
-    out.add(row && column.contains(row) ? row : element);
-  }
-  return [...out];
+  if (!column) return () => [];
+  const lines = findAll(column, '[data-line]', HTMLElement).map((element) => ({
+      element,
+      line: +(element.dataset.line || 0),
+    })),
+    blocks = findAll(column, '[data-lo]', HTMLElement).map((element) => ({
+      element,
+      start: +(element.dataset.lo || 0),
+      end: +(element.dataset.hi || 0),
+    }));
+  return (first, last) => {
+    const out = new Set<HTMLElement>();
+    const add = (element: HTMLElement) => {
+      const row = findClosest(element, 'tr[data-lo]', HTMLElement);
+      out.add(row && column.contains(row) ? row : element);
+    };
+    for (const { element, line } of lines) if (line >= first && line <= last) add(element);
+    for (const { element, start, end } of blocks)
+      if (start <= last && end >= first && !element.querySelector('[data-line],[data-lo]')) add(element);
+    return [...out];
+  };
 }
 // Goes to heading index: the pane scrolls (smoothly unless reduced motion is asked for) until the heading stands 8px
 // under its top. The jump is kept in flight (HEADING_JUMP) until it lands there (endLandedJump) or the person
@@ -306,6 +414,7 @@ function stopHeadingJump() {
 }
 
 export {
+  lineLeafFinder,
   lineLeaves,
   isColumnShown,
   isChosenSeen,
@@ -316,6 +425,7 @@ export {
   refreshMovedSpot,
   goOnToHeading,
   putSpotBack,
+  holdPlace,
   goToHeading,
   lineElementAt,
   lineElements,

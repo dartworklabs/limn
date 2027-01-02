@@ -2,7 +2,8 @@
 
 The repository's `skills/limn/` folder is the only source: SKILL.md and the reference files it links to. A wheel carries
 a copy of it inside this package (pyproject.toml); a source checkout reads the folder itself, and so does an editable
-install, which runs from the checkout.
+install, which runs from the checkout. What `limn connect` installs for an agent is no copy of it but `skill_stub.md`:
+one file that sends the agent to this command, whose text therefore is never an old one.
 """
 
 import argparse
@@ -10,11 +11,13 @@ import contextlib
 import errno
 import hashlib
 import os
+import re
 import secrets
 import stat
 import sys
-from collections.abc import Container, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 from pathlib import Path, PurePosixPath
+from typing import TypeAlias
 
 from limn.administration.instance_config_store import CliError
 
@@ -22,6 +25,16 @@ HERE = Path(__file__).resolve().parent
 ENTRY = "SKILL.md"  # the file agents look for; the others are read from its links
 REFERENCES = "references"  # the one folder beside it
 EDITIONS = "skill_editions.txt"  # the SHA-256 of every text a file of the skill has had, one a line
+STUB = "skill_stub.md"  # the SKILL.md that only names this command
+STUB_EDITIONS = "skill_stub_editions.txt"  # the same list for every text that file has had
+_NAME = re.compile(r"SKILL\.md|references/[a-z0-9][a-z0-9-]{0,60}\.md")  # what a file of any version's skill is called
+
+# The text of a file of the skill in a newer version that is in use, or None when this version's is the one to read.
+NewerText: TypeAlias = Callable[[str], bytes | None]
+
+
+def no_newer(_file: str) -> None:
+    """Nothing newer is in use."""
 
 
 class ChangedMeanwhile(CliError):
@@ -44,7 +57,8 @@ def parse_skill(argv: Sequence[str]) -> SkillOptions:
         description="Print the agent skill of this version of limn: how an agent reads, works on and closes pins. It is "
         "SKILL.md and the reference files that one links to; name a reference file to print it instead. With --install, "
         "write them all into a folder, for example ~/.claude/skills/limn for Claude Code. An earlier version's files "
-        "there are replaced, other files are kept, and no network is used.",
+        "there are replaced, other files are kept. When a home this computer is connected to (limn connect) runs a newer "
+        "version, that version's text is printed, from its release on GitHub; nothing here is changed for it.",
     )
     parser.add_argument(
         "file", nargs="?", default=ENTRY, help="the file to print, as SKILL.md links to it: references/<name>.md"
@@ -81,9 +95,19 @@ def digest(text: bytes) -> str:
 
 
 def published_editions() -> frozenset[str]:
-    """The digests of every text limn has published in a file of the skill, this version's included. A file that holds
-    one of them was never edited."""
-    return frozenset((HERE / EDITIONS).read_text(encoding="ascii").split())
+    """The digests of every text limn has published in a file of the skill, this version's and the stubs included. A
+    file that holds one of them was never edited."""
+    return frozenset((HERE / EDITIONS).read_text(encoding="ascii").split()) | stub_editions()
+
+
+def read_stub() -> dict[str, bytes]:
+    """The skill as `limn connect` installs it: the one file that sends an agent to `limn skill`."""
+    return {ENTRY: (HERE / STUB).read_bytes()}
+
+
+def stub_editions() -> frozenset[str]:
+    """The digests of every text that file has had, this version's included."""
+    return frozenset((HERE / STUB_EDITIONS).read_text(encoding="ascii").split())
 
 
 def write_out(text: bytes) -> None:
@@ -209,14 +233,29 @@ def install_skill(files: Mapping[str, bytes], folder: Path, force: bool, edition
             os.close(descriptor)
 
 
-def cmd_skill(argv: Sequence[str]) -> int:
-    """`limn skill` -> exit status 0. CliError or OSError when the skill cannot be read or written, and CliError for a
-    file the skill does not have."""
+def _asked(newer: NewerText, file: str) -> bytes | None:
+    """The newer version's text of file. When asking fails on this computer, one line on stderr and None: this version's
+    text is there all the same."""
+    try:
+        return newer(file)
+    except (CliError, OSError) as error:
+        print("limn: the connected homes were not asked for their version: %s" % error, file=sys.stderr)
+        return None
+
+
+def cmd_skill(argv: Sequence[str], newer: NewerText = no_newer) -> int:
+    """`limn skill` -> exit status 0. What is printed is the newer version's text when `newer` has one; what is
+    installed is this version's. CliError or OSError when the skill cannot be read or written, and CliError for a file
+    the skill does not have."""
     options = parse_skill(argv)
     if options.lang == "ko":
         print("limn: the agent skill is in English only now; --lang is ignored", file=sys.stderr)
     files = read_skill()
     if options.install is None:
+        text = _asked(newer, options.file) if _NAME.fullmatch(options.file) else None
+        if text is not None:
+            write_out(text)
+            return 0
         if options.file not in files:
             raise CliError("the skill has no file %s; it has %s" % (options.file, ", ".join(files)))
         write_out(files[options.file])

@@ -83,7 +83,7 @@ def test_the_name_and_place_give_the_role(path, role):
     assert fitness.role_of(path) == role
 
 
-@pytest.mark.parametrize("path", ["pins/helpers.py", "builds/engine.py", "security/access.py", "pins/server.py"])
+@pytest.mark.parametrize("path", ["pins/helpers.py", "builds/figure.py", "security/access.py", "pins/server.py"])
 def test_a_name_that_says_no_role_is_rejected(path):
     """A basename outside ROLE_WORDS, outside a boundary package, has no role; an entry-point name below root neither."""
     assert fitness.role_of(path) is None
@@ -254,6 +254,62 @@ def test_reviewed_text_distinct_types_and_private_names_pass(source):
     assert rules_of({"pins/rules.py": source}, "pins/rules.py") == []
 
 
+BRANCHES = {
+    "if": "    if x == {n}:\n        return {n}\n",
+    "case": "    match x:\n        case {n}:\n            return {n}\n",
+    "loop": "    for _ in range(x):\n        x += {n}\n",
+    "while": "    while x < {n}:\n        x += 1\n",
+    "handler": "    try:\n        x += {n}\n    except ValueError:\n        x = 0\n",
+    "conditional value": "    x = {n} if x else 0\n",
+    "one more condition": "    x = bool(x and {n})\n",
+    "comprehension": "    x = sum([n for n in range({n})])\n",
+    "assertion": "    assert x != {n}\n",
+}
+
+
+def branchy(name: str, step: str, times: int) -> str:
+    """A function of `times` branches, each a step of the kind BRANCHES names."""
+    return f"def {name}(x):\n" + "".join(BRANCHES[step].format(n=n) for n in range(times)) + "    return 0\n"
+
+
+@pytest.mark.parametrize("step", BRANCHES)
+def test_a_function_of_more_branches_than_the_limit_is_rejected_in_every_role(step):
+    """The function at the limit passes and the next branch fails, whatever it is written with. A module without a role
+    is held to it too."""
+    for path in ("pins/service.py", "pins/thing.py"):
+        at_limit = rules_of({path: branchy("f", step, fitness.MAX_BRANCHES)}, path)
+        over = rules_of({path: branchy("f", step, fitness.MAX_BRANCHES + 1)}, path)
+        assert "branches" not in at_limit
+        assert "branches" in over
+
+
+def test_a_long_function_without_branches_and_two_short_ones_pass():
+    """The rule counts decisions, not lines: a plain list of like steps may be long. Each function has its own count."""
+    plain = "def f(x):\n" + "".join(f"    x.add({n})\n" for n in range(500))
+    assert rules_of({"pins/service.py": plain}, "pins/service.py") == []
+    two = branchy("f", "if", fitness.MAX_BRANCHES) + branchy("g", "if", fitness.MAX_BRANCHES)
+    assert rules_of({"pins/service.py": two}, "pins/service.py") == []
+
+
+def test_branches_of_a_function_inside_a_function_count_as_the_outer_ones():
+    """Steps put into closures are still one body to read. Methods are functions of their own."""
+    half = fitness.MAX_BRANCHES // 2 + 1
+    inner = branchy("inner", "if", half).replace("\n", "\n    ").rstrip()
+    closure = "def f(x):\n    " + inner + "\n" + branchy("f", "if", half).partition("\n")[2]
+    assert rules_of({"pins/service.py": closure}, "pins/service.py") == ["branches"]
+    methods = "class A:\n    " + inner + "\n    " + inner.replace("inner", "other") + "\n"
+    assert rules_of({"pins/service.py": methods}, "pins/service.py") == []
+
+
+def test_a_function_over_the_limit_counts_by_how_far_so_that_it_cannot_grow():
+    """A branch more in a function that the baseline already lets stand raises the module's count."""
+    counts = [
+        fitness.count(fitness.scan({"pins/service.py": branchy("f", "if", fitness.MAX_BRANCHES + over)}))
+        for over in (3, 4)
+    ]
+    assert counts == [{"pins/service.py": {"branches": 3}}, {"pins/service.py": {"branches": 4}}]
+
+
 def test_primitives_are_not_checked_outside_decision_model_and_protocol():
     """A parser, a service or an adapter speaks the wire's strings."""
     source = "def parse(body: dict[str, object]) -> str: ...\n"
@@ -314,6 +370,39 @@ def test_a_rename_carries_the_counts_and_refuses_unknown_paths():
     ]
 
 
+def test_a_split_hands_the_counts_to_the_parts_and_refuses_a_new_violation():
+    """--split OLD=NEW,NEW gives each part its counts of now. The parts of a module without a role may have none either;
+    of any other rule they may break no more together than OLD did. An OLD the baseline lacks and a part it holds are
+    refused, and nothing else of the baseline moves."""
+    baseline = {"pins/mapping.py": {"role-unknown": 1, "isinstance": 3}, "pins/b.py": {"cast": 1}}
+    parts = {"pins/mapping.py": ["pins/lines.py", "pins/boxes.py"]}
+    counts = {"pins/lines.py": {"role-unknown": 1, "isinstance": 2}, "pins/boxes.py": {"role-unknown": 1}}
+    assert fitness.taken_apart(counts, baseline, parts) == ({**counts, "pins/b.py": {"cast": 1}}, [])
+    more = {"pins/lines.py": {"isinstance": 2}, "pins/boxes.py": {"isinstance": 2, "cast": 1}}
+    name = "--split pins/mapping.py=pins/lines.py,pins/boxes.py: "
+    assert fitness.taken_apart(more, baseline, parts)[1] == [
+        name + "isinstance 4 in the parts, 3 before",
+        name + "cast 1 in the parts, 0 before",
+    ]
+    known = {"pins/mapping.py": {"isinstance": 1}}
+    assert fitness.taken_apart(counts | {"pins/lines.py": {}}, known, parts)[1] == [
+        name + "role-unknown 1 in the parts, 0 before"
+    ]
+    assert fitness.taken_apart(counts, {"pins/b.py": {"cast": 1}}, parts)[1] == [
+        name + "the baseline lists no pins/mapping.py"
+    ]
+    assert fitness.taken_apart(counts, baseline | {"pins/boxes.py": {"cast": 1}}, parts)[1] == [
+        name + "the baseline already lists pins/boxes.py"
+    ]
+
+
+@pytest.mark.parametrize("value", ["a.py", "a.py=", "a.py=b.py", "=b.py,c.py", "a.py=b.py,", "a.py=b.py,b.py"])
+def test_a_split_names_a_module_and_two_parts_or_more(value):
+    """A --split that says no OLD, fewer than two parts, an empty one or one twice ends with a message."""
+    with pytest.raises(SystemExit, match="--split takes OLD=NEW,NEW..."):
+        fitness.parse_splits([value])
+
+
 def test_the_baseline_is_one_file_per_slice(tmp_path):
     """Counts land in <slice>.json (root.json for files directly under src/limn); a slice with none has no file."""
     (tmp_path / "sync.json").write_text("{}", encoding="utf-8")
@@ -348,6 +437,16 @@ def test_the_command_passes_on_its_baseline_and_fails_on_a_new_violation(reposit
     )
     assert fitness.main([]) == 1
     assert "src/limn/pins/service.py:2: isinstance" in capsys.readouterr().err
+
+
+def test_the_command_names_a_new_function_over_the_limit(repository, capsys):
+    """One line says which function has how many branches."""
+    source, _ = repository
+    (source / "pins" / "service.py").write_text(
+        "def f(x: object) -> bool:\n    return isinstance(x, int)\n" + branchy("grown", "if", 33), encoding="utf-8"
+    )
+    assert fitness.main([]) == 1
+    assert "src/limn/pins/service.py:3: branches: grown has 33 branches, 3 over 30" in capsys.readouterr().err
 
 
 def test_update_refuses_to_raise_and_writes_nothing(repository):

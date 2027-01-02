@@ -8,6 +8,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import final
 
+from limn.platform.effects import Changes
 from limn.runtime.startup import app_version
 
 
@@ -23,6 +24,7 @@ class RequestActivity:
         self._in_flight = 0
         self._last_login: str | None = None
         self._previous_use = self._last_use
+        self._writes: dict[int, Changes] = {}
 
     def _record(self, login: str | None) -> None:
         if self._last_login != login:
@@ -57,6 +59,25 @@ class RequestActivity:
                 self._in_flight -= 1
                 if renew:
                     self._record(login)
+
+    @contextmanager
+    def answering(self, changes: Changes) -> Generator[None, None, None]:
+        """Keep on record, until its answer is out, what a POST has changed (wait_answered)."""
+        key = id(changes)
+        self._writes[key] = changes
+        try:
+            yield
+        finally:
+            del self._writes[key]
+
+    def wait_answered(self, timeout: float = 2.0) -> None:
+        """Wait, at most timeout seconds, until each POST that has changed something has answered. For a process about to
+        exit that lets no write start any more (RunResources.finish_pin_write): who hears nothing of a write that was
+        made asks for it again. One that has changed nothing is not waited for. Takes no lock, because a signal's
+        handler calls it on the listening thread, which may hold this one's."""
+        deadline = time.monotonic() + timeout
+        while any(changes.changed for changes in list(self._writes.values())) and time.monotonic() < deadline:
+            time.sleep(0.01)
 
     def snapshot(self) -> tuple[int, int, bool] | None:
         """Read monotonic seconds now, last use and outstanding work together. Skip a contended listener tick."""

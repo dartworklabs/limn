@@ -21,4 +21,4 @@ The subsection's title ends with `— Markdown(쪽 없음)` ("Markdown (no pages
 
 The subsection's title ends with `— 텍스트(쪽 없음)` ("text (no pages)"): a plain-text or source-code document (`.py`, `.bib`, `.yaml`, `.txt`, …; `GET <base>/api/docs` says kind `text`). The range is `lines`, `paragraph` (lines between blank lines) or `indent` (an indented block: from its header line to the end of the block, a closing `}`/`end`/`fi` line included).
 
-**Line numbers can differ from your editor's.** Limn numbers lines with Python's `str.splitlines()`: past a line end that is not LF or CRLF (a form feed, U+2028, a lone CR; `GET <base>/api/source?doc=<key>` counts them in `line_ends`) its numbers differ from an editor's or git's, so count those line ends before you edit by number.
+**Line numbers can differ from your editor's.** Limn ends a line at LF, CRLF and a lone CR, as TeX does; a form feed, U+2028 or U+0085 is a character of its line. Past a lone CR (`GET <base>/api/source?doc=<key>` counts them in `line_ends`) its numbers differ from git's and from an editor's that counts LF alone, so count those before you edit by number.

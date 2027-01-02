@@ -10,14 +10,14 @@ import { docVerdicts, viewerBlocked, isRegion, verdictLabel } from '../documents
 import { figureFields } from '../pdf/view-figure.ts';
 import { loadServerPins, serverPinsCurrent } from '../pins/flow-list.ts';
 import { API_WAIT, api, isRefusal, isApiError } from '../platform/api.ts';
-import { focusedElement, findMaybe } from '../platform/dom.ts';
+import { focusedElement, findMaybe, searchToPage } from '../platform/dom.ts';
 import { translateTemplate, translate, errText } from '../platform/i18n.ts';
 import { lineNote, sourceOk, undoNote, settleChip } from '../platform/notices.ts';
 import { SECTION_SEEN } from '../platform/prefs.ts';
 import { NOTICE_KIND, NOTICE_LIFE, NOTICE_PLACE } from '../platform/tables.ts';
 import { hideTip } from '../platform/tooltip.ts';
 import { CANCEL_HOLD_MS, cancelVerdictPin, verdictUndo } from './flow-cancel.ts';
-import { drawPageVerdicts } from './flow-line.ts';
+import { drawPageVerdicts, showsSavedVerdict } from './flow-line.ts';
 import { followSaveWithReason, settleFailedCancelDraft } from './flow-reason-transfer.ts';
 import { keepUnboundReason, settleDetachedReason } from './flow-reason.ts';
 import {
@@ -35,10 +35,12 @@ import {
 import {
   type PagePress,
   type PageSaveKey,
+  SAVED_LINES,
   SAVING_LINES,
   pageLineSlot,
   NEXT_PRESS,
   PAGE_SAVE_KEYS,
+  JUST_SAVED,
   TAKEN_BACK_HOLD,
   KEY_SAVE_OUT,
   LINE_SAVE_ERROR,
@@ -81,8 +83,9 @@ function verdictPress(button: HTMLElement, how?: string) {
 //   and nothing is toggled off meanwhile: the line ends on the last word pressed.
 // - The pressed word (the line's current verdict): the person's own open verdict is taken back as [판정 취소] does
 //   (cancelVerdictPin, with its [되돌리기]); anyone else's, or a handled one, is not - the status line says why.
-//   Pressing a word never makes a second pin of the word that is current. Right after it was taken back the same word
-//   waits CANCEL_HOLD_MS (TAKEN_BACK_HOLD): a double press takes back one verdict and does not save it again.
+//   Pressing a word never makes a second pin of the word that is current. For CANCEL_HOLD_MS after it was taken back
+//   (TAKEN_BACK_HOLD), and after its save ended (JUST_SAVED), the same word waits: a double press makes one change, not
+//   one and its undoing. A save's own [판정 취소] and [되돌리기] do not wait.
 // - Any other word saves (savePageVerdict), a confirm word on its second press.
 /** Bind a queued press to its visit. Only server rows can establish which prior verdict or withdrawal it saw. */
 function pressPageVerdict(choice: VerdictChoice, page: number, how?: string) {
@@ -117,8 +120,11 @@ function pressPageVerdict(choice: VerdictChoice, page: number, how?: string) {
   }
   const cur = (pageVerdictPins().get(page) || [])[0];
   if (cur && verdictOf(cur) === key) {
-    const hold = TAKEN_BACK_HOLD.get(pageLineSlot(page));
-    if (hold && hold.key === key && hold.until > Date.now()) return;
+    const holds = [TAKEN_BACK_HOLD.get(pageLineSlot(page)), JUST_SAVED.get(pageLineSlot(page))];
+    if (holds.some((hold) => hold && hold.key === key && hold.until > Date.now())) {
+      disarmVerdict(true, true); // all the press does: a click has let a waiting confirm word go by now, a key has not
+      return;
+    }
     disarmVerdict(false);
     hideTip();
     if (canCancelVerdict(cur)) {
@@ -141,6 +147,7 @@ function pressPageVerdict(choice: VerdictChoice, page: number, how?: string) {
       null,
       { source: 'pv-press', life: NOTICE_LIFE.TIMER, literal: true },
     );
+    showPressedHint(page); // and at the word: the status line is far from the press on a phone
     return;
   }
   if (choice.confirm && !armed) {
@@ -250,7 +257,8 @@ interface QueuedChoice {
 // newest, D4 and D5); pressing the current word takes it back instead (pressPageVerdict). It runs on its press's
 // context (pageSaveContext): leaving the document while it runs does not drop it - it completes, and its undo is
 // offered on the status line. Saved: '#42 저장됨 [되돌리기]' on the line for NOTICE_MS. An answer lost on the network -
-// or a 5xx, which a server may send after writing - is checked by its key before anything is said. A refusal or a
+// or a 5xx, which a server may send after writing - is checked by its key before anything is said; an answer that does
+// not come within the wait of the composer's same request (API_WAIT.PICK, API_WAIT.SAVE) is lost. A refusal or a
 // failure is said on the status line, result first ('판정 저장 실패 · <까닭> — <대상>'), and under the pressed line.
 // While it is out the line says what it saves ('보류 저장 중…') and presses wait in NEXT_PRESS; the last of them is
 // applied after it - also after a switch away and back, on the document it was pressed on - unless that word is the
@@ -274,12 +282,13 @@ async function savePageVerdict(
     sameLogin = () => META?.me.login === context.login,
     here = () => sameLogin() && DOC === context.doc,
     sameScope = () => currentVisit(visit) && sameLogin() && context.build === (META?.pages_build || '');
-  const fail = (text: string) => {
-    if (here()) LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build });
+  const fail = (text: string, notice: Notice | null) => {
+    if (here())
+      LINE_SAVE_ERROR.set(page, { text, doc: context.doc, build: context.build, notices: notice ? [notice] : [] });
   };
   // Said on the status line with what it was for, result first, and under the pressed line.
   const failed = (why: string) => {
-    lineNote(
+    const notice = lineNote(
       translateTemplate('판정 저장 실패 · {why} — {target}', { why, target: context.target }),
       NOTICE_KIND.ERR,
       null,
@@ -288,7 +297,7 @@ async function savePageVerdict(
         literal: true,
       },
     );
-    fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why);
+    fail(translateTemplate('{what} 실패', { what: translate('판정 저장') }) + ' — ' + why, notice);
   };
   const samePress = (next: PagePress) =>
     next.key === key && next.visit.seq === visit.seq && next.login === context.login && next.build === context.build;
@@ -334,7 +343,8 @@ async function savePageVerdict(
   };
   let saved = false,
     hasServerList = false,
-    got = 0;
+    got = 0,
+    listed = 0; // the verdict the list shows for a save whose answer was lost (showsSavedVerdict)
   if (here()) LINE_SAVE_ERROR.delete(page);
   // A key save (a digit, Enter or Space on a word) hands the focus to the line's way to the reason ('Enter 이유 쓰기'),
   // so Enter there opens it - on the pressed word Enter would take the verdict back - unless the person put the focus
@@ -353,13 +363,18 @@ async function savePageVerdict(
   };
   document.addEventListener('focusin', moved);
   const before = currentVerdictOn(context.doc, page),
-    previousId = before ? before.id : 0; // the verdict a save replaces: a draft kept for it moves on
+    previousId = before ? before.id : 0, // the verdict a save replaces: a draft kept for it moves on
+    openBefore = REASON_SESSION; // the reason popover this press moves on from, when it is another page's
+  // What has the focus on this line may step out of it while the save is out: a take-back's [되돌리기] goes with its offer
+  // (below), and a floating stacked line holds its way to the reason back beside the save's words (components.css). The
+  // line would then put the focus on another of its controls, as if the person had moved it, and the save would not hand
+  // it to the reason after: it goes to the word being saved first.
+  const focused = focusedElement();
+  if (here() && focused?.closest('#doc .pv[data-page="' + page + '"]') && !focused.closest('.vd-btns,.pv-pop'))
+    lineWord(page, key)?.focus({ preventScroll: true });
   // A new verdict on the line ends the line's offer of a take-back's [되돌리기] (the status line keeps its own): the
   // line is about the new verdict, and while the offer lasts its [이유 추가] steps out (components.css), so the focus a
   // key save hands it would go nowhere.
-  const focusedBefore = document.activeElement,
-    // it goes with the offer: the focus goes to the word being saved
-    onUndo = !!focusedBefore && !!focusedBefore.closest && !!focusedBefore.closest('#doc .pv-undo');
   LINE_UNDO_OFFERS.delete(slot);
   SAVING_LINES.set(slot, key);
   drawPageVerdicts();
@@ -373,7 +388,6 @@ async function savePageVerdict(
     if (attempt && sameScope()) PAGE_SAVE_KEYS.set(page, attempt);
   };
   if (queuedRetry) rememberKey();
-  if (onUndo) refocusLineWord(page, key);
   try {
     if (supersede?.hasServerList && !canSupersede(supersede)) return;
     const answer = (
@@ -390,6 +404,7 @@ async function savePageVerdict(
         },
         what: '판정 저장',
         silent: true,
+        wait: API_WAIT.PICK,
       })
     ).data;
     if (!sameLogin()) return;
@@ -400,10 +415,13 @@ async function savePageVerdict(
     }
     const body = pageVerdictBody(answer, context.kind);
     if (!body) {
-      lineNote('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다', NOTICE_KIND.WARN, null, {
-        source: 'page-verdict',
-      });
-      fail(translate('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다'));
+      const notice = lineNote(
+        '이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다',
+        NOTICE_KIND.WARN,
+        null,
+        { source: 'page-verdict' },
+      );
+      fail(translate('이 그림은 쪽 판정을 받지 못합니다 — 그림 위를 끌어 고른 뒤 판정합니다'), notice);
       return;
     }
     Object.assign(body, {
@@ -431,7 +449,11 @@ async function savePageVerdict(
       }
       let data: PinSaved;
       try {
-        const sent = await api('POST /api/pin', { body: { ...body, idem }, what: '판정 저장', silent: true });
+        const sent = await api('POST /api/pin', {
+          body: { ...body, idem },
+          what: '판정 저장',
+          silent: true,
+        });
         if (!savedPin(sent.data)) throw new Error('POST /api/pin answered no pin');
         data = sent.data;
       } catch (error) {
@@ -475,6 +497,7 @@ async function savePageVerdict(
     const { id } = result;
     saved = true;
     got = id;
+    SAVED_LINES.set(slot, id);
     sourceOk('page-verdict');
     if (SECTION_SEEN.open) SECTION_SEEN.open.add(id); // my own new pin is never 'new' on a collapsed header
     const chip = undoNote(
@@ -492,30 +515,42 @@ async function savePageVerdict(
       },
     );
     // the reason popover: a draft on this line moves to the new verdict
-    if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId);
+    if (here()) followSaveWithReason(page, id, key, !!byKeyboard, previousId, openBefore);
     hasServerList = !!result.replay || (await loadServerPins());
     settleChip(chip);
     if (here()) showPressedHint(page);
   } catch (error) {
-    const x = isApiError(error) ? error : null;
-    if (!saved && sameLogin())
+    const x = isApiError(error) ? error : null,
+      unanswered = !x || !x.status || x.status >= 500;
+    // The list may have shown the verdict while the answer was still waited for: nothing failed.
+    const current = currentVerdictOn(context.doc, page);
+    if (!saved && unanswered && sameLogin() && attempt && current && showsSavedVerdict(attempt, current))
+      listed = current.id;
+    if (!saved && !listed && sameLogin())
       failed(x && x.status ? errText(x.data) || 'HTTP ' + x.status : translate('서버에 닿지 않습니다'));
   } finally {
     document.removeEventListener('focusin', moved);
     SAVING_LINES.delete(slot);
+    SAVED_LINES.delete(slot);
     KEY_SAVE_OUT.delete(slot);
+    const verdictId = saved ? got : listed;
+    if (verdictId) JUST_SAVED.set(slot, { key, until: Date.now() + CANCEL_HOLD_MS });
     // A popover opened by Enter while this save was out: bound to it now if its Enter came after the number was known
-    // (the list still being read), else, the save failed, its text kept as the page's draft.
+    // (the list still being read), else, the save failed, its text kept as the page's draft. A verdict that only the
+    // list shows takes every reason of the line now, as an answer would have had it (above).
     const waitingPopover =
       here() &&
       REASON_SESSION &&
       !REASON_SESSION.id &&
       REASON_SESSION.page === page &&
       REASON_SESSION.doc === context.doc;
-    if (waitingPopover && saved) followSaveWithReason(page, got, key, !!byKeyboard, previousId);
-    else if (!saved && here()) keepUnboundReason(page);
+    if (verdictId && here() && (listed || waitingPopover))
+      followSaveWithReason(page, verdictId, key, !!byKeyboard, previousId, openBefore);
+    const kept = !verdictId && here() ? keepUnboundReason(page) : null;
     // one moved away from meanwhile: written on this verdict wherever the person is now
-    settleDetachedReason(slot, saved ? got : 0, key);
+    const left = settleDetachedReason(slot, verdictId, key);
+    // What they said of the failure goes with it (endSaveError).
+    if (here()) for (const notice of [kept, left]) if (notice) LINE_SAVE_ERROR.get(page)?.notices.push(notice);
     drawPageVerdicts();
     if (sameLogin() && currentVisit(visit) && byKeyboard && !away) {
       const reasonOpen = findMaybe(
@@ -523,14 +558,14 @@ async function savePageVerdict(
         '#doc .pv[data-page="' + page + '"] [data-act="pv-reason-open"]',
         HTMLElement,
       );
-      if (reasonOpen && saved) reasonOpen.focus({ preventScroll: true });
-      else refocusLineWord(page, key);
+      if (!reasonOpen || !verdictId) refocusLineWord(page, key);
+      else if (!focusLine(page)) searchToPage(); // the line holds it back: Enter opens the reason from the pages too
       // never left on nothing: the line's own control
-      if (saved && document.activeElement === document.body) focusLine(page);
+      if (verdictId && document.activeElement === document.body && !focusLine(page)) searchToPage();
       // The focus the save moved there raises no description box: the press's own description of the pressed word
       // stands over the words for a few seconds (showPressedHint), and on a one-row line the two boxes would overlap. A
       // focus the person moves raises it.
-      if (saved) hideTip();
+      if (verdictId) hideTip();
     }
     const next = NEXT_PRESS.get(slot);
     NEXT_PRESS.delete(slot);
@@ -566,22 +601,27 @@ async function savePageVerdict(
   }
 } // a failed take-back's draft that waited for this save (a next save started just now waits on)
 
+// Word key's button on page `page`'s line while it takes a press, else null.
+function lineWord(page: number, key: string): HTMLButtonElement | null {
+  const button = findMaybe(
+    document,
+    '#doc .pv[data-page="' + page + '"] [data-act="pv-save"][data-key="' + CSS.escape(key) + '"]',
+    HTMLButtonElement,
+  );
+  return button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' ? button : null;
+}
+
 // Gives the focus back to word key's button on page `page`'s line after its save: the pressed button was disabled and
 // redrawn while the request ran, which dropped the focus. Not when the person put the focus somewhere else meanwhile
 // (savePageVerdict watches for that) or it is on something now.
 function refocusLineWord(page: number, key: string) {
   const active = document.activeElement;
   if (active && active !== document.body && document.contains(active)) return;
-  const button = findMaybe(
-    document,
-    '#doc .pv[data-page="' + page + '"] [data-act="pv-save"][data-key="' + CSS.escape(key) + '"]',
-    HTMLButtonElement,
-  );
-  if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true')
-    button.focus({ preventScroll: true });
+  lineWord(page, key)?.focus({ preventScroll: true });
 }
 
-// A press made word key page `page`'s verdict: its line shows the pressed word's context for PRESSED_HINT_MS.
+// A press made a word page `page`'s verdict, or found it another's or handled and left it: its line shows the pressed
+// word's context for PRESSED_HINT_MS.
 const PRESSED_HINT_MS = 4000;
 
 function showPressedHint(page: number) {

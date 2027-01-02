@@ -1,5 +1,5 @@
 // The part of PDF.js the viewer calls, as the vendored build exposes it (src/limn/vendor/pdfjs/README.md: pdfjs-dist
-// 6.3.289, `legacy/build`; viewer.md §타입 검사). Types only: no dependency, and only the members the viewer's modules
+// 6.5.438, `legacy/build`; viewer.md §타입 검사). Types only: no dependency, and only the members the viewer's modules
 // use, so a member added here is one a module calls. Each is held to the build by
 // src/limn/viewer/tests/test_vendor_pdfjs_types.py, which loads the vendored module under node, opens a small PDF and
 // checks every declared member against the real objects: a name that is missing or a member of another kind fails
@@ -22,12 +22,14 @@ interface PdfWorkerOptions {
 }
 
 // What getDocument is given: the bytes of the PDF, with the three features the viewer turns off (eval for fonts, the
-// WebAssembly decoders, XFA forms).
+// WebAssembly decoders, XFA forms), and whether its worker may decode pictures with the browser's ImageDecoder
+// (pdf/flow-open.ts HAS_SOUND_DECODER).
 interface PdfDocumentSource {
   data: Uint8Array;
   isEvalSupported: boolean;
   useWasm: boolean;
   enableXfa: boolean;
+  isImageDecoderSupported: boolean;
 }
 
 // The load of a document (PDFDocumentLoadingTask): its promise, and destroy(), which also frees the worker's side of an
@@ -65,13 +67,15 @@ interface PdfOutlineItem {
   items: PdfOutlineItem[];
 }
 
-// A page of a PDF document (PDFPageProxy).
+// A page of a PDF document (PDFPageProxy). It keeps the operators and the decoded images of what it has drawn or read
+// until cleanup(), which answers whether it could let them go now; while a render or a read runs they go when it ends.
 interface PdfPage {
-  getViewport(options: { scale: number }): PdfViewport;
+  getViewport(options: { scale: number; offsetX?: number; offsetY?: number }): PdfViewport;
   render(options: PdfRenderOptions): PdfRenderTask;
   getAnnotations(): Promise<unknown[]>;
   getTextContent(): Promise<PdfTextContent>;
   getOperatorList(): Promise<PdfOperatorList>;
+  cleanup(): boolean;
   commonObjs: PdfObjects;
 }
 

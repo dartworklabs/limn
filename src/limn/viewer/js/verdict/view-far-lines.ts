@@ -19,7 +19,7 @@
 //   A script's measure inside a skipped line lays it out for the answer (the keys' Tab stops), but the innerText of
 //   what is skipped is empty.
 // Without IntersectionObserver no line is skipped.
-import { $, findAll } from '../platform/dom.ts';
+import { $, findAll, stopWatching } from '../platform/dom.ts';
 let FAR_OBSERVER: IntersectionObserver | null = null,
   FAR_HEIGHT = -1;
 const FAR_WATCHED: Set<HTMLElement> = new Set(); // the lines the observer watches
@@ -53,7 +53,7 @@ function letFarLinesGo(lines: HTMLElement[]) {
 // height changes.
 function watchFarLines(lines: HTMLElement[], viewHeight: number) {
   if (!FAR_OBSERVER || FAR_HEIGHT !== viewHeight) {
-    if (FAR_OBSERVER) FAR_OBSERVER.disconnect();
+    if (FAR_OBSERVER) stopWatching(FAR_OBSERVER);
     FAR_WATCHED.clear();
     FAR_HEIGHT = viewHeight;
     FAR_OBSERVER = new IntersectionObserver(sortFarLines, { root: $('#left'), rootMargin: viewHeight + 'px 0px' });

@@ -1,9 +1,8 @@
 /** Keep the reading position in sync with scrolling and interrupt heading jumps on user input. */
-import { $ } from '../platform/dom.ts';
+import { $, SCROLL_KEYS } from '../platform/dom.ts';
 import { isMarkdownDoc } from '../documents/state.ts';
 import { endLandedJump, readSpot, stopHeadingJump } from './view-reading.ts';
 import { updateMarkdownStrip } from './view-outline.ts';
-import { SCROLL_KEYS } from '../pdf/view-outline.ts';
 
 /** Track scroll position and cancel a heading jump when the reader takes control. */
 function listenToMarkdownNavigation() {

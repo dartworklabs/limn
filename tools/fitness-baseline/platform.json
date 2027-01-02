@@ -1,6 +1,6 @@
 {
   "platform/files.py": {
-    "isinstance": 6
+    "isinstance": 2
   },
   "platform/git.py": {
     "isinstance": 1
@@ -8,5 +8,8 @@
   "platform/values.py": {
     "isinstance": 6,
     "primitive": 3
+  },
+  "platform/word_laying.py": {
+    "branches": 19
   }
 }

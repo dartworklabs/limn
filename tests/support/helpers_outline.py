@@ -38,8 +38,9 @@ def _hex(title: str) -> bytes:
     return b"<FEFF" + title.encode("utf-16-be").hex().upper().encode() + b">"
 
 
-def outline_pdf(pages: int, tree: list[Node]) -> bytes:
-    """A valid PDF of `pages` A5-ish pages (pdf.js renders it) with the bookmarks `tree`, each pointing at its page."""
+def outline_pdf(pages: int, tree: list[Node], attributes: bytes = b"/MediaBox [0 0 420 595]") -> bytes:
+    """A valid PDF of `pages` A5-ish pages (pdf.js renders it) with the bookmarks `tree`, each pointing at its page: the
+    first 560 pt above the origin, each next one 40 pt lower, seven to a page. attributes are the pages' own."""
     objs: list[bytes] = [b"", b"", b""]  # 1 catalog, 2 page tree, 3 outline root: filled below
     objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")  # 4
     page_ids = []
@@ -47,8 +48,8 @@ def outline_pdf(pages: int, tree: list[Node]) -> bytes:
         stream = b"BT /F1 24 Tf 40 200 Td (Page %d) Tj ET" % (p + 1)
         objs.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
         objs.append(
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 595] /Contents %d 0 R"
-            b" /Resources << /Font << /F1 4 0 R >> >> >>" % len(objs)
+            b"<< /Type /Page /Parent 2 0 R %s /Contents %d 0 R /Resources << /Font << /F1 4 0 R >> >> >>"
+            % (attributes, len(objs))
         )
         page_ids.append(len(objs))
     objs[1] = b"<< /Type /Pages /Kids [" + b" ".join(b"%d 0 R" % i for i in page_ids) + b"] /Count %d >>" % pages

@@ -11,7 +11,7 @@ import { PAIR_ROLE } from '../app/rules-tables.ts';
 import { timeAbs } from '../app/rules-time.ts';
 import { LANG, translate } from '../platform/i18n.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
-import { $, findElement, findMaybe, focusedElement } from '../platform/dom.ts';
+import { $, findElement, findMaybe, focusedElement, setHidden } from '../platform/dom.ts';
 import { docInfo, isViewer } from './state.ts';
 import { switchTip } from './rules-pair.ts';
 import { offlineNow } from './flow-connection.ts';
@@ -25,10 +25,6 @@ function shownPair(): PairFacts | null {
 function pairSource() {
   const facts = shownPair();
   return facts ? (facts.role === PAIR_ROLE.SOURCE ? DOC : facts.doc) : null;
-}
-// Hides or shows an element, writing only a change.
-function setHidden(element: HTMLElement, hidden: boolean) {
-  if (element.hidden !== hidden) element.hidden = hidden;
 }
 // What a switch's inside was last drawn from, so a redraw that changes nothing writes nothing.
 const SWITCH_DRAWN: WeakMap<Element, string> = new WeakMap();

@@ -13,13 +13,14 @@ no file itself apart from resolving a named path against the manuscript tree.
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol, TypeAlias
+from typing import NamedTuple, Protocol, TypeAlias, TypeGuard
 
 from limn.platform.files import BadPath, ManuscriptFile, NotAFile, OutsideTree, file_in_tree
+from limn.platform.json_parse import is_list
 from limn.platform.values import is_finite_num
 from limn.web.errors import InputRejected
 
-Json: TypeAlias = Mapping[str, Any]  # a request's JSON object
+Json: TypeAlias = Mapping[str, object]  # a request's JSON object
 Query: TypeAlias = Mapping[str, list[str]]  # parse_qs() of a query string
 
 MENTION_MAX = 10  # cap on mention hints per post
@@ -44,7 +45,7 @@ class DocumentFacts(Protocol):
         ...
 
     @property
-    def uses_typst(self) -> bool:
+    def has_line_map(self) -> bool:
         """A document supporting both Typst line and region pins."""
         ...
 
@@ -94,7 +95,7 @@ class DocumentFacts(Protocol):
         """The name of the page directory on screen."""
         ...
 
-    def valid_build_name(self, value: object) -> bool:
+    def valid_build_name(self, value: object) -> TypeGuard[str]:
         """Whether ``value`` is a page directory name accepted by the build artifact boundary."""
         ...
 
@@ -104,9 +105,9 @@ class DocumentFacts(Protocol):
         ...
 
 
-def _is_str_list(v: object) -> bool:
+def _is_str_list(v: object) -> TypeGuard[list[str]]:
     """A JSON list of strings."""
-    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+    return is_list(v) and all(isinstance(x, str) for x in v)
 
 
 def query_first(q: Query, key: str, default: str | None = None) -> str | None:
@@ -116,7 +117,7 @@ def query_first(q: Query, key: str, default: str | None = None) -> str | None:
 
 
 def parse_flag(q: Query, name: str) -> bool:
-    """A query-string switch (?log=1, ?async=1, ?all=1, ?light=1, ?levels=1, ?boxes=1): on only when its first value
+    """A query-string switch (?log=1, ?async=1, ?all=1, ?light=1, ?nopages=1, ?levels=1, ?boxes=1): on only when its first value
     is exactly "1"; absent, "0", "true" or anything else is off. Never refused."""
     return query_first(q, name, "0") == "1"
 
@@ -139,7 +140,7 @@ def parse_mention_hints(v: object) -> list[str] | InputRejected:
     """The viewer's @-tag hints: at most MENTION_MAX login strings, used to pick among people who share a name."""
     if v is None:
         return []
-    if not isinstance(v, list) or not _is_str_list(v) or len(v) > MENTION_MAX:
+    if not _is_str_list(v) or len(v) > MENTION_MAX:
         return InputRejected("mentions 는 로그인 문자열 목록(%d개 이하)입니다." % MENTION_MAX, "bad_mentions")
     return v
 

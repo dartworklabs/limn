@@ -11,10 +11,10 @@ uv run pytest -q -rs    # Python tests (server, CLI, migrate, naming)
 bash src/limn/administration/tests/test_instances.sh              # instance manager (stubs systemd/tailscale; touches nothing)
 uv run ruff check                         # lint (the rules in pyproject.toml)
 uv run ruff format --check                # formatting; `uv run ruff format` applies it
-uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh
+uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/*.sh src/limn/builds/office_image/make.sh
 uv run python tools/check_boundaries.py    # public feature exports and import graph
 uv run python tools/check_fitness.py      # module roles from file names; per-slice baseline may only go down
-uv run python tools/check_types.py        # basedpyright as Linux and macOS; its baseline may only go down
+uv run python tools/check_types.py        # basedpyright as Linux and macOS; no error is allowed
 npm ci --ignore-scripts && npm run typecheck   # type check of the viewer's TypeScript modules (tsconfig.json; dev only, Node 22)
 npm run build                             # after changing src/limn/viewer/js: rebuild src/limn/viewer/dist/viewer.js and commit it
 npm run build:check                       # the committed built script is what the modules build (CI runs this)
@@ -38,6 +38,8 @@ keep the runtime dependency-free and the viewer free of UI frameworks. Rendering
 Edit [the English guide](docs/README.md), [the Korean guide](docs/README.ko.md) and the corresponding
 sections of the two root READMEs. From the repository root, run `uv run --locked tools/build_docs.py`.
 Open `build/docs/index.html` (English) or `build/docs/ko/index.html` (Korean) directly in a browser.
+These are the landing pages, made from [`docs/site/landing/`](docs/site/landing/page.html); the guide starts at
+`guide.html` beside each.
 
 The script uses Python 3.12 or newer and its own lockfile for Sphinx, MyST Parser and the Shibuya theme.
 After building, run `uv run --locked pytest -q -n 0 docs/site/test_search.py` with Chromium installed

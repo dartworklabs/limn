@@ -19,8 +19,8 @@ dialog .help-legend+.help-legend{margin-top:var(--space-1)}
 #help .help-guide{margin:0;font-size:var(--text-base);line-height:round(1.55em,1px);word-break:keep-all;text-wrap:pretty}
 #help-guide{color:var(--primary);text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 #help-guide .ic{width:14px;height:14px;margin-left:var(--space-1);vertical-align:calc(.5cap - 7px)}
-dialog h4{margin:var(--space-4) 0 var(--space-1);font-size:var(--text-base)}
-dialog :is(h4,li,table,.help-legend){line-height:round(1.55em,1px)}   /* a whole pixel per line (13px: 20, not 20.15): the help's rows and rules stand on whole pixels down the dialog */
+dialog h4,#help h3{margin:var(--space-4) 0 var(--space-1);font-size:var(--text-base)}
+dialog :is(h4,li,table,.help-legend),#help h3{line-height:round(1.55em,1px)}   /* a whole pixel per line (13px: 20, not 20.15): the help's rows and rules stand on whole pixels down the dialog */
 dialog table{border-collapse:separate;border-spacing:0;font-size:var(--text-base);width:100%}   /* separate: a collapsed table hangs half its 1px rule outside itself, and every row stood on a half pixel */
 dialog td{border-top:1px solid var(--border);padding:var(--space-1) var(--space-2);vertical-align:top}
 /* The help's tables share one key column, so what each key does starts on one line down the dialog: sized by its own keys,
@@ -100,12 +100,12 @@ body.selmode .pdf-ref{pointer-events:none}
 .ref-body{min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;background:var(--card)}
 .ref-page{position:relative;isolation:isolate;margin-inline:auto}
 .ref-page canvas{display:block;width:100%}
-/* A citation's card: the entry's own lines on the paper's white, in the interface's reading size. */
+/* A card: one thing cut off its page - a cited entry, a figure, a table or an equation - on the paper's white. Its window
+   scrolls where the reader has made the picture larger than there is room for; two fingers on it zoom the picture. */
 .ref-card{background:var(--paper);max-width:none}
-.ref-card .ref-head{cursor:default;touch-action:auto;background:var(--popover)}
-.ref-card .ref-head::before,.ref-card .ref-highlight{display:none}
-.ref-card .ref-crop{box-sizing:content-box;overflow:hidden;padding:0;margin:var(--space-3)}
-.ref-card .ref-page{margin-right:0}
+.ref-card .ref-head{background:var(--popover)}
+.ref-card .ref-crop{box-sizing:content-box;align-self:center;margin:var(--space-3);overscroll-behavior:contain;touch-action:pan-x pan-y}
+.ref-card .ref-page{margin:0}
 .ref-highlight{position:absolute;pointer-events:none;background:color-mix(in srgb,var(--search-hit) 48%,transparent);mix-blend-mode:multiply}
 @media(pointer:coarse){.ref-head .btn-icon{width:var(--control-h-touch);height:var(--control-h-touch)}}
 .ref-head{flex:none;cursor:grab;user-select:none;touch-action:none}

@@ -19,18 +19,14 @@ function pickSelection(tapTarget: EventTarget | null) {
     const selected = selection.getRangeAt(0),
       range = documentPart(selected, column);
     if (!range) return false;
-    let startLines = linesAt(range.startContainer),
-      endLines = linesAt(range.endContainer);
+    // The lines are those of the first and the last thing the selection shows. Its own ends may stand elsewhere: a triple
+    // click ends at the start of the next block, or between two blocks, in the column itself; a drag from a line's first
+    // letter starts, in Safari, at the end of the line before. One that shows nothing is on the line it starts in.
+    const start = shownIn(range) || range.startContainer,
+      end = shownIn(range, true) || start,
+      startLines = linesAt(start),
+      endLines = linesAt(end);
     if (!startLines || !endLines) return false;
-    // A selection that ends before any character of its last line (a triple click ends at the start of the next block)
-    // does not take that line: nothing of it is selected. An end documentPart cut back to the document's last element
-    // is no such end - the selection ran past that element, which may have no character of its own (a closing rule, an
-    // empty code block).
-    const cut = range !== selected && !column.contains(selected.endContainer);
-    if (endLines.lo > startLines.hi && !cut && takesNothingOfEnd(range)) {
-      const before = endLines.lo - 1;
-      endLines = { lo: Math.max(startLines.lo, before), hi: Math.max(startLines.lo, before) };
-    }
     let first = Math.min(startLines.lo, endLines.lo),
       last = Math.max(startLines.hi, endLines.hi);
     while (last > first && !String(MARKDOWN_VIEW.lines[last - 1] || '').trim()) last--;
@@ -43,8 +39,8 @@ function pickSelection(tapTarget: EventTarget | null) {
     const passage = widenToFormulas(range);
     pickLines(
       { lo: first, hi: last },
-      blockAt(range.startContainer),
-      blockAt(range.endContainer),
+      blockAt(start),
+      blockAt(end),
       range === selected &&
         !MARKDOWN_VIEW.tex &&
         !crossesBadge &&
@@ -94,11 +90,10 @@ function documentPart(range: Range, column: HTMLElement) {
   // The start goes to the first element that carries lines and holds none of its own (a paragraph's first line span,
   // not the paragraph: that would read as all its lines); the last element in document order is always such a leaf.
   const first = elements.find((element) => !element.querySelector('[data-line],[data-lo]')) || elements[0];
-  const part = range.cloneRange();
+  const part = copyRange(range);
   if (!column.contains(range.startContainer)) part.setStart(first, 0);
   if (!column.contains(range.endContainer)) {
-    const last = elements[elements.length - 1];
-    part.setEnd(last, last.childNodes.length);
+    part.setEndAfter(elements[elements.length - 1]); // past it: it may have no character of its own (a closing rule)
   }
   return part.collapsed ? null : part;
 }
@@ -151,7 +146,15 @@ function rangeText(range: Range) {
     box.remove();
   }
 }
-// The range with either end inside a drawn formula moved out to that formula's edge - a clone, the selection itself is
+// A range of the same ends, free to be moved. Not cloneRange: in Firefox a clone of the selection's own range breaks once
+// an end is moved - its contents lose what was added, or reading them throws, and the pick with it.
+function copyRange(range: Range): Range {
+  const copy = document.createRange();
+  copy.setStart(range.startContainer, range.startOffset);
+  copy.setEnd(range.endContainer, range.endOffset);
+  return copy;
+}
+// The range with either end inside a drawn formula moved out to that formula's edge - a copy, the selection itself is
 // never touched - so a selection that cuts into drawn math reads that formula whole, by its source TeX. The range
 // itself when neither end is in one.
 function widenToFormulas(range: Range): Range {
@@ -162,7 +165,7 @@ function widenToFormulas(range: Range): Range {
   const startFormula = formulaAt(range.startContainer),
     endFormula = formulaAt(range.endContainer);
   if (!startFormula && !endFormula) return range;
-  const widened = range.cloneRange();
+  const widened = copyRange(range);
   if (startFormula) widened.setStartBefore(startFormula);
   if (endFormula) widened.setEndAfter(endFormula);
   return widened;
@@ -185,16 +188,30 @@ function showInertTip(element: HTMLElement) {
     if (!TIP.hidden && TIP.textContent === shown) hideTip();
   }, 4000);
 }
-// Whether the range takes no visible character of the line (or block) its end is in.
-function takesNothingOfEnd(range: Range) {
-  const element = range.endContainer instanceof Element ? range.endContainer : range.endContainer.parentElement;
-  if (!element) return false;
-  const host = element.closest('[data-line]') || element.closest('[data-lo]');
-  if (!host) return false;
-  const head = document.createRange();
-  head.setStart(host, 0);
-  head.setEnd(range.endContainer, range.endOffset);
-  return !head.toString().trim();
+// What is drawn without a character of its own: a picture, a rule, a code block that holds no text.
+const DRAWN_BARE = 'img,svg,canvas,hr,pre[data-lo]';
+// What stands in the column and is the viewer's, not the document's (.ic: the icon of a button).
+const VIEWER_OWN = '.md-badges,.ic,.md-limit,.md-diagram-tools,.md-enlarge,[hidden]';
+// The first thing range shows - or the last (atEnd): a text node with a visible character in the range, or an element of
+// DRAWN_BARE that the range reaches past. null when it shows nothing of the document.
+function shownIn(range: Range, atEnd = false): Node | null {
+  const hasLetter = (text: Text) =>
+    /\S/.test(
+      text.data.slice(
+        text === range.startContainer ? range.startOffset : 0,
+        text === range.endContainer ? range.endOffset : text.length,
+      ),
+    );
+  const root = range.commonAncestorContainer;
+  if (root instanceof Text) return hasLetter(root) ? root : null;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
+    if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
+    if (node instanceof Text) return hasLetter(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    if (!(node instanceof Element) || node.matches(VIEWER_OWN)) return NodeFilter.FILTER_REJECT;
+    const isBare = node.matches(DRAWN_BARE) && !node.textContent?.trim() && !node.contains(range.endContainer);
+    return isBare ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+  });
+  return atEnd ? walker.lastChild() : walker.firstChild();
 }
 /** Register the mouse and touch handlers that turn picks in the document into source ranges. */
 function listenToMarkdownSelection() {

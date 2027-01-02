@@ -76,13 +76,92 @@ class OutlineLogic(unittest.TestCase):
             ],
         )
 
+    def test_an_entry_takes_the_number_of_the_heading_it_leads_to(self):
+        """mergeOutlineLabels: a bookmark that names its place (hyperref's anchor) has the number LaTeX wrote with that
+        anchor, whatever the printed page is called - page 3 of a book after its front matter is not the PDF's third - and
+        though its title is a short form. Of several headings with one anchor the one of its title is taken, then the next
+        in order. A title that says its number already gets none, so it is not said twice; an entry that names no place is
+        still matched by its title and page."""
+        got = self.run_js(
+            ["outlineTitleKey", "outlineTitleNumbered", "mergeOutlineLabels"],
+            "mergeOutlineLabels([{title:'Intro',page:19,depth:0,anchor:'chapter.1'},"
+            "{title:'E = mc2',page:20,depth:1,anchor:'section.1.1'},"
+            "{title:'2. Methods',page:21,depth:0,anchor:'chapter.2'},"
+            "{title:'Appendix A. Proofs',page:22,depth:0,anchor:'appendix.A'},"
+            "{title:'Second',page:23,depth:0,anchor:'twice'},{title:'First',page:24,depth:0,anchor:'twice'},"
+            "{title:'2010 census',page:25,depth:0,anchor:'section.2'},"
+            "{title:'Plain',page:26,depth:0},{title:'Plain',page:3,depth:0,anchor:'elsewhere'}],"
+            "[{number:'1',title:'Introduction',page:'1',level:'chapter',anchor:'chapter.1'},"
+            "{number:'1.1',title:'Energy',page:'2',level:'section',anchor:'section.1.1'},"
+            "{number:'2',title:'Methods',page:'3',level:'chapter',anchor:'chapter.2'},"
+            "{number:'A',title:'Proofs',page:'iv',level:'chapter',anchor:'appendix.A'},"
+            "{number:'8',title:'First',page:'6',level:'chapter',anchor:'twice'},"
+            "{number:'9',title:'Second',page:'5',level:'chapter',anchor:'twice'},"
+            "{number:'2',title:'2010 census',page:'7',level:'chapter',anchor:'section.2'},"
+            "{number:'3',title:'Plain',page:'3',level:'chapter',anchor:'chapter.3'}]).map(e=>[e.number,e.pageLabel])",
+        )
+        self.assertEqual(
+            got,
+            [["1", "1"], ["1.1", "2"], ["", "3"], ["", "iv"], ["9", "5"], ["8", "6"], ["2", "7"], ["", ""], ["3", "3"]],
+        )
+
+    def test_a_number_of_several_words_is_not_said_twice(self):
+        """Chinese classes number a chapter '第 1 章' or '附录 A', and one writes '5 . 1' where its bookmark has '5.1': an
+        entry whose title says such a number gets none, also where the server read no title. One whose title says another
+        number, or none, has its own."""
+        entries = [
+            ("第 1 章 简介", "第 1 章", "简介", ""),
+            ("附录 A 补充内容", "附录 A", "补充内容", ""),
+            ("5.1 脚注", "5 . 1", "脚注", ""),
+            ("附录 B 程序 x", "附录 B", "", ""),
+            ("第 2 章简介", "第 3 章", "简介", "第 3 章"),
+            ("绪论", "第 1 章", "绪论", "第 1 章"),
+        ]
+        rows = [{"title": e[0], "page": 1, "depth": 0, "anchor": str(i)} for i, e in enumerate(entries)]
+        labels = [
+            {"number": e[1], "title": e[2], "page": "1", "level": "chapter", "anchor": str(i)}
+            for i, e in enumerate(entries)
+        ]
+        got = self.run_js(
+            ["outlineTitleKey", "outlineTitleNumbered", "mergeOutlineLabels"],
+            "mergeOutlineLabels(%s,%s).map(e=>e.number)" % (json.dumps(rows), json.dumps(labels)),
+        )
+        self.assertEqual(got, [e[3] for e in entries])
+
+    def test_the_finder_finds_an_entry_however_it_is_spelt(self):
+        """outlineFound(entries, query) compares as the other finds do: Hangul in jamo (a file name of macOS, a pasted
+        title), an accent of its own, full-width letters, curly quotes, a dash for a hyphen, a no-break or double space
+        and either case are the same text; a number leads to its title; letters that differ find nothing."""
+        entries = [
+            {"title": "연구 방법", "number": "2"},
+            {"title": "D\u00fcsseldorf \u2013 \u201cthe city\u201d", "number": "2.1"},
+            {"title": "Ｆｕｌｌ\u00a0width", "number": ""},
+            {"title": "\u110b\u116d\u110b\u1163\u11a8"},
+        ]
+        queries = [
+            "\u110b\u1167\u11ab\u1100\u116e  방법",
+            'du\u0308sseldorf - "THE city',
+            "full width",
+            "요약",
+            "2 연구",
+            "2.1 D",
+            "dusseldorf",
+        ]
+        got = self.run_js(
+            ["searchFold", "outlineFound"],
+            "(()=>{OUTLINE_FOLDED={for:null,texts:[]};const E=%s;"
+            "return %s.map(q=>outlineFound(E,searchFold(q).t.trim())).concat([outlineFound(E,'')]);})()"
+            % (json.dumps(entries), json.dumps(queries)),
+        )
+        self.assertEqual(got, [[0], [1], [2], [3], [0], [1], [], [0, 1, 2, 3]])
+
     def test_a_filter_names_the_group_of_an_entry_another_group_also_has(self):
         """outlineGrouped(entries): the entries under a group whose number and title another entry has under another group -
         a figure under its status and under the manuscript figure that holds it - and no others: a name said once, twice under
         one group, or at the top has no group to say; a different number or a different spelling of a title (case, width,
         spaces) is judged by what it is. outlineGroupName: the group's number and title."""
         got = self.run_js(
-            ["outlineGrouped", "outlineGroupName"],
+            ["outlineTitleKey", "outlineGrouped", "outlineGroupName"],
             "(()=>{OUTLINE_GROUPED={for:null,set:new Set()};"
             "const E=[{title:'채택',up:-1},{title:'PL64 · 달력',up:0},{title:'PL65',up:0},{title:'본문 그림',up:-1},"
             "{title:'pl64  · 달력',up:3},{title:'PL65',up:0},{title:'PL66',up:3},{title:'PL66',up:3},"
@@ -552,6 +631,26 @@ class LongOutline(OutlineBase):
                 got = page.evaluate(LISTS)["#outline-items"]
                 self.assertEqual((got["rows"], got["note"] is not None), (rows, cut > 0))
 
+    def test_an_entry_stands_where_its_page_shows_it(self):
+        """A bookmark names a height from the PDF's origin. Where a page shows only its CropBox, the origin is cut off and
+        the page is lower; on a page turned by a quarter the bookmark's left edge is its height on the screen."""
+        tree = [("A", 0, []), ("B", 0, []), ("C", 0, [])]  # 560, 520 and 480 pt high, 20 pt from the left
+        cases = (
+            (b"/MediaBox [0 0 420 595]", [(595 - y) / 595 for y in (560, 520, 480)]),
+            (b"/MediaBox [0 0 420 595] /CropBox [10 95 410 575]", [(575 - y) / 480 for y in (560, 520, 480)]),
+            (b"/MediaBox [0 100 420 595]", [(595 - y) / 495 for y in (560, 520, 480)]),
+            (b"/MediaBox [0 0 420 595] /Rotate 90", [20 / 420] * 3),
+        )
+        for attributes, expected in cases:
+            with self.subTest(attributes):
+                self.rv.main.write_bytes(outline_pdf(2, tree, attributes))
+                helpers_figure.viewer_build(self.rv, helpers_figure.BUILD1)
+                page = self.on("rv")
+                page.wait_for_function("OUTLINE_ENTRIES.length===3", timeout=30000)
+                got = page.evaluate("OUTLINE_ENTRIES.map(entry => entry.frac)")
+                for at, want in zip(got, expected, strict=True):
+                    self.assertAlmostEqual(at, want, places=4, msg=got)
+
     def test_the_strip_and_the_filter_stay_fast_at_the_cap(self):
         """With CAP entries the section strip's lookup, a section change and a filter keystroke each read a few fields an
         entry, counted, so a busy machine does not change the answer as it did a stopwatch's. The bounds are about twice the
@@ -807,10 +906,13 @@ class OutlineFollow(OutlineBase):
 
     def test_a_scrollbar_press_or_a_touch_on_the_panel_holds_the_list_too(self):
         """A press (the scroll bar's, a row's) and a touch count as the wheel does: the list waits, then the row comes in."""
-        for event in ("pointerdown", "touchstart"):
+        touch = "new TouchEvent('touchstart', {changedTouches: [new Touch({identifier: 1, target: panel})]})"
+        for event in ("new PointerEvent('pointerdown')", touch):
             with self.subTest(event=event):
                 page = self.long()
-                page.evaluate("t => document.querySelector('#outline').dispatchEvent(new Event(t))", event)
+                page.evaluate(
+                    "() => {const panel = document.querySelector('#outline'); panel.dispatchEvent(%s);}" % event
+                )
                 self.read_to(page, 2)
                 nothing_follows(page)
                 self.assertEqual(page.evaluate(FOLLOW)["top"], 0)
@@ -1489,6 +1591,16 @@ class OutlineFilter(OutlineBase):
         )
         self.assertEqual(look, [True, "400", True, True])
 
+    def test_a_title_pasted_in_jamo_or_with_other_quotes_is_found(self):
+        """What is typed is folded as the titles are: '달력' in jamo, a full-width PL and a double space find the row."""
+        page = self.figures()
+        for query in ("\u1103\u1161\u11af\u1105\u1167\u11a8", "ＰＬ６４  ·  달력"):
+            with self.subTest(query=query):
+                page.fill("#outline-search", query)
+                self.assertEqual(
+                    [r["text"] for r in page.evaluate(ROWS_OF, "#outline-items")], ["PL64 · 달력", "PL64 · 달력"]
+                )
+
     def test_a_long_group_name_is_one_line_cut_and_never_makes_the_list_wider_or_the_row_taller(self):
         """A group named by a whole figure title (the figure document's `Fig. 3 · PL1 · … — 대안 4장`) takes the one line it has
         - 12px in the panel, with an ellipsis, the whole name in the row's description - on the panel (240px), the phone's
@@ -1586,6 +1698,24 @@ class OutlineFilter(OutlineBase):
             page.keyboard.press(key)
         self.assertEqual(page.evaluate(KEYS_STATE)["focus"], "outline-search")
         self.assertEqual(page.evaluate("OUTLINE_PINNED.index"), 1)
+
+    def test_a_second_choice_outlives_the_first_ones_glide(self):
+        """An entry of page 2 is chosen, and at once one of page 1, which is still being read. The first glide carries the
+        pages onto page 2 before the second brings them back: the second choice stays the one marked, all the way and at
+        rest. Left by hand after that, page 1 lets go of it."""
+        page = self.figures()
+        on_the_way = page.evaluate(
+            """() => {pickOutline(2); pickOutline(1);
+              document.querySelector('#left').scrollTop = document.querySelector('#p2').offsetTop + 40;
+              updateSectionStrip();
+              return {moving: jumpOnItsWay(), page: readingSpot().page, pinned: OUTLINE_PINNED && OUTLINE_PINNED.index};}"""
+        )
+        self.assertEqual(on_the_way, {"moving": True, "page": 2, "pinned": 1})
+        page.evaluate("pickOutline(1)")  # the test's own scroll ended the glide, as a hand on the pages does
+        page.wait_for_function("!jumpOnItsWay() && readingSpot().page === 1")
+        self.assertEqual(page.evaluate("OUTLINE_PINNED && OUTLINE_PINNED.index"), 1)
+        page.evaluate("document.querySelector('#left').scrollTop = document.querySelector('#p2').offsetTop + 40")
+        page.wait_for_function("OUTLINE_PINNED === null && OUTLINE_ACTIVE_PAGE === 2", timeout=6000)
 
     def test_enter_in_an_empty_filter_chooses_nothing_and_the_arrow_still_goes_to_the_list(self):
         """With nothing typed (or only spaces) the filter lists every entry and Enter in the field does nothing - it used to go

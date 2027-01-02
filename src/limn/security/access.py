@@ -12,7 +12,7 @@ would pass (docs/handbook/code-style-roadmap.md §R10). Status, reason code and 
 Nothing here reads the run settings or imports server.py. The composition root (server.py) passes:
 - AccessSettings: the run options identify/admit read, built from its C per call;
 - AccessLookups: the file-backed facts read at request time (tokens.json entries, people.json roles) and the one-time
-  loopback-agent warning. server.py owns the process's FileCache for each file and the WarnOnce. An unusable
+  loopback-agent warning. server.py owns the process's FileCache for each file and the warnings. An unusable
   people.json reaches here as PeopleUnreadable and grants nothing (person_role, is_member), as an unusable tokens.json
   accepts no token.
 The administration slice owns token and member state changes. This module interprets request-time tokens and roles;
@@ -36,44 +36,60 @@ from email.errors import HeaderParseError
 from email.header import decode_header, make_header
 from email.message import Message
 from pathlib import Path
-from typing import Any, Generic, Literal, NamedTuple, TypeAlias, TypeGuard, TypeVar, get_args
-from urllib.parse import urlparse
+from typing import Generic, Literal, NamedTuple, TypeAlias, TypeGuard, TypeVar, final
+from urllib.parse import quote, unquote, urlparse
 
+from limn.platform.files import is_away
+from limn.platform.text import is_utf8
 from limn.security.guidance import UNAUTHENTICATED, loopback_refused_text
+from limn.security.hosts_parse import (
+    LOOPBACK as LOOPBACK,
+    parse_networks as parse_networks,
+    parse_public_hosts as parse_public_hosts,
+    public_host as public_host,
+    split_host as split_host,
+)
+from limn.security.people_parse import PersonRow
 from limn.security.people_store import PeopleUnreadable
+from limn.security.token_parse import TokenRow, token_rows
 from limn.security.values import (
     AGENT_LOGIN_PREFIX as AGENT_LOGIN_PREFIX,
+    AUTH_PROVIDERS as AUTH_PROVIDERS,
     CONFIRM_BY_HUMAN,
     DEFAULT_ROLE as DEFAULT_ROLE,
+    HOME_HEADERS as HOME_HEADERS,
+    HOME_LOGIN,
+    HOME_NAME,
+    HOME_PICTURE,
     LOCAL_LOGIN,
-    LOGIN_MAX as LOGIN_MAX,
     NAME_MAX as NAME_MAX,
-    PERSON_SOURCES as PERSON_SOURCES,
+    PIN_ACTION_PATH,
     ROLES as ROLES,
+    UNIX_PEER as UNIX_PEER,
     AuthorityScope as AuthorityScope,
+    AuthProvider as AuthProvider,
+    HostEntry as HostEntry,
+    IdentityProvider as IdentityProvider,
     IdentitySource as IdentitySource,
+    IPNetwork as IPNetwork,
     ManagedAccess,
     Role as Role,
-    is_role as is_role,
+    is_auth_provider as is_auth_provider,
     role_value as role_value,
     valid_login as valid_login,
 )
 from limn.web.errors import HTTPError
 
-Json: TypeAlias = dict[str, Any]
-IPNetwork: TypeAlias = ipaddress.IPv4Network | ipaddress.IPv6Network
-HostEntry: TypeAlias = tuple[str, int | None]  # one --public-host: (lowercase name, port or None)
+Actor: TypeAlias = dict[str, str]  # who a request is, as pins record it: {login, name, pic?}
 T = TypeVar("T")
 
-LOCAL_ACTOR = {"login": LOCAL_LOGIN, "name": "로컬/에이전트"}
+LOCAL_ACTOR: Actor = {"login": LOCAL_LOGIN, "name": "로컬/에이전트"}
 
 # The security values are closed types: a comparison with a value outside them is a type error (basedpyright's
 # reportUnnecessaryComparison and reportUnnecessaryContains flag a non-overlapping ==, != or in). Text from outside -
 # people.json, the command line - becomes one of them only through is_role / is_auth_provider (role_value,
 # access_options, member_add); the tuples are the runtime side of the same sets.
-AuthProvider: TypeAlias = Literal["tailscale", "local", "trusted-proxy"]  # the identity provider of an instance
 Via: TypeAlias = Literal["header", "token", "loopback-agent", "local-owner"]  # how identify() knew the principal
-AUTH_PROVIDERS: tuple[AuthProvider, ...] = get_args(AuthProvider)
 # people.json as a role lookup reads it: {login: role} of everyone listed, or why the file cannot be used (fail closed)
 PeopleRoles: TypeAlias = Mapping[str, Role] | PeopleUnreadable
 VIEWER_POSTS = ("/api/pick", "/api/revision-build")  # computations a viewer may still run (no state change)
@@ -103,7 +119,6 @@ OWNER_READS = frozenset({"/api/access"})  # reads only the owner may make: the m
 MEMBER_OWNER_ONLY = "멤버와 접근 설정은 소유자(owner)만 바꿉니다 — 소유자에게 부탁하세요."
 ACCESS_READ_OWNER_ONLY = "멤버와 접근 설정은 소유자(owner)만 봅니다 — 소유자에게 부탁하세요."
 OWNER_POST_RE = re.compile(r"/api/pins/\d+/purge")  # permanent delete from the Trash (v0.2.2): only the owner
-LOOPBACK = ("127.0.0.1", "localhost", "::1")
 DEFAULT_PORT = {"http": 80, "https": 443}
 # Headers a reverse proxy adds (tailscale serve sets X-Forwarded-For/-Host/-Proto). A local curl sends none of them.
 FORWARDED_HEADERS = (
@@ -127,7 +142,7 @@ class AccessSettings:
     No field has a default: every caller states every option, so a field added later can never fall back silently to
     a permissive legacy value (such as agent_loopback=True) at a call site that did not think about it."""
 
-    auth: AuthProvider  # identity provider
+    auth: IdentityProvider  # identity provider
     agent_loopback: bool  # a headerless loopback request is the agent (deprecated)
     tailnet_agent: bool  # ...also one that came through tailscale serve (opt-in, deprecated)
     trusted_proxies: tuple[IPNetwork, ...]  # peers whose identity headers --auth trusted-proxy trusts
@@ -138,6 +153,9 @@ class AccessSettings:
     allow: frozenset[str]  # --allow: the logins admitted when set
     local_user: str | None  # the owner's login under --auth local (None = $USER, then "owner")
     agent_token_file: Path | None  # where this machine's agents keep the token (ADR-0007); never read
+    # The one paper these requests are for, under a home. None, as on a server of its own, accepts no token that is
+    # good for one paper only.
+    paper: str | None
 
 
 @dataclass(frozen=True)
@@ -145,7 +163,7 @@ class AccessLookups:
     """What identify() and admit() read at request time besides the request itself. Each call reads the current
     state, so `limn token revoke` and `limn member role` take effect on the next request without a restart."""
 
-    tokens: Callable[[], Sequence[Json]]  # the valid entries of tokens.json now
+    tokens: Callable[[], Sequence[TokenRow]]  # the valid entries of tokens.json now
     roles: Callable[[], PeopleRoles]  # {login: role} of everyone in people.json now, or PeopleUnreadable
     warn_loopback_agent: Callable[[], None]  # the loopback-agent deprecation warning (printed once per process)
 
@@ -154,37 +172,62 @@ class FileCache(Generic[T]):
     """One value derived from a file, derived again only when the file's stat key (_stat_key) changes.
 
     The key is the path together with that stat, so one cache follows a state folder that changes (tests, a
-    restart). A missing file gives `empty` without calling load. A file that cannot be stat'ed still calls load, and
-    load decides what an unreadable file means. The owner (server.py) keeps one per file for the process. get() is
-    thread-safe, and a caller must not mutate the value it returns."""
+    restart). load decides what a missing file and an unreadable one mean. A value that is not usable is not kept: the
+    read behind it may have failed for a reason that leaves no trace on the file (no file descriptor left), so the next
+    get() loads again. Neither is one of a file that cannot be stat'ed, whose versions nothing tells apart.
+    The owner (server.py) keeps one per file for the process. get() is thread-safe, and a caller must not mutate the
+    value it returns."""
 
     def __init__(self) -> None:
         """An empty cache: the first get() loads."""
-        self._lock = threading.Lock()
+        self._lock: threading.Lock = threading.Lock()
         self._entry: tuple[tuple[str, object], T] | None = None
 
-    def get(self, path: Path, load: Callable[[], T], empty: T) -> T:
-        """The value for path: the cached one while path's stat key is unchanged, else load() (or empty when path
-        does not exist), which is then cached under the new key."""
+    def get(self, path: Path, load: Callable[[], T], usable: Callable[[T], bool] = lambda value: True) -> T:
+        """The value for path: the cached one while path's stat key is unchanged, else load(), which is then cached
+        under the new key if it is usable."""
         key = (str(path), _stat_key(path))
         with self._lock:
-            if self._entry is None or self._entry[0] != key:
-                self._entry = (key, load() if key[1] is not None else empty)
-            return self._entry[1]
+            if self._entry is not None and self._entry[0] == key:
+                return self._entry[1]
+            value = load()
+            self._entry = (key, value) if key[1] != "unreadable" and usable(value) else None
+            return value
 
 
 def _stat_key(p: Path) -> object:
     """What identifies this version of file p: (inode, mtime_ns, size, mode, ctime_ns); None if it does not exist,
-    "unreadable" if it cannot be stat'ed. The mode and ctime make a chmod or chown - which change neither the content
-    nor mtime but decide whether the file can be read - a new version, so a people.json or tokens.json made readable
-    again is read again without a restart."""
+    "unreadable" if it cannot be stat'ed, which holds of a file that is away (is_away) too. The mode and ctime make a
+    chmod or chown - which change neither the content nor mtime but decide whether the file can be read - a new
+    version, so a people.json or tokens.json made readable again is read again without a restart."""
     try:
         st = p.stat()
     except FileNotFoundError:
-        return None
+        return "unreadable" if is_away(p) else None
     except OSError:
         return "unreadable"
     return (st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode, st.st_ctime_ns)
+
+
+@final
+class BreakageWarning:
+    """The stderr warning about one access file that cannot be used, printed once per breakage: the first read that
+    finds the file unusable warns, later ones stay quiet, and a good read re-arms it so a new breakage warns again.
+    The running server owns one per file for the process (RuntimeResources), like people_store.UnreadableWarning.
+    Thread-safe."""
+
+    def __init__(self, consequence: str) -> None:
+        """What holds until the file can be used again. The file is not known to be broken yet."""
+        self._consequence: str = consequence
+        self._lock: threading.Lock = threading.Lock()
+        self._broken = False
+
+    def note(self, reason: str | None) -> None:
+        """Record what a read gave: None for a usable file, else why it is not, naming the file."""
+        with self._lock:
+            known, self._broken = self._broken, reason is not None
+        if reason is not None and not known:
+            print("warning: %s - %s" % (reason, self._consequence), file=sys.stderr)
 
 
 class WarnOnce:
@@ -193,9 +236,9 @@ class WarnOnce:
 
     def __init__(self, text: str) -> None:
         """The warning text, without the "warning: " prefix that is printed before it."""
-        self._text = text
-        self._lock = threading.Lock()
-        self._done = False
+        self._text: str = text
+        self._lock: threading.Lock = threading.Lock()
+        self._done: bool = False
 
     def __call__(self) -> None:
         """Print "warning: <text>" on stderr and flush, unless it was printed before."""
@@ -225,7 +268,7 @@ def hdr_text(v: object) -> str:
     return "".join(ch for ch in s if ch.isprintable())[:300]
 
 
-def actor_of(headers: Message) -> tuple[Json, bool]:
+def actor_of(headers: Message) -> tuple[Actor, bool]:
     """(actor, whether it came from a header) from the Tailscale-User-* headers. identify() only calls this for a
     loopback peer under --auth tailscale - tailscale serve connects from loopback; any other peer's headers are ignored.
     A nonempty malformed login raises 401 unauthenticated rather than becoming another login or the local actor."""
@@ -233,9 +276,9 @@ def actor_of(headers: Message) -> tuple[Json, bool]:
     if not raw_login:
         return dict(LOCAL_ACTOR), False
     login = _identity_login(raw_login)
-    a: Json = {
+    a: Actor = {
         "login": login,
-        "name": (hdr_text(headers.get("Tailscale-User-Name")) or login.split("@")[0])[:100],
+        "name": (hdr_text(headers.get("Tailscale-User-Name")) or login.split("@")[0])[:NAME_MAX],
     }
     pic = hdr_text(headers.get("Tailscale-User-Profile-Pic"))
     if pic.startswith("https://") and len(pic) <= 1000:
@@ -254,9 +297,9 @@ def _identity_login(value: str) -> str:
     login = value
     if "=?" in login:
         try:
+            parts: list[tuple[bytes | str, str | None]] = decode_header(login)
             login = "".join(
-                part.decode(charset or "ascii") if isinstance(part, bytes) else part
-                for part, charset in decode_header(login)
+                part.decode(charset or "ascii") if isinstance(part, bytes) else part for part, charset in parts
             )
         except (HeaderParseError, LookupError, UnicodeError, ValueError):
             raise HTTPError(401, UNAUTHENTICATED, reason="unauthenticated") from None
@@ -266,24 +309,6 @@ def _identity_login(value: str) -> str:
     if not valid_login(login):
         raise HTTPError(401, UNAUTHENTICATED, reason="unauthenticated")
     return login
-
-
-def split_host(v: str) -> tuple[str, int | None]:
-    """'name:port' / '[::1]:port' -> (lowercase name, port or None). ('', None) if malformed."""
-    v = (v or "").strip().lower()
-    if v.startswith("["):
-        name, _, rest = v[1:].partition("]")
-        port = rest[1:] if rest.startswith(":") else ""
-    else:
-        name, _, port = v.partition(":")
-    if port and not re.fullmatch(r"[0-9]{1,5}", port):
-        return "", None
-    return name.rstrip("."), (int(port) if port else None)
-
-
-def public_host(name: str, public_hosts: Sequence[HostEntry]) -> HostEntry | None:
-    """The (name, port) entry of --public-host matching this Host/Origin name, or None."""
-    return next((h for h in public_hosts if h[0] == name), None) if name else None
 
 
 def host_ok(host: str, public_hosts: Sequence[HostEntry]) -> bool:
@@ -296,28 +321,6 @@ def host_ok(host: str, public_hosts: Sequence[HostEntry]) -> bool:
     if name in LOOPBACK:
         return True
     return name.endswith(".ts.net") or public_host(name, public_hosts) is not None
-
-
-def parse_public_hosts(values: Sequence[object] | None) -> tuple[HostEntry, ...]:
-    """--public-host values (repeatable, each a comma list of NAME or NAME:PORT) -> ((name, port or None), ...), the
-    first entry of a repeated name kept. Raises ValueError for a value that is not a DNS name with an optional port."""
-    out: list[HostEntry] = []
-    for v in values or []:
-        for item in str(v).split(","):
-            item = item.strip()
-            if not item:
-                continue
-            name, port = split_host(item)
-            if (
-                not name
-                or not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*", name)
-                or name in LOOPBACK
-                or (port is not None and not 1 <= port <= 65535)
-            ):
-                raise ValueError("--public-host takes a DNS name with an optional :port, got %r" % item)
-            if all(h[0] != name for h in out):
-                out.append((name, port))
-    return tuple(out)
 
 
 def origin_ok(origin: str, host: str | None, public_hosts: Sequence[HostEntry]) -> bool:
@@ -334,13 +337,13 @@ def origin_ok(origin: str, host: str | None, public_hosts: Sequence[HostEntry]) 
     - Host is *.ts.net: Origin must match that host's name and port (a missing port falls back to the scheme default).
     - Host is a --public-host name: Origin must be https://<that name> on the configured port (443 if none was given).
     A request with no Origin (curl/agent/same-origin GET) never reaches this function."""
-    u = urlparse(origin.strip())
-    if u.scheme not in ("http", "https") or not u.hostname:
-        return False  # includes a 'null' origin (sandboxed iframe/file://)
     try:
+        u = urlparse(origin.strip())
         oport = u.port
     except ValueError:
-        return False
+        return False  # not a URL (unpaired brackets, a port out of range): no origin this server has
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return False  # includes a 'null' origin (sandboxed iframe/file://)
     name = u.hostname.lower().rstrip(".")
     hname, hport = split_host(host or "")
     dflt = DEFAULT_PORT[u.scheme]
@@ -429,22 +432,6 @@ def peer_is_trusted_proxy(addr: object, networks: Sequence[IPNetwork]) -> bool:
     return ip is not None and any(ip in n for n in networks)
 
 
-def parse_networks(spec: str) -> tuple[IPNetwork, ...]:
-    """'127.0.0.1,::1,10.0.0.0/8' -> ip_network tuple. Raises ValueError for an entry that is not an address or
-    range, or for an empty list."""
-    out: list[IPNetwork] = []
-    for item in (spec or "").split(","):
-        item = item.strip()
-        if item:
-            try:
-                out.append(ipaddress.ip_network(item, strict=False))
-            except ValueError:
-                raise ValueError("--trusted-proxies takes IP addresses or CIDR ranges, got %r" % item) from None
-    if not out:
-        raise ValueError("--trusted-proxies is empty")
-    return tuple(out)
-
-
 def is_loopback_bind(addr: str) -> bool:
     """Is a --bind address loopback? Raises ValueError for anything but an IP address or 'localhost'."""
     if addr == "localhost":
@@ -452,13 +439,20 @@ def is_loopback_bind(addr: str) -> bool:
     return ipaddress.ip_address(addr).is_loopback
 
 
-def local_owner_actor(local_user: str | None) -> Json:
-    """The owner under --auth local: --local-user, else $USER, else 'owner' (read from the environment per call)."""
-    login = local_user or os.environ.get("USER") or "owner"
+def _account_login() -> str | None:
+    """$USER (read from the environment per call), or None when it is unset or can name no person here: it is no UTF-8,
+    or one of the agents' names ('local'). With an agent's name the one person there is could confirm nothing."""
+    name = os.environ.get("USER")
+    return name if name and is_utf8(name) and not is_agent_actor({"login": name}) else None
+
+
+def local_owner_actor(local_user: str | None) -> Actor:
+    """The owner under --auth local: --local-user, else the account (_account_login), else 'owner'."""
+    login = local_user or _account_login() or "owner"
     return {"login": login, "name": login}
 
 
-def proxy_actor(headers: Message, settings: AccessSettings) -> Json | None:
+def proxy_actor(headers: Message, settings: AccessSettings) -> Actor | None:
     """The person an authenticating proxy vouches for, or None without the user header. With --proxy-email-header
     the e-mail (when present) is the login, so people.json / --allow can list e-mail addresses. A nonempty malformed
     login raises 401 unauthenticated; display cleanup applies only to the person's name."""
@@ -469,6 +463,30 @@ def proxy_actor(headers: Message, settings: AccessSettings) -> Json | None:
     login = _identity_login(email or user)
     name = (hdr_text(headers.get(settings.proxy_name_header)) or hdr_text(user).split("@")[0])[:NAME_MAX]
     return {"login": login, "name": name}
+
+
+def home_headers(actor: Actor) -> dict[str, str]:
+    """The headers a home states actor in to a paper server, readable by home_actor and by nothing that reads raw or
+    RFC 2047 text: a name can hold neither a line break nor a second encoding."""
+    stated = {HOME_LOGIN: actor["login"], HOME_NAME: actor["name"]}
+    if "pic" in actor:
+        stated[HOME_PICTURE] = actor["pic"]
+    return {header: quote(value, safe="@") for header, value in stated.items()}
+
+
+def home_actor(headers: Message) -> Actor | None:
+    """The person a home's headers state (home_headers), or None without a login that could be anyone's. The caller
+    answers for where the headers come from."""
+    try:
+        login, name, picture = (unquote(headers.get(header) or "", errors="strict") for header in HOME_HEADERS)
+    except UnicodeDecodeError:
+        return None
+    if not valid_login(login):
+        return None
+    actor: Actor = {"login": login, "name": (hdr_text(name) or login.split("@")[0])[:NAME_MAX]}
+    if picture.startswith("https://") and len(picture) <= 1000:
+        actor["pic"] = picture
+    return actor
 
 
 def file_present(p: Path | None) -> TypeGuard[Path]:
@@ -493,7 +511,7 @@ def home_or_none() -> Path | None:
 # ---------------------------------------------------------------- the three checks
 
 
-def is_agent_actor(actor: Mapping[str, Any] | None) -> bool:
+def is_agent_actor(actor: Mapping[str, object] | None) -> bool:
     """An agent actor: a headerless loopback request (LOCAL_ACTOR, login "local") or an API-token principal (login
     "agent:<name>"). A missing login counts as the headerless loopback agent."""
     login = (actor or {}).get("login", LOCAL_ACTOR["login"])
@@ -507,9 +525,11 @@ class Principal(NamedTuple):
     authors_verdicts, review_on_close) and about a failure (sees_error_detail), so no role comparison lives outside
     this module."""
 
-    actor: Json  # {login, name, pic?} - what pins record
+    actor: Actor  # {login, name, pic?} - what pins record
     role: Role
     via: Via
+    maker: str | None = None  # of a token: the login of the person whose agent holds it, None when nobody stands for it
+    only: str | None = None  # of a token: the one paper of a home it is good for
 
     def is_human(self) -> bool:
         """Does a person act, as a reply counts it (a person's reply may reopen a closed pin)? Not for an agent actor
@@ -519,7 +539,7 @@ class Principal(NamedTuple):
     def update_login(self) -> str | None:
         """Identify a human request without ever discounting an agent's activity."""
         login = self.actor.get("login")
-        if self.via in ("header", "local-owner") and self.is_human() and type(login) is str and valid_login(login):
+        if self.via in ("header", "local-owner") and self.is_human() and login is not None and valid_login(login):
             return login
         return None
 
@@ -545,6 +565,15 @@ class Principal(NamedTuple):
         return self.role != "viewer"
 
 
+# What a person's header says they are known by. Under a home that knows its one person by the machine (--auth local), a
+# paper server gets that person in a header too.
+HEADER_SOURCES: Mapping[AuthProvider, IdentitySource] = {
+    "tailscale": "tailnet-header",
+    "trusted-proxy": "proxy-header",
+    "local": "local-owner",
+}
+
+
 def identity_source(p: Principal, auth: AuthProvider) -> IdentitySource:
     """Where principal p's identity came from, as pins.md names it (docs/handbook/api.md §pins.md 요청자 줄). auth is the
     instance's identity provider: identify() reports a Tailscale header and a trusted proxy's user header both as via
@@ -552,7 +581,7 @@ def identity_source(p: Principal, auth: AuthProvider) -> IdentitySource:
     means a write through this principal is recorded as a person."""
     match p.via:
         case "header":
-            return "proxy-header" if auth == "trusted-proxy" else "tailnet-header"
+            return HEADER_SOURCES[auth]
         case "local-owner":
             return "local-owner"
         case "token":
@@ -569,14 +598,21 @@ def identify(headers: Message, peer: str, settings: AccessSettings, lookups: Acc
       without them is the agent (LOCAL_ACTOR) while settings.agent_loopback is on - the v0.1 behaviour, deprecated.
     - local: a loopback request is the owner (a person). Tailscale headers are ignored.
     - trusted-proxy: the configured user header, trusted only from a --trusted-proxies peer.
+    - home: the X-Limn-* headers of the home that started this server, trusted only from its unix socket.
     Anything else is a 401. A refusal raises HTTPError (401 bad_bearer / bad_token / unauthenticated /
     loopback_agent_off, 403 headerless with the no-identity page)."""
     tok = bearer_of(headers)
     if tok is not None:
-        t = token_lookup(tok, lookups.tokens())
-        if t is None:
+        t = token_lookup(tok, [row for row in lookups.tokens() if row.get("paper", settings.paper) == settings.paper])
+        if t is None or not owner_stands(t, lookups.roles):
             raise HTTPError(401, "토큰이 올바르지 않거나 폐기되었습니다.", reason="bad_token")
-        return Principal({"login": AGENT_LOGIN_PREFIX + t["name"], "name": t["name"]}, "agent", "token")
+        agent: Actor = {"login": AGENT_LOGIN_PREFIX + t["name"], "name": agent_name(t)}
+        return Principal(agent, "agent", "token", t.get("owner"), t.get("paper"))
+    if settings.auth == "home":
+        a = home_actor(headers) if peer == UNIX_PEER else None
+        if a is None:
+            raise HTTPError(401, UNAUTHENTICATED, reason="unauthenticated")
+        return Principal(a, person_role(lookups.roles(), a["login"]), "header")
     loop = peer_is_loopback(peer)
     if settings.auth == "local":
         if loop and came_through_proxy(headers):
@@ -663,6 +699,17 @@ def admit(
             )
 
 
+def row_admits(login: str, managed: ManagedAccess, settings: AccessSettings) -> bool:
+    """Is a people.json row what lets this login in, by the rule of admit()? True while access.json hands admission to
+    people.json or cannot be used, and under --members-only for a login --allow does not name. Such a row is a
+    membership, which only an owner gives: the server that records a person making a change (people_store.record_person)
+    creates none, or a request still running would bring back someone the owner has just removed. Under --auth local
+    without the flag every person is the machine's own user, who is let in without a row."""
+    if managed != "not-managed":
+        return True
+    return settings.members_only and settings.auth != "local" and login not in settings.allow
+
+
 def admitted_without_people(p: Principal) -> bool:
     """Does the instance admit this principal whatever people.json holds? admit() filters only the people a header
     vouches for, so a token principal and the machine's own user under --auth local (via "local-owner") are always let
@@ -702,8 +749,8 @@ def not_member_refusal(login: object) -> HTTPError:
 
 def check_role(p: Principal, path: str, trash_days: int) -> None:
     """Role rule for state-changing (POST) requests, applied once in the handler before dispatch. A viewer may only
-    run computations (/api/pick, /api/revision-build); an agent may use declared actions except confirm; editor and owner may
-    do everything a person could in v0.1, except the bulk-destructive OWNER_POSTS (/api/clear, v0.2.1) and the permanent
+    run computations (/api/pick, /api/revision-build) and ask for the latest release (/api/update/check); an agent may
+    use declared actions except confirm; editor and owner may do everything a person could in v0.1, except the bulk-destructive OWNER_POSTS (/api/clear, v0.2.1) and the permanent
     delete from the Trash (OWNER_POST_RE, v0.2.2), which only the owner may call; that refusal quotes trash_days, how
     long the Trash keeps a pin. The member operations (MEMBER_OPERATIONS) are owner-only too. Tokens and the other
     settings are CLI/file level. A refusal raises HTTPError 403 (viewer_only / confirm_by_human / owner_only)."""
@@ -796,7 +843,7 @@ def post_operation(path: str) -> tuple[str, int | None]:
         return UPDATE_OPERATIONS[path], None
     if path in MEMBER_OPERATIONS:
         return MEMBER_OPERATIONS[path], None
-    match = re.fullmatch(r"/api/pins/([0-9]{1,20})/([a-z]+)", path)
+    match = PIN_ACTION_PATH.fullmatch(path)
     if match and match[2] in PIN_OPERATIONS:
         return match[2], int(match[1])
     raise HTTPError(404, "없는 경로입니다: %s" % path, reason="not_found")
@@ -835,7 +882,7 @@ def _same_scope(left: object, right: object) -> bool:
 
 
 @dataclass(frozen=True, init=False)
-class PostAuthority(Mapping[str, Any]):
+class PostAuthority(Mapping[str, str]):
     """Immutable attribution and authority for one operation, target and instance.
 
     Only the authorization issuer constructs this value. Mapping access is a copy-free
@@ -857,11 +904,11 @@ class PostAuthority(Mapping[str, Any]):
         object.__setattr__(self, "_scope", scope)
         object.__setattr__(self, "_operation", operation)
         object.__setattr__(self, "_target", target)
-        object.__setattr__(self, "_actor", tuple((k, v) for k, v in principal.actor.items() if isinstance(v, str)))
+        object.__setattr__(self, "_actor", tuple(principal.actor.items()))
         object.__setattr__(self, "_role", principal.role)
         object.__setattr__(self, "_via", principal.via)
 
-    def __getitem__(self, key: str) -> Any:
+    def __getitem__(self, key: str) -> str:
         """Read an attribution field without exposing mutable identity storage."""
         return dict(self._actor)[key]
 
@@ -873,6 +920,19 @@ class PostAuthority(Mapping[str, Any]):
         """Return the number of attribution fields."""
         return len(self._actor)
 
+    def allows(self, scope: object, operation: str, target: object) -> bool:
+        """Whether this value was issued for exactly this effect: operation on target in scope. A document is the
+        target by its resources (_same_scope), a pin by its number."""
+        return (
+            _same_scope(self._scope, scope)
+            and self._operation == operation
+            and (
+                _same_scope(self._target, target)
+                if operation in DOCUMENT_OPERATIONS.values()
+                else self._target == target
+            )
+        )
+
     @property
     def principal(self) -> Principal:
         """Return a detached identity projection for human/review decisions."""
@@ -881,33 +941,23 @@ class PostAuthority(Mapping[str, Any]):
 
 def require_authority(authority: PostAuthority, scope: object, operation: str, target: object) -> None:
     """Refuse forged attribution or reuse for another effect before touching resources."""
-    if (
-        not isinstance(authority, PostAuthority)
-        or not _same_scope(authority._scope, scope)
-        or authority._operation != operation
-        or (
-            not _same_scope(authority._target, target)
-            if operation in DOCUMENT_OPERATIONS.values()
-            else authority._target != target
-        )
-    ):
-        raise HTTPError(403, "요청 권한이 올바르지 않습니다.", reason="invalid_authority")
+    checked_authority(authority, scope, operation, target)
 
 
 def checked_authority(authority: object, scope: object, operation: str, target: object) -> PostAuthority:
     """authority itself when it is a PostAuthority minted at the HTTP boundary for operation on target in scope; for
     a slice that holds the authority only as an object (it may not import this module). Anything else is 403
-    invalid_authority, as require_authority answers."""
-    if type(authority) is not PostAuthority:
+    invalid_authority."""
+    if type(authority) is not PostAuthority or not authority.allows(scope, operation, target):
         raise HTTPError(403, "요청 권한이 올바르지 않습니다.", reason="invalid_authority")
-    require_authority(authority, scope, operation, target)
     return authority
 
 
-def _authorize_post(
+def issue_post_authority(
     principal: Principal, path: str, scope: object, document: object | None, trash_days: int
 ) -> PostAuthority:
-    """Issue authority after admission, role policy and final document selection."""
+    """Issue authority after admission, role policy and final document selection. Only the request guards
+    (limn.security.application) call this; test_authority.py refuses any other production module that names it."""
     check_role(principal, path, trash_days)
     operation, pin = post_operation(path)
     target = document if path in DOCUMENT_OPERATIONS else pin
@@ -924,82 +974,115 @@ def token_hash(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _valid_tokens(d: object) -> list[Json]:
-    """Usable entries of a parsed tokens.json; a non-object envelope or non-list tokens member accepts no token.
-
-    Within a valid list, entries lacking non-empty string id, name or hash are skipped.
-    """
-    rows = d.get("tokens") if isinstance(d, dict) else None
-    if not isinstance(rows, list):
-        return []
-    return [
-        t
-        for t in rows
-        if isinstance(t, dict) and all(isinstance(t.get(k), str) and t[k] for k in ("id", "name", "hash"))
-    ]
+_loads: Callable[[str], object] = json.loads
 
 
-def load_tokens(state: Path, strict: bool = False) -> list[Json]:
-    """The token entries of <state>/tokens.json ([] if absent). An unreadable file - it cannot be read, is not UTF-8
-    JSON, or is nested past the parser's depth - warns on stderr and accepts no token.
-    strict=True (the CLI, before rewriting the file) raises ValueError on an unreadable or malformed file instead."""
-    p = Path(state) / "tokens.json"
+@final
+@dataclass(frozen=True)
+class TokensUnreadable:
+    """tokens.json exists but cannot be used: it cannot be read, is not UTF-8 JSON, or is not a Limn token file
+    ({"tokens": [...]}). `reason` names the file and why. No token is accepted from it, and nothing rewrites it."""
+
+    reason: str
+
+
+NO_TOKENS_ACCEPTED = "no agent token is accepted until it is fixed"  # what a TokensUnreadable means, for a warning
+
+
+def read_tokens(path: Path) -> list[TokenRow] | TokensUnreadable:
+    """The token entries of the tokens.json at path ([] if absent), or TokensUnreadable."""
     try:
-        d = json.loads(p.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+        rows = token_rows(_loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError as e:
+        if is_away(path):
+            return TokensUnreadable("cannot read %s: %s" % (path, e))
         return []
     # UnicodeDecodeError and JSONDecodeError are ValueErrors; a document nested past the parser's depth raises
     # RecursionError, which is neither (limn.security.access_store and people_store read their files the same way).
     except (OSError, ValueError, RecursionError) as e:
+        return TokensUnreadable("cannot read %s: %s" % (path, e))
+    return TokensUnreadable("%s is not a Limn token file" % path) if rows is None else rows
+
+
+def load_tokens(state: Path, strict: bool = False) -> list[TokenRow]:
+    """The token entries of <state>/tokens.json (read_tokens), for a command. An unusable file warns on stderr and has
+    no entries. strict=True (before rewriting the file) raises ValueError on one instead."""
+    read = read_tokens(Path(state) / "tokens.json")
+    if type(read) is TokensUnreadable:
         if strict:
-            raise ValueError("cannot read %s: %s" % (p, e)) from e
-        print("warning: cannot read %s (%s) - no agent token is accepted until it is fixed" % (p, e), file=sys.stderr)
+            raise ValueError(read.reason)
+        print("warning: %s - %s" % (read.reason, NO_TOKENS_ACCEPTED), file=sys.stderr)
         return []
-    if strict and not (isinstance(d, dict) and isinstance(d.get("tokens"), list)):
-        raise ValueError("%s is not a Limn token file" % p)
-    return _valid_tokens(d)
+    return read
 
 
-def token_lookup(token: str, rows: Sequence[Json]) -> Json | None:
+def token_lookup(token: str, rows: Sequence[TokenRow]) -> TokenRow | None:
     """The entry of rows whose hash matches token, or None. Compares every entry in constant time (hmac.compare_digest)."""
     h = token_hash(token)
-    hit = None
+    hit: TokenRow | None = None
     for t in rows:
         if hmac.compare_digest(t["hash"].encode("utf-8"), h.encode("utf-8")):
             hit = t
     return hit
 
 
+def owner_stands(token: TokenRow, roles: Callable[[], PeopleRoles]) -> bool:
+    """Whether the person who made this token may still have one: listed, and more than a viewer. Without a maker (`limn
+    token create`) it is the server's own. While people.json cannot be used no person's token is accepted."""
+    owner = token.get("owner")
+    if owner is None:
+        return True
+    listed = roles()
+    return is_member(listed, owner) and person_role(listed, owner) != "viewer"
+
+
+def agent_name(token: TokenRow) -> str:
+    """What a pin shows for the agent of this token: whose it is and on which machine, or the token's own name."""
+    owner, device = token.get("owner"), token.get("device")
+    return token["name"] if owner is None else "%s의 에이전트 (%s)" % (owner.split("@")[0], device or token["name"])
+
+
+# The name of an Authorization scheme: the characters of a token in RFC 9110 (5.6.2).
+_SCHEME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+# A Limn token wherever it stands in a header value (limn.administration.token_state issues `limn_` and 43 of these
+# characters). Shorter ones are taken for a token too, cut in the copying.
+_LIMN_TOKEN_RE = re.compile(r"limn_[A-Za-z0-9_-]{16}")
+
+
 def bearer_of(headers: Message) -> str | None:
-    """The token of an `Authorization: Bearer <token>` header, None when there is no Bearer header. Other schemes
-    are not Limn's and are ignored. An empty or repeated Bearer header raises HTTPError 401 bad_bearer - it is never
-    read as "no token"."""
-    vals = headers.get_all("Authorization") or []
+    """The token of an `Authorization: Bearer <token>` header, whatever stands between the two, None when there is no
+    Bearer header. Other schemes are not Limn's and are ignored. An empty or repeated Bearer header, a value that
+    begins with no scheme at all, and one that carries a Limn token in any other way raise HTTPError 401 bad_bearer -
+    they are never read as "no token"."""
+    vals = [value.strip() for value in headers.get_all("Authorization") or []]
     if len(vals) > 1:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
-    bearer = [v for v in vals if v.strip().split(" ", 1)[0].lower() == "bearer"]
-    if not bearer:
+    if not vals or not vals[0]:
         return None
-    parts = bearer[0].strip().split(None, 1)
-    if len(bearer) > 1 or len(parts) != 2 or not parts[1].strip():
+    # The scheme ends where its characters do, not at a blank: a pasted no-break space reaches the server as two other
+    # characters (a header is read as Latin-1), and as a part of the scheme they would make the token another scheme's
+    # and its bearer someone else.
+    scheme = _SCHEME_RE.match(vals[0])
+    is_bearer = scheme is not None and scheme[0].lower() == "bearer"
+    # Another scheme's value is ignored, unless whoever wrote it meant a Limn token: `Bearer` left out, joined to the
+    # token or in single quotes is a scheme by its characters.
+    if scheme is not None and not is_bearer and _LIMN_TOKEN_RE.search(vals[0]) is None:
+        return None
+    token = vals[0][scheme.end() :].strip() if scheme is not None and is_bearer else ""
+    if not token:
         raise HTTPError(401, "Authorization: Bearer 헤더가 올바르지 않습니다.", reason="bad_bearer")
-    return str(parts[1].strip())
+    return token
 
 
 # ---------------------------------------------------------------- people.json roles and members
 
 
-def is_auth_provider(v: object) -> TypeGuard[AuthProvider]:
-    """Is v one of the identity provider names (AUTH_PROVIDERS)?"""
-    return isinstance(v, str) and v in AUTH_PROVIDERS
-
-
-def roles_of(rows: Sequence[Mapping[str, Any]]) -> dict[str, Role]:
+def roles_of(rows: Sequence[PersonRow]) -> dict[str, Role]:
     """{login: role} for every row of people.json (role_value of each row's role field)."""
     return {x["login"]: role_value(x.get("role")) for x in rows}
 
 
-def people_roles_of(read: list[Json] | PeopleUnreadable) -> PeopleRoles:
+def people_roles_of(read: list[PersonRow] | PeopleUnreadable) -> PeopleRoles:
     """What a role lookup holds for one read of people.json (limn.security.people_store.load_people): roles_of its rows, or the
     PeopleUnreadable itself - never an empty mapping, which would make everyone the DEFAULT_ROLE (an escalation)."""
     return read if isinstance(read, PeopleUnreadable) else roles_of(read)

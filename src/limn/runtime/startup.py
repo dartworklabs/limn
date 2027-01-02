@@ -9,7 +9,8 @@ StartupRefused instead of ending the process - server.serve() is the one place t
   trusted-proxy or an explicit --i-know-this-is-insecure; the deprecated headerless loopback agent only under tailscale
   on a loopback bind. access_log_lines() is the startup log about the result.
 - Documents: administration/serve_documents.py owns --doc and --main selection and builds document values.
-  This module still owns the state folder (state_dir, state_placement) and people.json permissions.
+  This module still owns the state folder (state_dir, state_placement), what a killed run left in it
+  (drop_unfinished_writes) and people.json permissions.
 - The port: a free one (free_port), whether --port can be listened on (probe_port), and the one line for one that
   cannot (listen_refusal).
 - The instance label and accent (default_label, clean_label, run_label, run_accent), and the startup summary.
@@ -20,7 +21,6 @@ The probes (free_port, probe_port, git_remote_url, tighten_state_perms) touch on
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import errno
 import hashlib
@@ -30,19 +30,21 @@ import shutil
 import socket
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from limn.platform.files import in_state_folder, state_in_tree
+from limn.platform.files import in_state_folder, state_in_tree, store_lock, unfinished_writes
 from limn.platform.git import run_git
-from limn.platform.text import truncate_quote
-from limn.runtime.config import ACCENT_PALETTE, AccessOptions as AccessOptions, RunConfig
+from limn.platform.text import is_utf8, name_fault, truncate_quote
+from limn.runtime.args import ServeOptions
+from limn.runtime.config import ACCENT_PALETTE, LABEL_MAX as LABEL_MAX, AccessOptions as AccessOptions, RunConfig
 from limn.security.access import (
     AUTH_PROVIDERS,
     HEADER_NAME_RE,
     LOOPBACK_AGENT_DEPRECATION,
+    IdentityProvider,
     is_auth_provider,
     is_loopback_bind,
     local_owner_actor,
@@ -53,9 +55,6 @@ from limn.security.access import (
 from limn.security.values import ManagedAccess
 
 APP_NAME = "limn"
-# Label shown so tabs don't get confused when multiple manuscript viewers are open at once (§Running multiple manuscript instances at once).
-# The length cap is a safeguard so the tool bar / tab title doesn't grow unbounded from one long paper name.
-LABEL_MAX = 40
 ACCENT_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -96,10 +95,15 @@ class StartupRefused(NamedTuple):
     status: int = 1
 
 
+class PortTaken(StartupRefused):
+    """The refusal of a port another process listens on - the one a run that chose the port itself answers by taking
+    the next free one."""
+
+
 # ---------------------------------------------------------------- access (docs/adr/0002-access-control.md)
 
 
-def access_options(a: argparse.Namespace) -> AccessOptions | StartupRefused:
+def access_options(a: ServeOptions) -> AccessOptions | StartupRefused:
     """The access options (--auth, tokens/loopback agent, --bind, proxy, members) of a parsed `limn serve` command
     line, or the refusal with a clear message for a refused combination - main() stops before any build, so a
     misconfigured unit fails fast. The checks run in a fixed order, which decides the message of a line with several
@@ -155,15 +159,15 @@ def access_options(a: argparse.Namespace) -> AccessOptions | StartupRefused:
         auth=auth,
         bind=bind,
         agent_loopback=agent_loopback,
-        tailnet_agent=bool(a.tailnet_agent),
+        tailnet_agent=a.tailnet_agent,
         public_hosts=public_hosts,
         trusted_proxies=trusted_proxies,
         proxy_user_header=a.proxy_user_header,
         proxy_name_header=a.proxy_name_header,
         proxy_email_header=a.proxy_email_header,
-        members_only=bool(a.members_only),
+        members_only=a.members_only,
         local_user=a.local_user,
-        insecure=bool(a.i_know_this_is_insecure) and not loop_bind and auth != "trusted-proxy",
+        insecure=a.i_know_this_is_insecure and not loop_bind and auth != "trusted-proxy",
         agent_token_file=Path(a.agent_token_file).expanduser() if a.agent_token_file else None,
     )
 
@@ -255,15 +259,15 @@ def port_in_use_message(bind: str, port: int) -> str:
 
 
 def listen_refusal(bind: str, port: int, e: OSError) -> StartupRefused:
-    """The one line for a port that cannot be listened on: taken (EADDRINUSE), or the OS's reason."""
+    """The one line for a port that cannot be listened on: taken (EADDRINUSE, a PortTaken), or the OS's reason."""
     if e.errno == errno.EADDRINUSE:
-        return StartupRefused(port_in_use_message(bind, port))
+        return PortTaken(port_in_use_message(bind, port))
     return StartupRefused("limn serve: cannot listen on %s port %d: %s" % (bind, port, e.strerror or e))
 
 
 def probe_port(bind: str, port: int) -> StartupRefused | None:
-    """Refuses (one line, exit 1) when --port is taken - before a build that can take minutes, and instead of the
-    Errno 98 traceback the server constructor would print (observed in the v0.2.0 QA)."""
+    """Refuses (one line, exit 1) when --port is taken or is no port number - before a build that can take minutes, and
+    instead of the traceback the server constructor would print (observed in the v0.2.0 QA)."""
     fam = socket.AF_INET6 if ":" in bind else socket.AF_INET
     s = socket.socket(fam, socket.SOCK_STREAM)
     try:
@@ -271,25 +275,66 @@ def probe_port(bind: str, port: int) -> StartupRefused | None:
         s.bind((bind, port))
     except OSError as e:
         return listen_refusal(bind, port, e)
+    except OverflowError:
+        return StartupRefused("limn serve: --port takes a number from 1 to 65535: %d" % port)
     finally:
         s.close()
     return None
 
 
+# ---------------------------------------------------------------- names
+
+
+def name_refusal(what: str, path: Path) -> StartupRefused | None:
+    """The refusal of a folder or a document whose path no answer can tell (limn.platform.text.name_fault), or None. what
+    says which one it is. Pure."""
+    fault = name_fault(str(path))
+    if fault is None:
+        return None
+    return StartupRefused(
+        "limn serve: the name of %s %s, so it cannot be told to the viewer and to agents: %s\n"
+        "Rename it, and start again." % (what, fault, ascii(str(path)))
+    )
+
+
 # ---------------------------------------------------------------- state folder (§Multiple documents)
 
 
+NAME_BYTES_MAX = 255  # of one name in a folder, on every file system Limn is likely to meet
+
+
 def state_slug(src: Path) -> str:
-    """Separates state per manuscript - so opening manuscripts A and B at once doesn't mix their pins."""
-    return "%s-%s" % (src.name, hashlib.sha1(str(src).encode()).hexdigest()[:8])
+    """Separates state per manuscript - so opening manuscripts A and B at once doesn't mix their pins. A folder whose name
+    leaves no room for the mark after it (NAME_BYTES_MAX) gives the beginning of its name."""
+    mark = "-" + hashlib.sha1(str(src).encode()).hexdigest()[:8]
+    return src.name.encode()[: NAME_BYTES_MAX - len(mark)].decode(errors="ignore") + mark
+
+
+def data_home(environment: Mapping[str, str]) -> Path:
+    """$XDG_DATA_HOME, or ~/.local/share when it is unset or empty, as instances.sh takes it. An empty one taken as a
+    path is the current folder, so the pins would be somewhere else at each start."""
+    return Path(environment.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 
 
 def state_dir(state_dir_arg: str | None, src: Path, data_home: Path) -> Path:
-    """The state folder: --state-dir (resolved), else <data_home>/limn/serve/<state_slug(src)>, where data_home is
-    $XDG_DATA_HOME or ~/.local/share. Only decides; the caller creates it."""
+    """The state folder: --state-dir (resolved), else <data_home>/limn/serve/<state_slug(src)>. Only decides; the
+    caller creates it."""
     return (
         Path(state_dir_arg).expanduser().resolve() if state_dir_arg else data_home / "limn" / "serve" / state_slug(src)
     )
+
+
+# What flock answers on a file system that has no locks (some network and FUSE mounts).
+NO_FILE_LOCKS = frozenset({errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
+
+
+def state_refusal(state: Path, e: OSError) -> StartupRefused:
+    """The one line for a state folder that cannot be made, written or locked: its path and the OS's reason. For a file
+    system without locks the reason says so and what to do, since the OS's words name neither."""
+    reason = str(e.strerror or e)
+    if e.errno in NO_FILE_LOCKS:
+        reason = "its file system has no file locks (%s); give a --state-dir on a local disk" % reason
+    return StartupRefused("limn serve: cannot use the state folder %s: %s" % (state, reason))
 
 
 @dataclass(frozen=True)
@@ -338,6 +383,45 @@ def state_placement(state: Path, src: Path, served: Sequence[Path]) -> StateInMa
                     "manuscript (the default) or a folder of its own." % (held, f)
                 )
     return StateInManuscript(held, base)
+
+
+def drop_unfinished_writes(state: Path, folders: Sequence[Path]) -> None:
+    """Remove what a killed run was still writing in folders (the state folder and its documents' folders): nothing
+    reads those files, they hold logins and pin notes - also of pins deleted for good since - and each kill adds more.
+
+    The caller holds the state folder (.serve.lock) and has started no thread, so the only other writers are
+    `limn member` and `limn token`. They write under the people and tokens locks: what was listed before both locks
+    are held and is still there after is nobody's. Nothing to remove takes no lock. Says on stderr how many it
+    removed; what cannot be listed, locked or removed is a warning there that names it, never a refused start, and keeps
+    nothing else from being removed."""
+    left: list[Path] = []
+    failed: list[tuple[Path, OSError]] = []  # the error of a folder's removal may name only the entry inside it
+    for folder in dict.fromkeys(folders):
+        try:
+            left += unfinished_writes(folder)
+        except OSError as error:
+            failed.append((folder, error))
+    removed = 0
+    if left:
+        try:
+            with store_lock(state, "people"), store_lock(state, "tokens"):
+                for path in left:
+                    try:
+                        if path.is_dir():
+                            shutil.rmtree(path)
+                        else:
+                            path.unlink()
+                        removed += 1
+                    except FileNotFoundError:
+                        pass  # the command that wrote it has put it in place
+                    except OSError as error:
+                        failed.append((path, error))
+        except OSError as error:
+            failed.append((state, error))
+    if removed:
+        print("state: removed %d unfinished write(s) of a killed run from %s" % (removed, state), file=sys.stderr)
+    for path, error in failed:
+        print("warning: could not remove what a killed run left at %s: %s" % (path, error), file=sys.stderr)
 
 
 def tighten_state_perms(people_file: Path) -> None:
@@ -412,22 +496,26 @@ def repo_name_from_url(url: str) -> str:
 
 
 def default_label(src: Path, repo_url: str | None) -> str:
-    """Default label used when --label is absent: the git repo name, or the manuscript folder name if none."""
+    """Default label used when --label is absent: the git repo name, or the manuscript folder name if none. What of the
+    repo name is not UTF-8 stands as U+FFFD: nobody chose it for a label, so it does not halt the startup."""
     if repo_url:
         name = repo_name_from_url(repo_url)
         if name:
-            return name
+            return name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
     return src.name
 
 
 def clean_label(v: object) -> str | StartupRefused:
-    """Validate a label. Newlines and excessive length are blocked here since they'd break the tool bar / tab title."""
+    """Validate a label. Newlines and excessive length are blocked here since they'd break the tool bar / tab title, and
+    bytes that are not UTF-8 since no answer can hold them."""
     v = "" if v is None else str(v).strip()
     v = " ".join(v.split())  # collapse newlines/tabs/repeated whitespace to a single space
     if not v:
         v = "원고"
     if len(v) > LABEL_MAX:
         return StartupRefused("--label must be %d characters or fewer: %r" % (LABEL_MAX, v))
+    if not is_utf8(v):
+        return StartupRefused("--label is not valid UTF-8: %r" % v)
     return v
 
 
@@ -444,9 +532,9 @@ def pick_accent(label: str) -> str:
     return ACCENT_PALETTE[idx]
 
 
-def valid_accent(v: object) -> bool:
+def valid_accent(v: str) -> bool:
     """Whether v is a #rrggbb color."""
-    return isinstance(v, str) and ACCENT_RE.fullmatch(v) is not None
+    return ACCENT_RE.fullmatch(v) is not None
 
 
 def run_accent(accent_arg: str | None, label: str) -> str | StartupRefused:
@@ -459,6 +547,16 @@ def run_accent(accent_arg: str | None, label: str) -> str | StartupRefused:
 
 
 # ---------------------------------------------------------------- the startup summary
+
+
+# Who reaches a loopback address besides this computer, for each identity mode (--auth). tailscale serve belongs to its own
+# mode alone: in front of a run that believes a proxy's headers it would let the tailnet write them.
+WAYS_IN: Mapping[IdentityProvider, str] = {
+    "tailscale": "external exposure only via tailscale serve",
+    "trusted-proxy": "reached only through the proxy that signs people in",
+    "local": "for this computer only",
+    "home": "this paper's address at its home",
+}
 
 
 def summary_lines(c: RunConfig, multi_doc: bool, access_lines: Sequence[str], pdfjs_found: bool) -> list[str]:
@@ -479,7 +577,7 @@ def summary_lines(c: RunConfig, multi_doc: bool, access_lines: Sequence[str], pd
         "state       %s" % c.state,
     ]
     if is_loopback_bind(bind):
-        out.append("address     http://%s:%d/   (external exposure only via tailscale serve)" % (host, c.port))
+        out.append("address     http://%s:%d%s/   (%s)" % (host, c.port, c.base, WAYS_IN[c.access.auth]))
     else:
         out.append("address     http://%s:%d/" % (host, c.port))
     out.extend(access_lines)

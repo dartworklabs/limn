@@ -1,11 +1,12 @@
 """HTTP response contract for POST /api/pick."""
 
-from collections.abc import Mapping, Sequence
-from typing import Any, Protocol, TypeAlias
+from collections.abc import Sequence
+from typing import Protocol, TypeAlias
 
 from limn.pins.location import input as pick_input
 from limn.pins.location.figure import PickedElement, Rung
-from limn.pins.location.mapping import WEAK_SCORE, Level, MarkPiece, mark_wire
+from limn.pins.location.mark_boxes import mark_wire
+from limn.pins.location.pick_values import WEAK_SCORE
 from limn.pins.location.resolve import (
     GeneratedCode,
     GeneratedFile,
@@ -16,13 +17,14 @@ from limn.pins.location.resolve import (
     Picked,
     PickedRegion,
     PickRefusal,
+    SourceNotNamed,
     SourceUnreadable,
     SynctexOutside,
 )
 from limn.pins.location.service import PinLocationService
 from limn.runtime.documents import Doc
 from limn.web.answers import accepted
-from limn.web.parse import DocumentFacts, Query, parse_flag
+from limn.web.parse import DocumentFacts, Json, Query, parse_flag
 
 Body: TypeAlias = dict[str, object]
 
@@ -37,7 +39,7 @@ class LocationApp(Protocol):
         ...
 
 
-def pick(app: LocationApp, doc: Doc, body: Mapping[str, Any]) -> Body:
+def pick(app: LocationApp, doc: Doc, body: Json) -> Body:
     """Parse one selection and return its contract body after common request guards."""
     selection = pick_input.parse_pick(body, app.document_facts(doc))
     if isinstance(selection, pick_input.PickBuildGone):
@@ -47,8 +49,9 @@ def pick(app: LocationApp, doc: Doc, body: Mapping[str, Any]) -> Body:
 
 def snippet(app: LocationApp, doc: Doc, query: Query) -> Body:
     """GET /api/snippet after the common request guards; a document with an element map gets the raw rung as its
-    ladder, ?text=1 adds the range's exact lines, ?levels=1 the range ladder, and ?boxes=1 beside it makes every rung
-    carry where its own lines print, the answer naming the build they were measured against (`boxes_build`,
+    ladder, and so does a range of a built document's .bib, whose paragraphs are no paragraphs of print; ?text=1 adds
+    the range's exact lines, ?levels=1 the range ladder, and ?boxes=1 beside it makes every rung carry where its own
+    lines print, the answer naming the build they were measured against (`boxes_build`,
     range.snippet_api and service.PinLocationService.snippet).
 
     A mark is asked for, never implied, because it is not free: the forward pass runs one `synctex view` process per
@@ -70,7 +73,9 @@ def snippet(app: LocationApp, doc: Doc, query: Query) -> Body:
     facts = app.document_facts(doc)
     rng = accepted(pick_input.parse_snippet(query, facts))
     levels = parse_flag(query, "levels")
-    source_ladder = not doc.has_element_map  # the ladder - and so the marks - come from the document's own text
+    # The ladder - and so the marks - come from the document's own text. A build prints no line of its .bib.
+    printed = not (doc.builds_from_source and rng.file.suffix.lower() == ".bib")
+    source_ladder = printed and not doc.has_element_map
     asked = levels and source_ladder and parse_flag(query, "boxes")
     marks = _page_on_screen(facts) if asked else None
     return app.location_service.snippet(doc, rng, levels, source_ladder, parse_flag(query, "text"), marks)
@@ -120,6 +125,10 @@ PICK_REFUSALS: dict[type[PickRefusal], tuple[str, str]] = {
     GeneratedIndex: ("빌드가 생성한 색인입니다. 원고에서 해당 \\index 항목을 고치세요.", "generated_file"),
     SynctexOutside: ("SyncTeX 가 원고 밖 파일을 가리킵니다(%s). PDF 재빌드 뒤 다시 골라 보세요.", "synctex_outside"),
     SourceUnreadable: ("원문 파일을 읽지 못했습니다: %s", "source_unreadable"),
+    SourceNotNamed: (
+        "원문 파일의 이름이 UTF-8 이 아니라 핀이 가리킬 수 없습니다(%s). 이름을 바꾸고 다시 빌드한 뒤 고르세요.",
+        "source_unreadable",
+    ),
     NoSourceHere: ("그 자리에서 원문을 되짚지 못했습니다. 글자가 있는 쪽으로 조금 넓게 잡아 보세요.", "no_source_here"),
 }
 
@@ -137,7 +146,7 @@ def pick_build_gone() -> Body:
 def pick_answer(result: Picked | PickedElement | PickedRegion | PickRefusal) -> Body:
     """POST /api/pick for every outcome, always a 200 body: the traced range with its ladder, a figure element's lines,
     a view-only region, or {"error", "reason"} for a selection that cannot be traced (PICK_REFUSALS, the message filled
-    with the refusal's detail)."""
+    with the refusal's detail: of a path that is not UTF-8, the bytes that are not replaced)."""
     match result:
         case Picked():
             return _picked_body(result)
@@ -147,8 +156,8 @@ def pick_answer(result: Picked | PickedElement | PickedRegion | PickRefusal) -> 
             return _region_body(result)
         case GeneratedFile(suffix=suffix):
             return _pick_refusal(result, suffix)
-        case SynctexOutside(path=path) | SourceUnreadable(path=path):
-            return _pick_refusal(result, path)
+        case SynctexOutside(path=path) | SourceUnreadable(path=path) | SourceNotNamed(path=path):
+            return _pick_refusal(result, str(path).encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
         case NoSourceHere() | GeneratedCode() | GeneratedGlossary() | GeneratedIndex():
             return _pick_refusal(result)
 
@@ -180,7 +189,7 @@ def _picked_body(p: Picked) -> Body:
         "snippet": p.snippet,
         "frac": p.frac,
         "quote": p.quote,
-        "levels": _levels_with_boxes(t.levels, t.default_level, p.boxes),
+        "levels": _levels_with_boxes(p),
         "default_level": t.default_level,
         "overlaps": p.overlaps,
         "pdf_build": p.pdf_build,
@@ -188,21 +197,22 @@ def _picked_body(p: Picked) -> Body:
     }
 
 
-def _levels_with_boxes(levels: list[Level], default: str, boxes: Sequence[MarkPiece]) -> list[Level]:
-    """The range ladder a pick answers: the rungs as traced, the one named `default` carrying the mark's pieces as
+def _levels_with_boxes(p: Picked) -> Sequence[object]:
+    """The range ladder a pick answers: the rungs as traced, the one its default level names carrying the mark's pieces as
     [{"page", "frac"}, ...].
 
     Only that rung gets them. A pick runs the forward pass for its default range alone, because each call costs a
-    process (limn.pins.location.mapping.FORWARD_LINES_MAX); the other rungs' pieces come from
+    process (limn.pins.location.mark_boxes.FORWARD_LINES_MAX); the other rungs' pieces come from
     GET /api/snippet?levels=1&boxes=1, which the composer sends for each range it settles on
     (limn.pins.location.range.snippet_api, snippet above). The rung
     is copied rather than written into: the list belongs to the resolver's Traced, and turning a body is not permission
     to change the value it was given. With no pieces the key is left out rather than answered empty, so a client reads
     "no mark for this range" and not "a mark of no pieces", and there is then nothing to copy."""
-    if not boxes:
-        return levels
-    pieces = mark_wire(boxes)
-    return [{**level, "boxes": pieces} if level["level"] == default else level for level in levels]
+    t = p.traced
+    if not p.boxes:
+        return t.levels
+    pieces = mark_wire(p.boxes)
+    return [{**level, "boxes": pieces} if level["level"] == t.default_level else level for level in t.levels]
 
 
 def pick_warning(p: Picked) -> str:

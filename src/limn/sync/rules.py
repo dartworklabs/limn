@@ -12,12 +12,16 @@ threads are limn.sync.run's.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Any, Literal, TypeAlias
+from dataclasses import dataclass, field
+from typing import Literal, NewType, TypeAlias
 
-Json: TypeAlias = dict[str, Any]
+Status: TypeAlias = dict[str, str | None]  # a pull's record or the watch's status: words, commits and a time
+GitWords = NewType("GitWords", str)  # what git wrote to stderr, made fit for the server's log (limn.sync.run.git_words)
+NO_WORDS = GitWords("")
+Followed = NewType("Followed", str)  # the branch the watch fast-forwards, as git names it in full
+MAIN = Followed("refs/heads/main")
 
-SkipReason: TypeAlias = Literal["not_git", "no_upstream", "not_main", "dirty", "diverged"]
+SkipReason: TypeAlias = Literal["not_git", "no_upstream", "not_main", "dirty", "diverged", "leads_outside"]
 FailReason: TypeAlias = Literal[
     "fetch_timeout", "fetch_failed", "status_failed", "merge_timeout", "locked", "merge_failed"
 ]
@@ -44,28 +48,31 @@ class UpToDate:
 
 @dataclass(frozen=True)
 class PullSkipped:
-    """The pull stopped before changing anything, for a reason of the checkout: not a repository, no upstream, not
-    main (the watch only), a dirty tree, or a history that cannot fast-forward. head is HEAD as it stays (None for
-    not_git, or when HEAD is unreadable)."""
+    """The pull stopped before changing anything, for a reason of the checkout: not a repository, no upstream (or one the
+    remote no longer has), not on a main that follows a remote's main (not_main, the watch only), a dirty tree, a
+    history that cannot fast-forward, or a new commit whose link leads the manuscript elsewhere
+    (leads_outside, a home's papers only). head is HEAD as it stays (None for not_git, or when HEAD is unreadable). said is what git said about it (git_words), for the server's log alone."""
 
     reason: SkipReason
     head: str | None
+    said: GitWords = field(default=NO_WORDS, compare=False)
 
 
 @dataclass(frozen=True)
 class PullFailed:
     """A git call the pull depends on failed or ran out of time (fetch, status, a fast-forward the history allowed or
-    could not be checked: merge_timeout, locked, merge_failed); nothing was merged."""
+    could not be checked: merge_timeout, locked, merge_failed); nothing was merged. said is what git said about it (git_words), for the server's log alone."""
 
     reason: FailReason
     head: str | None
+    said: GitWords = field(default=NO_WORDS, compare=False)
 
 
 PullRefusal: TypeAlias = PullSkipped | PullFailed
 PullOutcome: TypeAlias = Pulled | UpToDate | PullRefusal
 
 
-def pull_record(outcome: PullOutcome) -> Json:
+def pull_record(outcome: PullOutcome) -> Status:
     """The outcome as the agent contract shows it in a build's `pull` and in the watch status: state ok, up_to_date,
     skipped or error, the reason (None unless refused), and HEAD before and after (the same commit unless Pulled)."""
     match outcome:
@@ -85,8 +92,8 @@ def pull_record(outcome: PullOutcome) -> Json:
 def repo_top(rc: int | None, out: str) -> str | None:
     """The repository root from `git rev-parse --show-toplevel`, or None when the folder is not in a repository (or git
     could not run: rc None)."""
-    top = out.strip()
-    return top if rc == 0 and top else None
+    top = out.removesuffix("\n")  # and no more: a folder's name may end in a space
+    return top if rc == 0 and top.strip() else None
 
 
 def head_of(rc: int | None, out: str) -> str | None:
@@ -95,29 +102,37 @@ def head_of(rc: int | None, out: str) -> str | None:
     return head if rc == 0 and head else None
 
 
-def fetch_failure(rc: int | None, head: str | None) -> PullFailed | None:
+def fetch_failure(rc: int | None, head: str | None, said: GitWords = NO_WORDS) -> PullFailed | None:
     """None when `git fetch` succeeded; otherwise the failure - fetch_timeout when git did not finish or could not start
-    (rc None), fetch_failed when it exited with an error."""
+    (rc None), fetch_failed when it exited with an error, which said tells."""
     if rc == 0:
         return None
-    return PullFailed("fetch_timeout" if rc is None else "fetch_failed", head)
+    return PullFailed("fetch_timeout" if rc is None else "fetch_failed", head, said)
 
 
-def tracks_main(rc: int | None, branch: str, upstream: str) -> bool:
-    """True when the checkout is on branch main (`git symbolic-ref --short HEAD`) and its upstream is some remote's main
-    (`*/main`); the watch fast-forwards nothing else."""
-    return rc == 0 and branch.strip() == "main" and upstream.strip().endswith("/main")
+# What tracks_main reads about branch main: `*` when it is checked out, its upstream's remote (`.` for a local branch) and
+# the upstream's name on that remote. The short name `origin/feature/main` cannot tell the last two apart.
+MAIN_TRACKING = "--format=%(HEAD) %(upstream:remotename) %(upstream:remoteref)"
+
+
+def tracks_main(rc: int | None, out: str, followed: Followed = MAIN) -> bool:
+    """True when the checkout is on branch main and its upstream is some remote's main, from `git for-each-ref
+    MAIN_TRACKING refs/heads/main`; the watch fast-forwards nothing else. followed is another branch in main's place, for a
+    checkout that a home made of it."""
+    fields = out.split()
+    return rc == 0 and fields[:1] == ["*"] and fields[1:2] != ["."] and fields[2:] == [followed]
 
 
 def is_dirty(porcelain: str) -> bool:
-    """True when `git status --porcelain --untracked-files=no` lists a change to a tracked file."""
+    """True when `git status --porcelain --untracked-files=no --ignore-submodules=all` lists a change to a tracked
+    file."""
     return bool(porcelain.strip())
 
 
 def merged(before: str | None, rc: int | None, out: str) -> Pulled | UpToDate:
     """The outcome of a fast-forward that succeeded, from `git rev-parse HEAD` after it: Pulled when HEAD moved,
     UpToDate when it did not or can no longer be read."""
-    after = head_of(rc, out) or before
+    after = head_of(rc, out)
     if after is None or after == before:
         return UpToDate(before)
     return Pulled(before, after)
@@ -126,12 +141,12 @@ def merged(before: str | None, rc: int | None, out: str) -> Pulled | UpToDate:
 # ---------------------------------------------------------------- the remote-main watch
 
 
-def initial_status() -> Json:
+def initial_status() -> Status:
     """The status before the first round has checked: "checking", nothing known yet. A new object each call."""
     return {"state": "checking", "reason": None, "checked_at": None, "head_before": None, "head_after": None}
 
 
-def disabled() -> Json:
+def disabled() -> Status:
     """The status without --git-pull: there is no watch. A new object each call."""
     return {"state": "disabled"}
 
@@ -150,19 +165,34 @@ def sync_state(outcome: PullOutcome) -> SyncState:
             return "error"
 
 
-def after_pull(outcome: PullOutcome, checked_at: str) -> Json:
+def concerns_builds(outcome: PullOutcome, in_budget: bool) -> bool:
+    """Whether a build may take the pull of a watch round for its own. Not when the round left the checkout alone
+    because it is not on a main that follows a remote's main (not_main: another branch, or a main that follows another
+    branch - tracks_main): a build pulls whatever branch is checked out from whatever it follows. A round run within a
+    close's time budget (in_budget) counts only when its pull went through: a git call the budget cut off reads as a
+    refusal (not_git, fetch_timeout), which says nothing about a pull that has its time."""
+    match outcome:
+        case Pulled() | UpToDate():
+            return True
+        case PullSkipped(reason="not_main"):
+            return False
+        case PullSkipped() | PullFailed():
+            return not in_budget
+
+
+def after_pull(outcome: PullOutcome, checked_at: str) -> Status:
     """The status a watch round records for its pull: the pull's record with the watch state and the check time. It
     replaces the previous status whole."""
     return dict(pull_record(outcome), state=sync_state(outcome), checked_at=checked_at)
 
 
-def deferred(checked_at: str) -> Json:
+def deferred(checked_at: str) -> Status:
     """The fields a round sets when a document was building, so nothing was pulled; merged into the previous status
     (its heads stay)."""
     return {"state": "deferred", "reason": "building", "checked_at": checked_at}
 
 
-def unexpected(checked_at: str) -> Json:
+def unexpected(checked_at: str) -> Status:
     """The fields a round sets when it crashed; merged into the previous status (its heads stay)."""
     return {"state": "error", "reason": "unexpected", "checked_at": checked_at}
 
@@ -216,7 +246,7 @@ class Built:
 DocProgress: TypeAlias = Building | Built
 
 
-def settled(head: str, docs: Sequence[DocProgress]) -> Json | None:
+def settled(head: str, docs: Sequence[DocProgress]) -> Status | None:
     """Whether an "updating" status for commit `head` is over, and how: {"state": "current"} once every rebuildable
     document (LaTeX, or a figure document with a build command) was built from it, {"state": "error", "reason": "build_failed"} when a document still behind it has a failed
     build, else None (still updating). A running build counts as still behind."""

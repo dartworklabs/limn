@@ -127,7 +127,7 @@ class ParseEl(unittest.TestCase):
         self.assertEqual((EL_TEXT_MAX, EL_PATH_MAX, EL_FILE_MAX, EL_LINE_MAX), (200, 64, 1024, 1_000_000))
 
     def test_an_impl_file_must_be_a_canonical_relative_path(self):
-        """The rule a map's src.file and impl.file are held to (limn.builds.figure_map.is_canonical_path): a '..', '.'
+        """The rule a map's src.file and impl.file are held to (limn.platform.text.is_canonical_path): a '..', '.'
         or empty part, a leading or trailing '/', a backslash, a NUL, nothing at all, and more than EL_FILE_MAX
         characters are bad_el."""
         for file in (

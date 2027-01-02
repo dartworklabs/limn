@@ -11,7 +11,7 @@
   },
   "administration/serve_documents.py": {
     "role-unknown": 1,
-    "isinstance": 7
+    "isinstance": 6
   },
   "administration/targets.py": {
     "role-unknown": 1

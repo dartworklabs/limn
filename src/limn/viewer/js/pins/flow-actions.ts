@@ -17,6 +17,8 @@ import {
   findAnyPin,
 } from '../app/state.ts';
 import { restoreDroppedPin } from './flow-restore.ts';
+import { claimActive } from './view-card-parts.ts';
+import { reloadAfterWrite } from './flow-unanswered.ts';
 import { translateTemplate, translate, TIP_TEXT } from '../platform/i18n.ts';
 import { API_WAIT, api, isApiError, isRefusal } from '../platform/api.ts';
 import {
@@ -36,17 +38,20 @@ import {
 import { showChange } from '../revisions/flow.ts';
 import { drawStatus } from '../documents/view-status.ts';
 import { drawTrash } from './view-cards.ts';
-import { PINS_APPLIED_SEQ, drawPins, loadPins, loadPinsNow, marks } from './flow-list.ts';
+import { drawPins, loadPins, loadPinsNow, marks } from './flow-list.ts';
 import { NOTICE_HOST, NOTICE_KIND, NOTICE_PLACE } from '../platform/tables.ts';
 import { $, findMaybe, searchToPage } from '../platform/dom.ts';
 import { PIN_STATE } from '../app/rules-tables.ts';
 import { confirmFields, pinState, reviewClose, sameReviewClose, type ReviewClose } from '../app/rules-pins.ts';
 import { pdoc } from '../documents/state.ts';
-import { CONFIRMING, CONFIRMING_PIN, PURGING, markMine } from './state.ts';
+import { CONFIRMING, CONFIRMING_PIN, DELETING, PURGING, markMine } from './state.ts';
+import { sendWaitingReplies } from './state-unsent.ts';
 /** The card revision and actor of the first press, shared by all its retries. */
 interface CloseAttempt {
   readonly baseRev: number;
   readonly login: string | undefined;
+  /** The revisions [되돌리기] was offered for: the list may show the close while a retry of it is answered too. */
+  readonly offered: Set<number>;
 }
 /** Keep the revision an undo may target. A no-op 200 can also report another writer's close. */
 function closeRevision(id: number, pin: Pin | null, attempt: CloseAttempt): number | undefined {
@@ -59,7 +64,11 @@ async function closeConflict() {
   if (await loadPinsNow())
     bannerNote(NOTICE_HOST.LIST, '다른 쪽이 이 핀을 먼저 바꿨습니다 — 최신 값을 불러왔습니다', NOTICE_KIND.WARN);
 }
-/** Retry against the original card revision even if a reload already shows a reopened or newly claimed pin. */
+/**
+ * Close a pin on the revision its card showed. A reply this person wrote to it just before goes first: after the close
+ * it would open the pin again. A retry keeps the original card revision even if a reload already shows a reopened or
+ * newly claimed pin.
+ */
 async function closePin(id: number, original?: CloseAttempt) {
   const cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = OPEN_ALL.find((pin) => pin.id === id) || null;
@@ -67,7 +76,26 @@ async function closePin(id: number, original?: CloseAttempt) {
     await loadPins();
     return;
   }
-  const attempt = original || { baseRev: record?.rev ?? 0, login: META?.me?.login };
+  const first = original || { baseRev: record?.rev ?? 0, login: META?.me?.login, offered: new Set<number>() },
+    attempt = { ...first, baseRev: await sendWaitingReplies(id, first.baseRev) };
+  let failure: unknown = null;
+  /** Say once that the pin is closed, on `revision`, with the undo that opens that revision again. */
+  const said = (state: string | null, revision: number) => {
+    if (attempt.offered.has(revision)) return;
+    attempt.offered.add(revision);
+    markMine(id);
+    undoNote(
+      NOTICE_PLACE.ROW,
+      translateTemplate(
+        state === PIN_STATE.REVIEW
+          ? '핀 #{id} 검토 대기로 보냄 — 이 화면에 신원이 없어(로컬) 에이전트가 닫은 것으로 칩니다'
+          : '핀 #{id} 완료',
+        { id },
+      ),
+      { label: '되돌리기', wait: true, fn: () => reopenPin(id, revision) },
+      { pin: id, sec: 'open', prev: cardBefore, rec: record },
+    );
+  };
   try {
     const { status, data } = await api('POST /api/pins/{id}/close', {
       id,
@@ -83,21 +111,16 @@ async function closePin(id: number, original?: CloseAttempt) {
     } else {
       const revision = closeRevision(id, data.pin, attempt);
       if (revision === undefined) return closeConflict();
-      markMine(id);
-      undoNote(
-        NOTICE_PLACE.ROW,
-        translateTemplate(
-          data.state === PIN_STATE.REVIEW
-            ? '핀 #{id} 검토 대기로 보냄 — 이 화면에 신원이 없어(로컬) 에이전트가 닫은 것으로 칩니다'
-            : '핀 #{id} 완료',
-          { id },
-        ),
-        { label: '되돌리기', wait: true, fn: () => reopenPin(id, revision) },
-        { pin: id, sec: 'open', prev: cardBefore, rec: record },
-      );
+      said(data.state, revision);
     }
-  } catch (error) {}
-  await loadPins();
+  } catch (error) {
+    failure = error;
+  }
+  const closed = () => closeRevision(id, findAnyPin(id), attempt),
+    done = await reloadAfterWrite(id, 'close', failure, loadPins, () => closed() !== undefined),
+    now = findAnyPin(id),
+    revision = closed();
+  if (done && now && revision !== undefined) said(pinState(now), revision);
 }
 // The warning for a confirm answered 409 'conflict', chosen by the pin that 409 carries: still awaiting review means it
 // was closed again - look at the new result, then confirm; any other state (a person closed it straight to done) has
@@ -157,8 +180,11 @@ function confirmPin(id: number, guide?: ReviewClose, anchor?: DOMRect) {
   drawPins();
   marks();
   const pendingConfirm = deferred(
-    async () => {
+    async (leaving) => {
+      let failure: unknown = null;
       try {
+        // A reply written before the confirm goes first. A page that is being left has already sent it, and cannot wait.
+        if (!leaving) await sendWaitingReplies(id, 0);
         const fresh = CONFIRMING_PIN.get(id);
         if (fresh && !sameReviewClose(shown, fresh)) {
           confirmConflict(id, fresh);
@@ -187,10 +213,14 @@ function confirmPin(id: number, guide?: ReviewClose, anchor?: DOMRect) {
           );
         else markMine(id);
       } catch (error) {
+        failure = error;
       } finally {
         CONFIRMING.delete(id);
         CONFIRMING_PIN.delete(id);
-        await loadPins();
+        await reloadAfterWrite(id, 'confirm', failure, loadPins, () => {
+          const now = findAnyPin(id);
+          return !!now && pinState(now) === PIN_STATE.DONE;
+        });
       }
     },
     // The undo puts the pin back as the latest list has it (CONFIRMING_PIN, which applyPinLists keeps or drops): still
@@ -225,7 +255,10 @@ function confirmPin(id: number, guide?: ReviewClose, anchor?: DOMRect) {
 }
 /** Preflight the row's close for older servers and bind the write to that same revision in case the pin changes. */
 async function reopenPin(id: number, revision: number): Promise<boolean> {
-  let ok = false;
+  let ok = false,
+    sent = false,
+    failure: unknown = null;
+  const said = () => quietNote(translateTemplate('핀 #{id} 완료를 되돌렸습니다', { id }));
   try {
     const { data } = await api('GET /api/pins/{id}', {
       id,
@@ -243,6 +276,7 @@ async function reopenPin(id: number, revision: number): Promise<boolean> {
       await closeConflict();
       return false;
     }
+    sent = true;
     const { status, data: reopened } = await api('POST /api/pins/{id}/reopen', {
       id,
       body: { base_rev: revision },
@@ -262,10 +296,16 @@ async function reopenPin(id: number, revision: number): Promise<boolean> {
     }
     ok = true;
     markMine(id);
-    quietNote(translateTemplate('핀 #{id} 완료를 되돌렸습니다', { id }));
-  } catch (error) {}
-  await loadPins();
-  return ok;
+    said();
+  } catch (error) {
+    if (sent) failure = error;
+  }
+  const done = await reloadAfterWrite(id, 'reopen', failure, loadPins, () => {
+    const now = findAnyPin(id);
+    return !!now && now.rev === revision + 1 && pinState(now) === PIN_STATE.OPEN;
+  });
+  if (done) said();
+  return ok || done;
 }
 // [삭제] (a verdict pin's card: [지우기]) takes the pin off the list at once (no confirmation) and leaves a row in its
 // place with [되돌리기] for NOTICE_MS; it waits in the Trash. A failure puts the card back. undoSave = the save chip's
@@ -280,11 +320,11 @@ async function dropPin(
   options?: { say?: () => void; where?: string; what?: string },
 ): Promise<boolean> {
   const was = OPEN_ALL,
-    applied = PINS_APPLIED_SEQ,
     cardBefore = drawnBefore($('#pins'), '.pin.card', id),
     record = was.find((pin) => pin.id === id) || null;
   let ok = false,
     lost = false;
+  if (id !== null) DELETING.set(id, record);
   setOpenAll(OPEN_ALL.filter((pin) => pin.id !== id));
   setPins(PINS.filter((pin) => pin.id !== id));
   if (EDITOR.current && EDITOR.current.id === id) setEditorCurrent(null);
@@ -305,28 +345,33 @@ async function dropPin(
         }),
     });
     ok = true;
+    if (id !== null) DELETING.set(id, null); // deleted: only a list applied from here on can bring it back
   } catch (error) {
     lost = !isApiError(error);
-    if (PINS_APPLIED_SEQ === applied) {
-      const old = was.find((pin) => pin.id === id);
-      if (old && !OPEN_ALL.some((pin) => pin.id === id)) {
-        const next = was.slice(was.indexOf(old) + 1).find((pin) => OPEN_ALL.some((listed) => listed.id === pin.id));
-        const at = next ? OPEN_ALL.findIndex((pin) => pin.id === next.id) : OPEN_ALL.length;
-        setOpenAll([...OPEN_ALL.slice(0, at), old, ...OPEN_ALL.slice(at)]);
-        setPins(OPEN_ALL.filter((pin) => pdoc(pin) === DOC));
-        drawPins();
-        marks();
-      }
+    // It goes back to its place as the newest list has it. One that a list has closed or deleted stays off.
+    const latest = id !== null && DELETING.get(id);
+    if (id !== null) DELETING.delete(id);
+    if (record && latest && pinState(latest) === PIN_STATE.OPEN) {
+      const next = was.slice(was.indexOf(record) + 1).find((pin) => OPEN_ALL.some((listed) => listed.id === pin.id));
+      const at = next ? OPEN_ALL.findIndex((pin) => pin.id === next.id) : OPEN_ALL.length;
+      setOpenAll([...OPEN_ALL.slice(0, at), latest, ...OPEN_ALL.slice(at)]);
+      setPins(OPEN_ALL.filter((pin) => pdoc(pin) === DOC));
+      drawPins();
+      marks();
     }
   }
   await loadPins();
+  const relisted = id !== null && !!DELETING.get(id);
+  if (id !== null) DELETING.delete(id); // a list asked for before the answer may have come until now
+  // A list still had it although it was deleted: somebody restored it since, or that list was an old one.
+  if (ok && relisted) await loadPins();
   // An answer lost on the way back: the list says whether the pin went. If it did the drop is done - its failure and
   // its [다시 시도] (which would find nothing to drop) go, and it is said as done.
   if (!ok && lost && !findAnyPin(id) && DROPPED.some((dropped) => dropped.id === id)) {
     ok = true;
     sourceOk(source);
   }
-  if (ok) {
+  if (ok && !(relisted && findAnyPin(id))) {
     markMine(id);
     if (undoSave) quietNote(translateTemplate('핀 #{id} 저장을 되돌렸습니다', { id }));
     else if (options && options.say) options.say();
@@ -349,6 +394,7 @@ function purgePin(id: number) {
   drawPins();
   const pendingPurge = deferred(
     async () => {
+      let failure: unknown = null;
       try {
         await api('POST /api/pins/{id}/purge', {
           id,
@@ -356,9 +402,11 @@ function purgePin(id: number) {
           where: NOTICE_HOST.TRASH,
           keepalive: true,
         });
-      } catch (error) {}
+      } catch (error) {
+        failure = error;
+      }
       PURGING.delete(id);
-      await loadPins();
+      await reloadAfterWrite(id, 'purge', failure, loadPins, () => !DROPPED.some((dropped) => dropped.id === id));
     },
     () => {
       PURGING.delete(id);
@@ -422,6 +470,8 @@ async function trashRestore(id: number | null) {
 }
 // [풀기]: the in-progress mark goes. Silent - the badge goes with it.
 async function unclaimPin(id: number | null) {
+  let failure: unknown = null;
+  const said = () => quietNote(translateTemplate('핀 #{id} 처리 중 표시를 풀었습니다', { id }));
   try {
     await api('POST /api/pins/{id}/unclaim', {
       id,
@@ -430,8 +480,14 @@ async function unclaimPin(id: number | null) {
       retry: () => unclaimPin(id),
     });
     markMine(id);
-    quietNote(translateTemplate('핀 #{id} 처리 중 표시를 풀었습니다', { id }));
-  } catch (error) {}
-  await loadPins();
+    said();
+  } catch (error) {
+    failure = error;
+  }
+  const done = await reloadAfterWrite(id, 'unclaim', failure, loadPins, () => {
+    const now = findAnyPin(id);
+    return !!now && !claimActive(now);
+  });
+  if (done) said();
 }
 export { closePin, confirmPin, dropPin, purgePin, trashRestore, unclaimPin, restorePin };

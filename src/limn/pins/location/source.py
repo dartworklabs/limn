@@ -2,67 +2,123 @@
 
 import contextlib
 import html
+import os
 import re
 import subprocess
 import threading
-from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+import unicodedata
+from bisect import bisect_left
+from collections.abc import Callable, Collection, Container, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from itertools import pairwise
 from math import isfinite
 from pathlib import Path
-from typing import TypeAlias
+from typing import TypeAlias, TypeVar
 
-from limn.pins.location.mapping import (
+from limn.pins.location.mark_boxes import (
     ENV_BOX_LIMIT,
-    ENV_TOK_RE,
     FORWARD_LINES_MAX,
-    TOKEN_RE,
     Box,
     BuiltRange,
-    MarkPiece,
-    TokenWeights,
     built_range,
-    drawing_lines,
     line_boxes,
     merge_boxes,
+    page_pad,
     range_pad,
-    sets_nothing,
-    strip_comment,
-    synctex_range,
     text_above_item,
-    text_candidate_lines,
+    without_mirror,
     without_text_above,
 )
+from limn.pins.location.other_files import drawing_lines, sets_no_ink, sets_nothing
+from limn.pins.location.pick_values import MarkPiece
 from limn.pins.location.rotation_values import PageFrame, Rect, TurnedPage
+from limn.pins.location.synctex_lines import LINE_GAP, synctex_range
+from limn.pins.location.tex_lines import ENV_TOK_RE, strip_comment
+from limn.pins.location.tex_words import TOKEN_RE, TokenWeights, text_candidate_lines
 from limn.platform.files import ManuscriptFile
-from limn.platform.pdf import page_report
-from limn.platform.tool_route import run_text_tool
+from limn.platform.pdf import page_report, special_pages
+from limn.platform.right_to_left import as_read, has_leftward, in_reading_order, pieces_joined, plain
+from limn.platform.synctex import PageShipped, PagesRecord, read_pages
+from limn.platform.synctex_pieces import piece_of_line, piece_of_page
+from limn.platform.tex_words import is_bare
+from limn.platform.tool_route import run_text_tool, run_tool
 
 FORWARD_EXTRA_ATTEMPTS = 8  # Extra subprocesses for duplicate input names, shared by the whole range.
+# SyncTeX runs at one time for one answer: as many as a TeX container keeps sessions open for (builds.tex_sessions_service).
+SYNCTEX_WORKERS = 4
+# SyncTeX runs at one time in this process, whoever asks (_synctex): room for a second answer beside a long one, and no
+# more for a dozen drags at once, each run being a process that reads the record of a part of the build or all of it.
+SYNCTEX_PROCESSES = 8
+_synctex_turns = threading.BoundedSemaphore(SYNCTEX_PROCESSES)
 NUMBER_RE = re.compile(r"\d+\.\d+")
 # A word token printed wholly in capitals: a class or font may print so a word the manuscript writes otherwise (acmart's
 # author names and section headings, amsart's title, a running head).
 CAPITALS_RE = re.compile(r"[A-Z]{4,}")
-# One word of `pdftotext -bbox`, its box in points from the page's top left.
-WORD_BOX_RE = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>')
+# One word of `pdftotext -bbox`, its box in points from the paper's top left: below zero where it runs over that edge.
+DOCUMENT_WORDS_TIMEOUT_S = 30  # reading the words of every page of a PDF
+WORD_BOX_RE = re.compile(r'<word xMin="(-?[\d.]+)" yMin="(-?[\d.]+)" xMax="(-?[\d.]+)" yMax="(-?[\d.]+)">(.*?)</word>')
+# The letters and marks that pdftotext answers otherwise: those at the places 16 to 31 of TeX's T1 fonts, but for a part
+# of a sign and a mark without ink.
+_PLACED = {
+    # the forms of stops and brackets in text that is set down a column, for the signs a keyboard gives
+    **{sign: unicodedata.normalize("NFKC", chr(sign)) for sign in (*range(0xFE10, 0xFE1A), *range(0xFE30, 0xFE45))},
+    0x10: "\u201c",
+    0x11: "\u201d",
+    0x12: "\u201e",
+    0x13: "\u00ab",
+    0x14: "\u00bb",
+    0x15: "\u2013",
+    0x16: "\u2014",
+    0x19: "\u0131",
+    0x1A: "\u0237",
+    0x1B: "ff",
+    0x1C: "fi",
+    0x1D: "fl",
+    0x1E: "ffi",
+    0x1F: "ffl",
+}
+
+
+Asked = TypeVar("Asked")
+Told = TypeVar("Told")
 
 
 # ---------------------------------------------------------------- Reverse mapping 1: SyncTeX
 
 
+def each(ask: Callable[[Asked], Told], items: Sequence[Asked]) -> list[Told]:
+    """What ask answers for each of items, in their order, SYNCTEX_WORKERS of them asked at one time. Every start of
+    SyncTeX reads all of the record it is given, so the starts for one answer do not wait for each other. ask must be
+    safe to call from several threads; the first of items it raises for raises here, once those running are done."""
+    if len(items) < 2:
+        return [ask(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(SYNCTEX_WORKERS, len(items))) as pool:
+        return list(pool.map(ask, items))
+
+
+def _synctex(*asked: str) -> str | None:
+    """What SyncTeX prints when asked so, or None when it is missing or runs out of its 10 s. At most SYNCTEX_PROCESSES
+    run at one time: a call waits for its turn first, which is not part of the 10 s. A turn is held for one run alone
+    and nothing is asked during it, so every turn ends and no two calls wait for each other. The names in it are read as
+    the file system's are (os.fsdecode), so one that is not UTF-8 still names its file."""
+    with _synctex_turns:
+        try:
+            return os.fsdecode(run_tool(["synctex", *asked], 10).stdout)
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            return None
+
+
 def synctex_edit(pdf: Path, page: int, x: float, y: float) -> tuple[str, int] | None:
     """The (input file, line) SyncTeX gives for one point of a page (in points), or None when it gives none, is
-    missing or times out (10 s)."""
-    try:
-        out = run_text_tool(
-            ["synctex", "edit", "-o", "%d:%.2f:%.2f:%s" % (page, x, y, pdf)],
-            10,
-        ).stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    missing or times out (10 s). It is asked about the piece of the build that holds the page, which answers as the whole
+    does (synctex_pieces.piece_of_page)."""
+    out = _synctex("edit", "-o", "%d:%.2f:%.2f:%s" % (page, x, y, piece_of_page(pdf, page)))
+    if out is None:
         return None
     inp = line = None
-    for ln in out.splitlines():
+    for ln in out.split("\n"):  # a name may hold a character that str.splitlines ends a line at
         if ln.startswith("Input:"):
             inp = ln[6:].strip()
         elif ln.startswith("Line:"):
@@ -78,6 +134,7 @@ def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None
     exactly as read and in printed order; empty when the line has none, the tool is missing or it times out (10 s).
 
     `tex` is passed to `-i` untouched: SyncTeX selects the file by that name, so the caller owns choosing it.
+    The build is asked by the piece of it that answers this line as the whole does (synctex_pieces.piece_of_line).
     A record is the lines from one `Output:` to the next, and only `Page`, `h`, `v`, `W`, `H` are read (the
     lowercase `x`/`y` are a different pair, and the banner and `before:`/`offset:`/`middle:`/`after:` lines are
     ignored). `v` is the box's bottom reference and `H` its height, so its top edge is `v - H` (measured: `y` in
@@ -89,22 +146,12 @@ def synctex_view(pdf: Path, tex: str, line: int, *, page_hint: int | None = None
     whole answer stops being JSON and the viewer's JSON.parse throws, which loses every pin of that read and not only
     this box. TeX dimensions are bounded, so the real tool prints no such record - and every other number on this
     wire is guarded the same way (limn.platform.values.wire_value for a stored one)."""
-    try:
-        out = run_text_tool(
-            [
-                "synctex",
-                "view",
-                "-i",
-                f"{line}:0:{tex}" if page_hint is None else f"{line}:0:{page_hint}:{tex}",
-                "-o",
-                str(pdf),
-            ],
-            10,
-        ).stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    asked = f"{line}:0:{tex}" if page_hint is None else f"{line}:0:{page_hint}:{tex}"
+    out = _synctex("view", "-i", asked, "-o", str(piece_of_line(pdf, tex, line)))
+    if out is None:
         return []
     records: list[dict[str, str]] = []
-    for ln in out.splitlines():
+    for ln in out.split("\n"):
         key, _, value = ln.partition(":")
         if key == "Output":
             records.append({})
@@ -162,72 +209,59 @@ def rendered_turn(geometry: PageGeometry | None, page: int, size: tuple[float, f
     width, height = size
     if angle in (90, 270):
         width, height = height, width
-    return TurnedPage(PageFrame(width, height, angle), turn.body)
-
-
-# Page information follows arbitrary PDF metadata. Later, real page records override earlier namesakes.
-_PAGE_ROTATION = re.compile(rb"^Page +([0-9]{1,10}) rot:[ \t]+(-?\d+)[ \t]*\r?$", re.MULTILINE)
-_MEDIA_BOX = re.compile(rb"^Page +([0-9]{1,10}) MediaBox:[ \t]+([^\r\n]+)", re.MULTILINE)
+    return replace(turn, paper=replace(turn.paper, width=width, height=height))
 
 
 def _reported_geometry(pdf: Path, report: bytes) -> PageGeometry | None:
-    """Only turned pages need geometry. For /Rotate 90 resolve the landscape body on its first use."""
-    angles = {int(row[1]): row[2] for row in _PAGE_ROTATION.finditer(report)}
-    if not any(angle in (b"90", b"180", b"270") for angle in angles.values()):
-        return None
-    papers: dict[int, PageFrame] = {}
-    for row in _MEDIA_BOX.finditer(report):
-        page = int(row[1])
-        angle = angles.get(page)
-        if angle not in (b"90", b"180", b"270"):
-            continue
-        try:
-            x0, y0, x1, y1 = map(float, row[2].split())
-        except ValueError:
-            continue
-        width, height = x1 - x0, y1 - y0
-        if isfinite(width) and isfinite(height) and width > 0 and height > 0:
-            # SyncTeX uses the same top-left anchor as on upright pages. MediaBox does not give TeX's shipout height.
-            papers[page] = PageFrame(width, height, 90 if angle == b"90" else 180 if angle == b"180" else 270)
+    """Only turned pages, and pages whose CropBox leaves a part of the paper out, need geometry (special_pages). For
+    /Rotate 90 resolve the landscape body on its first use."""
+    papers: dict[int, TurnedPage] = {}
+    for page, boxes in special_pages(report).items():
+        x0, y0, x1, y1 = boxes.paper
+        left, bottom, right, top = boxes.shown
+        # SyncTeX measures from the paper's top left corner, on a turned page as on an upright one, and so from outside
+        # the displayed page by what is cut off there. MediaBox does not give TeX's shipout height.
+        west, north, east, south = left - x0, y1 - top, x1 - right, bottom - y0
+        cut = {0: (west, north), 90: (south, west), 180: (east, south), 270: (north, east)}[boxes.turn]
+        papers[page] = TurnedPage(PageFrame(right - left, top - bottom, boxes.turn, -west, -north), cut=cut)
     if not papers:
         return None
 
     @lru_cache(maxsize=256)
     def read(page: int) -> TurnedPage | None:
-        """Resolve only a queried rotated page, sharing its frame among picks, snippets and stored marks."""
-        paper = papers.get(page)
-        if paper is None:
-            return None
-        if paper.rotation != 90:
-            return TurnedPage(paper)
+        """Resolve only a queried page, sharing its frame among picks, snippets and stored marks."""
+        turn = papers.get(page)
+        if turn is None or turn.paper.rotation != 90:
+            return turn
         # The page margin belongs to the output routine. Ask for its boxes on this specific sheet.
         origin = synctex_edit(pdf, page, 0, 0)
         rows = [] if origin is None else synctex_view(pdf, origin[0], origin[1], page_hint=page)
-        return TurnedPage(paper, _landscape_body(rows, page))
+        return replace(turn, body=_landscape_body(rows, page))
 
     return read
 
 
-_PdfKey: TypeAlias = tuple[Path, int, int, int, int]
+FileVersion: TypeAlias = tuple[Path, int, int, int, int]
 
 
-def _pdf_key(pdf: Path) -> _PdfKey | None:
-    """Distinguish a published PDF and replacements of a mutable legacy PDF at the same path."""
+def file_version(file: Path) -> FileVersion | None:
+    """Distinguish a published PDF or SyncTeX file and replacements of a mutable legacy one at the same path; None when
+    there is none."""
     try:
-        st = pdf.stat()
+        st = file.stat()
     except OSError:
         return None
-    return pdf, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+    return file, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
 @dataclass
 class PageGeometryCache:
-    """One run's last 16 PDF versions; an entry of None records a successful report with no turned pages."""
+    """One run's last 16 PDF versions; None records a successful report with no turned and no cropped page."""
 
-    _entries: dict[_PdfKey, PageGeometry | None] = field(default_factory=dict)
+    _entries: dict[FileVersion, PageGeometry | None] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def _keep(self, key: _PdfKey, report: bytes) -> PageGeometry | None:
+    def _keep(self, key: FileVersion, report: bytes) -> PageGeometry | None:
         """Keep only parsed geometry, never the full report. Called under the cache lock."""
         geometry = _reported_geometry(key[0], report)
         self._entries[key] = geometry
@@ -237,14 +271,14 @@ class PageGeometryCache:
 
     def remember(self, pdf: Path, report: bytes) -> None:
         """Seed from the renderer's own pdfinfo call after its staged PDF acquires the published path."""
-        key = _pdf_key(pdf)
+        key = file_version(pdf)
         if key is not None:
             with self._lock:
                 self._keep(key, report)
 
     def read(self, pdf: Path) -> PageGeometry | None:
         """Read all pages once after a restart, eviction or legacy file change. Tool failures can be retried."""
-        key = _pdf_key(pdf)
+        key = file_version(pdf)
         if key is None:
             return None
         with self._lock:
@@ -254,7 +288,7 @@ class PageGeometryCache:
                 report = page_report(pdf, 10)
             except (OSError, subprocess.TimeoutExpired):
                 return None
-            if report.returncode != 0 or _pdf_key(pdf) != key:
+            if report.returncode != 0 or file_version(pdf) != key:
                 return None
             return self._keep(key, report.stdout)
 
@@ -275,7 +309,7 @@ def by_synctex(
 ) -> tuple[str, int, int] | None:
     """The SyncTeX candidate for a box: (file, lo, hi), or None when no sample point maps anywhere.
 
-    Samples a grid over the box (2-5 columns, 2-6 rows by its size); mapping.synctex_range chooses
+    Samples a grid over the box (2-5 columns, 2-6 rows by its size); synctex_lines.synctex_range chooses
     the file most samples land in and the densest cluster of their lines. Samples at one place - every sample of a
     box with no width and no height (a point, as GET /api/pair-place asks), the columns of a box with no width - start
     SyncTeX once for that place, and each sample still counts its answer in the choice. answers, when given, is filled
@@ -287,16 +321,55 @@ def by_synctex(
     nx = max(2, min(5, int(w / 40) + 2))
     ny = max(2, min(6, int(h / 14) + 2))
     answers = {} if answers is None else answers
-    hits = []
-    for i in range(nx):
-        for j in range(ny):
-            at = (x0 + w * (i + 0.5) / nx, y0 + h * (j + 0.5) / ny)
-            if at not in answers:
-                answers[at] = synctex_edit(pdf, page, *at)
-            r = answers[at]
-            if r:
-                hits.append(r)
-    return synctex_range(hits)
+    samples = [(x0 + w * (i + 0.5) / nx, y0 + h * (j + 0.5) / ny) for i in range(nx) for j in range(ny)]
+    places = [at for at in dict.fromkeys(samples) if at not in answers]
+    answers.update(zip(places, each(lambda at: synctex_edit(pdf, page, *at), places), strict=True))
+    return synctex_range([hit for at in samples if (hit := answers[at])])
+
+
+ROW_ASKED = 4  # the words of a row asked whether the line a page was put out at printed it (_printed_at)
+
+
+def beside_blank(
+    pdf: Path,
+    page: int,
+    chosen: tuple[str, int, int],
+    answers: PointAnswers,
+    held: Callable[[], Sequence["PageWord"]],
+) -> tuple[str, int, int]:
+    """chosen, by_synctex's candidate for a box, or the one of its other points when chosen's file is only that of the
+    line the page was put out at.
+
+    SyncTeX names the page's blank places by that line (named_lines), and it may be in another file, read on the page
+    after this one: the space between a formula and its number then counts for that file, and outnumbers the
+    formula's own points in its box. So when the points name more than one file, SyncTeX is asked for the line at the
+    page's corner, and when that line is in chosen's file the file is chosen again without the points it names. The
+    other file is answered only when neither the highest nor the lowest row of the words the box holds (held, as
+    held_words reads them) is printed by that line (_printed_at): a paragraph that goes on on the next page, a display
+    broken over two and LuaTeX's text are. A box that holds no word, one on a picture, keeps chosen."""
+    if len({hit[0] for hit in answers.values() if hit is not None}) < 2:
+        return chosen
+    blank = synctex_edit(pdf, page, 0.0, 0.0)
+    if blank is None or blank[0] != chosen[0]:
+        return chosen
+    other = synctex_range([hit for hit in answers.values() if hit is not None and hit != blank])
+    if other is None or other[0] == chosen[0]:
+        return chosen
+    edges = _edge_words(held())
+    if not edges:
+        return chosen
+    rows = (_level(edges, word) for word in _highest_and_lowest(edges))
+    return chosen if any(_printed_at(pdf, page, row, blank) for row in rows) else other
+
+
+def _printed_at(pdf: Path, page: int, row: Sequence["PageWord"], line: tuple[str, int]) -> bool:
+    """Whether line printed the words of a row, as far as SyncTeX tells: it names no other line for any of them. One word
+    does not tell: SyncTeX names the blank before a row of an `aligned` for the row's first letter, and the row itself
+    for its other words. At most ROW_ASKED are asked, spread from the first to the last."""
+    words = sorted(row, key=lambda w: w.left)
+    if len(words) > ROW_ASKED:
+        words = [words[round(i * (len(words) - 1) / (ROW_ASKED - 1))] for i in range(ROW_ASKED)]
+    return all(hit is None or hit == line for _, hit in each(lambda word: _at_middle(pdf, page, word), words))
 
 
 def middle_lines(answers: PointAnswers, name: str) -> list[int]:
@@ -393,6 +466,70 @@ def build_copy_name(build: Path, src: Path, file: Path) -> str:
         return str(file)
 
 
+@lru_cache(maxsize=16)
+def _read_pages(key: FileVersion) -> PagesRecord:
+    """What a SyncTeX file records of its pages (read_pages), read once per version of the file."""
+    return read_pages(key[0])
+
+
+def pages_record(pdf: Path) -> PagesRecord:
+    """What the .synctex.gz beside `pdf`, which the build published with it, records of the pages; nothing without one."""
+    key = file_version(pdf.with_suffix(".synctex.gz"))
+    return PagesRecord() if key is None else _read_pages(key)
+
+
+def _pages_left(record: PagesRecord, spelled: Iterable[str]) -> dict[int, PageShipped]:
+    """The pages of `record` that left while TeX was reading the file its build knows by the names `spelled`, by number.
+    None of them for a name of the file that differs from every one of `spelled` in more than dots and slashes."""
+    own = {os.path.normpath(name) for name in spelled}
+    return {left.page: left for left in record.shipped if os.path.normpath(left.name) in own}
+
+
+def _lines_with_text(now: Sequence[str], lines: range, own: Container[int], shift: int) -> list[int]:
+    """The lines of the build, `shift` after those of `now`, that hold text beside a comment, but for the environments'
+    own (own); none where they are more than FORWARD_LINES_MAX, which are not paid for."""
+    held = [i + shift for i in lines if i not in own and strip_comment(now[i - 1]).strip()]
+    return held if len(held) <= FORWARD_LINES_MAX else []
+
+
+def _recorded_lines(record: PagesRecord, spelled: Iterable[str]) -> Sequence[int]:
+    """The lines of the file its build knows by the names `spelled` that a record names, in order; none where the record
+    holds nothing of it."""
+    own = {os.path.normpath(name) for name in spelled}
+    return sorted({line for name, lines in record.lines.items() if os.path.normpath(name) in own for line in lines})
+
+
+def _lines_that_print(asked: Sequence[int], lines: Sequence[str], recorded: Sequence[int], last: int) -> list[int]:
+    """The lines to ask for where the lines `asked` of `lines` print: each of the lines `recorded` itself, and for any
+    other the next of these. TeX reads the rows of an align, and all that a macro is given, to the end before it prints
+    them, and records that line; `synctex view` answers such a line with what is nearest, often the paragraph above. A line
+    whose text stands past `last`, the end of the range, is left out where a line that was not asked prints there too:
+    that box holds more than the range. All of them where nothing is recorded, which says nothing of any line."""
+
+    def prints(line: int) -> bool:
+        """Whether a line may put ink on the page: it holds more than an end of an environment and a declaration."""
+        return not is_bare(lines[line - 1]) and not sets_no_ink(strip_comment(lines[line - 1]))
+
+    if not recorded:
+        return list(asked)
+    own = set(asked)
+    out: set[int] = set()
+    for line in asked:
+        at = bisect_left(recorded, line)
+        if at == len(recorded) or recorded[at] in out:
+            continue
+        stands, above = recorded[at], recorded[at - 1] if at else 0
+        if stands == line or (
+            prints(line)
+            and (
+                stands <= last
+                or not any(n not in own and prints(n) for n in range(above + 1, min(stands, len(lines)) + 1))
+            )
+        ):
+            out.add(stands)
+    return sorted(out)
+
+
 def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, float] | None:
     """The (width, height) in points of page `page` (1-based) of a build, or None when the page list has no usable
     size for it: a page number beyond the pages that build left (a .synctex.gz older than the page images), or one the
@@ -404,9 +541,10 @@ def _page_size(pages: Sequence[tuple[float, float]], page: int) -> tuple[float, 
     return (page_w, page_h) if page_w > 0 and page_h > 0 else None
 
 
-def _only_arguments(text: str, start: int) -> bool:
-    """True when text[start:] is nothing but whitespace and balanced {...} and [...] groups: the arguments of an
-    environment's \\begin, such as {@{}lcc@{}}, {p{3cm}c}, [htbp] or [t]{0.45\\textwidth}.
+def _after_arguments(text: str, start: int) -> int:
+    """Where the arguments of an environment's \\begin that ends at text[start] end: past the whitespace and the balanced
+    {...} and [...] groups there, such as {@{}lcc@{}}, {p{3cm}c}, [htbp] or [t]{0.45\\textwidth}. A group that does not
+    close is no argument, and the end is before it.
 
     A depth counter and not a pattern: a column spec nests braces to any depth (p{\\dimexpr\\linewidth-2cm}), and a
     pattern with a fixed number of levels would pass today's specs and fail on the next. A [...] group closes at the
@@ -417,7 +555,8 @@ def _only_arguments(text: str, start: int) -> bool:
             i += 1
             continue
         if text[i] not in "{[":
-            return False
+            return i
+        opened = i
         closer = "}" if text[i] == "{" else "]"
         depth = 0  # braces open inside the group
         i += 1
@@ -433,12 +572,12 @@ def _only_arguments(text: str, start: int) -> bool:
             elif ch == closer and not depth:
                 break
             elif ch == "}":
-                return False  # a stray } inside a [...] group
+                return opened  # a stray } inside a [...] group
             i += 1
         else:
-            return False  # the group never closed
+            return opened  # the group never closed
         i += 1
-    return True
+    return n
 
 
 def environment_delimiters(now: Sequence[str], lo: int, hi: int) -> frozenset[int]:
@@ -454,10 +593,11 @@ def environment_delimiters(now: Sequence[str], lo: int, hi: int) -> frozenset[in
     no such list. A one-line environment is not a pair of delimiters - its one line carries the content - and a range
     that opens one environment and closes another, or only one end, has no pair to drop.
 
-    Each of the two lines is dropped only when it is the delimiter and nothing else: \\begin{X} followed by at most its
-    own [optional] and {mandatory} arguments, \\end{X} alone. A line that also carries ink (a tabular's header row
-    after its \\begin, a last row before its \\end) has a box of its own, so asking it is right and dropping it would
-    leave the mark short of the range's ink."""
+    Each of the two lines is dropped only when it puts no ink on the page: \\begin{X} followed by at most its own
+    [optional] and {mandatory} arguments, \\end{X} alone, and either beside commands that print nothing (sets_no_ink:
+    \\begin{figure}[t]\\centering, \\label{fig:a}\\end{figure}), which have no box either. A line that also carries ink (a
+    tabular's header row after its \\begin, a last row before its \\end) has a box of its own, so asking it is right and
+    dropping it would leave the mark short of the range's ink."""
     if lo >= hi:
         return frozenset()
     top = strip_comment(now[lo - 1]).strip()
@@ -472,9 +612,9 @@ def environment_delimiters(now: Sequence[str], lo: int, hi: int) -> frozenset[in
     if opens.group(2).strip() != closes.group(2).strip():
         return frozenset()
     own: set[int] = set()
-    if _only_arguments(top, opens.end()):
+    if sets_no_ink(top[_after_arguments(top, opens.end()) :]):
         own.add(lo)
-    if closes.start() == 0 and closes.end() == len(bottom):
+    if closes.end() == len(bottom) and sets_no_ink(bottom[: closes.start()]):
         own.add(hi)
     return frozenset(own)
 
@@ -502,7 +642,7 @@ def boxes_for_range(
     name SyncTeX selects the file by (build_copy_name), `pages` every page of that build as (width, height) in points
     with page 1 first, `limit` the most pieces a mark may have, `view` an already-read answer for a line (LineBoxes;
     synctex_view itself when None), and `into_build` the reading of a range back into `built` with that file's line
-    diff already read (mapping.built_ranges of these same two line lists; mapping.built_range, which reads the diff
+    diff already read (mark_boxes.built_ranges of these same two line lists; mark_boxes.built_range, which reads the diff
     for each range asked, when None).
 
     Each page is measured by its own size: the body-box filter against that page's height, the joining and the clip
@@ -511,14 +651,15 @@ def boxes_for_range(
     such a page in the wrong place and clip it to the first page's box - and would answer a pick (which knows the
     page dragged on) and a snippet (which knows no page) different fractions for the same lines. Upright pages share
     the range's leading. A range with a turned page measures padding per page and frame, so differing coordinate
-    origins never become line spacing. The piece count is the whole answer's, checked
+    origins never become line spacing. That padding joins the range's lines; a piece grows by no more than half the blank
+    between the lines of its own page (page_pad). The piece count is the whole answer's, checked
     after the pages are joined, so a range that crosses a page cannot answer twice the limit; the pieces come page by
-    page in ascending order, so the (page, y, x) order mapping.merge_boxes gives inside a page is the order of the
+    page in ascending order, so the (page, y, x) order mark_boxes.merge_boxes gives inside a page is the order of the
     answer, and the first piece is still the topmost piece of the earliest page.
 
     The range is one the agent receives - a pick's default level, a rung of the ladder - not SyncTeX's own narrower
     range, and the text path has none at all. So it is read back into the lines that build read
-    (mapping.built_range) before SyncTeX is asked, and a range that no longer stands whole in those lines gets no
+    (mark_boxes.built_range) before SyncTeX is asked, and a range that no longer stands whole in those lines gets no
     mark: half a range's boxes passed off as the range's would place the mark on text the pin does not hold. A build
     that kept no record (made by an older Limn) leaves the numbers as they are, which is what SyncTeX's own answer
     already stands for.
@@ -533,7 +674,17 @@ def boxes_for_range(
     line - and are the evidence of what is the range's own: a bare \\item line answers only the item above it. Only
     the boxes a mark draws (line_boxes) are weighed, so a box of no height in the page's margin is no such evidence. The
     text above is chosen in the lines the build read, as the range's own are, so the answer stays a function of the
-    range in those lines - what builds.artifacts.RangeBoxCache keys it by - and it costs one call more.
+    range in those lines - what builds.mark_store.RangeBoxCache keys it by - and it costs one call more.
+
+    A line that answers a page which had left before TeX read it does not print there, and that page's boxes are taken out
+    of its answer (_pages_left). TeX tags what it makes as a page leaves - the sheet, the head and the foot, in LuaTeX a
+    kern inside each printed line - with the line it is reading then, and that is often the first line of the text the
+    next page starts with: `synctex view` answers that line with the foot of the page before it, or with the whole of
+    that page. Without a SyncTeX file beside the PDF every answer is kept. A box of a line that is recorded at its right
+    edge is cut there (without_mirror).
+
+    A line that no record names is not asked itself (_lines_that_print): what a row of an align or a table inside another command
+    prints is recorded at the line that ends it. A range without that line has no mark of its own.
 
     A line with no text once its comment is stripped is skipped, which is correctness and not thrift: `synctex view`
     answers a blank line through its ancestor search, and measured on a two-column 10 pt A4 document a blank line
@@ -556,28 +707,47 @@ def boxes_for_range(
         return ()
     shift = in_build[0] - lo  # built_range answers a range of the same length, so one shift places every line of it
     own = environment_delimiters(now, lo, hi)
-    asked = [i + shift for i in range(lo, hi + 1) if i not in own and strip_comment(now[i - 1]).strip()]
-    if not asked or len(asked) > FORWARD_LINES_MAX:
+    asked = _lines_with_text(now, range(lo, hi + 1), own, shift)
+    if not asked:
         return ()
-    above = text_above_item(now if built is None else built, asked[0])
+    record = pages_record(pdf)
+    lines = now if built is None else built
+    asked = _lines_that_print(asked, lines, _recorded_lines(record, (tex, *names)), hi + shift)
+    if not asked:
+        return ()
+    above = text_above_item(lines, asked[0])
     line_count = len(asked) + int(above is not None)
     aliases = tuple(dict.fromkeys(name for name in names if name != tex))
     if line_count * len(aliases) > FORWARD_EXTRA_ATTEMPTS:
         aliases = ()
     read = synctex_view if view is None else view
+    left = _pages_left(record, (tex, *names))
+
+    def gone(page: int, line: int) -> bool:
+        """Whether `page` had left before any text of `line` could be set on it."""
+        at = left.get(page)
+        return at is not None and (line > at.line or (line == at.line and not at.holds_line))
 
     def occurrences(line: int) -> list[Box]:
-        """The full canonical result, plus each distinct box contributed by affordable alias queries."""
+        """The full canonical result, plus each distinct box contributed by affordable alias queries, each where it
+        stands on the page (without_mirror)."""
         rows = read(pdf, tex, line)
-        if not aliases:
-            return rows
-        distinct = dict.fromkeys(rows)
-        for alias in aliases:
-            distinct.update(dict.fromkeys(read(pdf, alias, line)))
-        return list(distinct)
+        if aliases:
+            distinct = dict.fromkeys(rows)
+            for alias in aliases:
+                distinct.update(dict.fromkeys(read(pdf, alias, line)))
+            rows = list(distinct)
+        return [without_mirror(row, record.from_right.get(row[0], ())) for row in rows]
 
-    first = occurrences(asked[0])
-    rest = [row for line in asked[1:] for row in occurrences(line)]
+    answers = each(occurrences, asked)
+    # A line that has no box is answered with the next line's (an \appendix over its first \section): it stands there.
+    stands = list(asked)
+    for k in range(len(asked) - 2, -1, -1):
+        if answers[k] == answers[k + 1]:
+            stands[k] = stands[k + 1]
+    printed = [[row for row in rows if not gone(row[0], line)] for line, rows in zip(stands, answers, strict=True)]
+    first = printed[0]
+    rest = [row for rows in printed[1:] for row in rows]
     # A page the build has no usable size for is left out: its boxes cannot become fractions of anything.
     sizes = {row[0]: size for row in [*first, *rest] if (size := _page_size(pages, row[0])) is not None}
     turned = {p: rendered_turn(geometry, p, size) for p, size in sizes.items()} if geometry is not None else {}
@@ -610,7 +780,8 @@ def boxes_for_range(
         for p in sorted(by_page):
             page_w, page_h = sizes[p]
             here = by_page[p]
-            for _, x, y, w, h in merge_boxes(here, pad, page_w, page_h, len(here)):
+            grow = page_pad(pad, record.line_gaps.get(p))
+            for _, x, y, w, h in merge_boxes(here, pad, page_w, page_h, len(here), grow=grow):
                 upright.append((p, (x / page_w, y / page_h, w / page_w, h / page_h)))
         return () if len(upright) > piece_limit else tuple(upright)
 
@@ -639,12 +810,16 @@ def boxes_for_range(
             )
         ):
             continue
-        kept.setdefault((p, plane), []).append((p, x + plane.dx, y + plane.dy, w, h))
+        x, y = x + plane.dx, y + plane.dy
+        # A line the CropBox cuts off is on no part of the displayed page.
+        if x < plane.width and x + w > 0 and y < plane.height and y + h > 0:
+            kept.setdefault((p, plane), []).append((p, x, y, w, h))
     pieces: list[MarkPiece] = []
     for (page, plane), here in kept.items():
         pad = range_pad(here)
         page_w, page_h = sizes[page]
-        for _, x, y, w, h in merge_boxes(here, pad, plane.width, plane.height, len(here)):
+        grow = page_pad(pad, record.line_gaps.get(page))
+        for _, x, y, w, h in merge_boxes(here, pad, plane.width, plane.height, len(here), grow=grow):
             x, y, w, h = plane.display((x, y, w, h))
             pieces.append((page, (x / page_w, y / page_h, w / page_w, h / page_h)))
     pieces.sort(key=lambda piece: (piece[0], piece[1][1], piece[1][0]))
@@ -664,6 +839,81 @@ class PageWord:
     right: float
     bottom: float
     text: str
+
+
+CJK_FIRST = "\u2e80"  # the first of the Chinese, Japanese and Korean letters and signs
+
+
+def printed_words(report: str) -> tuple[PageWord, ...]:
+    """The words of `pdftotext -bbox`'s report, in its order. A TeX without the outlines of its T1 fonts makes fonts of
+    bitmaps, whose PDF names a letter by its place in the font alone, and pdftotext answers that place: "first" as U+001C
+    and "rst". No text on a page has such a character by right, so each is read as the letters that stand there. Words
+    read from right to left are answered as they are read, and in that order (right_to_left). Letters set one under the
+    other, as Japanese is, are words of one letter to pdftotext: those up to a stop are answered as one."""
+    words = tuple(
+        PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]).translate(_PLACED))
+        for m in WORD_BOX_RE.finditer(report)
+    )
+    return _read_leftwards(words) if has_leftward(report) else _read_down(words)
+
+
+def _read_down(words: tuple[PageWord, ...]) -> tuple[PageWord, ...]:
+    """The words of a page, with the Chinese, Japanese and Korean letters that follow each other down a column put together
+    up to the next sign. Letters of two rows do not reach over each other as those of a column do."""
+    out: list[PageWord] = []
+    before: PageWord | None = None  # the letter above, where the last of `out` goes on
+    for word in words:
+        single = len(word.text) == 1 and word.text >= CJK_FIRST
+        if single and before is not None and abs(word.left - before.left) < 1 and before.top < word.top < before.bottom:
+            above = out[-1]
+            out[-1] = PageWord(above.left, above.top, above.right, word.bottom, above.text + word.text)
+        else:
+            out.append(word)
+        before = word if single and word.text.isalnum() else None
+    return tuple(out)
+
+
+def _read_leftwards(words: Sequence[PageWord]) -> tuple[PageWord, ...]:
+    """The words of a page that has some read from right to left, whole and in the order they are read."""
+    whole = [
+        PageWord(
+            words[pieces[0]].left,
+            min(words[at].top for at in pieces),
+            max(words[at].right for at in pieces),
+            max(words[at].bottom for at in pieces),
+            as_read("".join(words[at].text for at in pieces)),
+        )
+        for pieces in pieces_joined(words)
+    ]
+    return tuple(whole[at] for at in in_reading_order(whole))
+
+
+def shown_words(words: tuple[PageWord, ...], turned: TurnedPage | None) -> tuple[PageWord, ...]:
+    """The words of the whole paper, as pdftotext places them, put on the page as displayed (turned, as rendered_turn
+    answers it): moved by what is cut off, those wholly in a part cut off left out. A word the edge cuts stays whole."""
+    if turned is None:
+        return words
+    left, top = turned.cut
+    width, height = turned.shown_size
+    moved = (PageWord(w.left - left, w.top - top, w.right - left, w.bottom - top, w.text) for w in words)
+    return tuple(w for w in moved if w.left < width and w.right > 0 and w.top < height and w.bottom > 0)
+
+
+def displayed_words(
+    pdf: Path, pages: Sequence[tuple[float, float]], geometry_cache: PageGeometryCache
+) -> list[tuple[PageWord, ...]]:
+    """The words of every page of pdf as the page is displayed, read by one pdftotext; empty when it fails."""
+    try:
+        run = run_text_tool(["pdftotext", "-bbox", str(pdf), "-"], DOCUMENT_WORDS_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return []
+    if run.returncode != 0:
+        return []
+    turns = geometry_cache.read(pdf)
+    return [
+        shown_words(printed_words(page), rendered_turn(turns, number, size))
+        for number, (page, size) in enumerate(zip(run.stdout.split("<page ")[1:], pages, strict=False), 1)
+    ]
 
 
 def touched_text(words: Sequence[PageWord], x0: float, y0: float, x1: float, y1: float) -> str:
@@ -702,24 +952,39 @@ def held_words(
     SyncTeX has them: in a frame whose lines of text are level."""
     if turned is not None:
         x0, y0, x1, y1 = turned.source_rect(x0, y0, x1, y1)
-        words = [PageWord(*turned.source_rect(w.left, w.top, w.right, w.bottom), w.text) for w in words]
+    words = level_words(words, turned)
     return [w for w in words if w.left < x1 and x0 < w.right and y0 <= (w.top + w.bottom) / 2 <= y1]
 
 
+def level_words(words: Sequence[PageWord], turned: TurnedPage | None) -> Sequence[PageWord]:
+    """The words of a page as displayed, put where SyncTeX has them: the same but on a turned page."""
+    if turned is None:
+        return words
+    return [PageWord(*turned.source_rect(w.left, w.top, w.right, w.bottom), w.text) for w in words]
+
+
 def named_lines(
-    pdf: Path, page: int, answers: PointAnswers, name: str, lines: Mapping[int, str], held: Sequence[PageWord]
+    pdf: Path,
+    page: int,
+    answers: PointAnswers,
+    name: str,
+    lines: Mapping[int, str],
+    held: Sequence[PageWord],
+    ranged: tuple[int, int] | None = None,
 ) -> set[int]:
     """The lines of the input file name that SyncTeX names for what a box prints, empty when it does not say what the
     box begins or ends on; answers is what it answered at each of the box's points (by_synctex), lines the file's lines
-    in the range those give, by number, and held the words the box holds (held_words).
+    by number, held the words the box holds (held_words), and ranged the range the points give, whose pictures are read
+    (first and last line; None for all of lines).
 
     A point tells when it is level with a held word and between the outermost of those at that height: SyncTeX names
     white space for the text or the display on one side of it, not for what the box is around. SyncTeX is asked at the
     middle of the box's highest and lowest word as well, where no point level with them told, so a short line at the
     edge of the box tells too. The points of a wide box are far apart and miss a narrow table beside another, so it is
-    asked at the middle of the first and the last word from the left as well, where no point as far out told. A line
-    that sets nothing (sets_nothing) tells nothing there: SyncTeX names the side of a display by its \\begin line or the
-    blank line below it too.
+    asked at the middle of the first and the last word from the left as well, where no point as far out told. So it is
+    at the first word of the highest row and the last of the lowest, where the text the box holds begins and ends: a
+    paragraph of the box may print one word there, between its points. A line that sets nothing (sets_nothing) tells
+    nothing at these words: SyncTeX names the side of a display by its \\begin line or the blank line below it too.
 
     A picture may print no word. SyncTeX names a line that draws it (drawing_lines) for the white space around it as
     well, beside a display next to it and in the gap between the two. So a point named so tells only where the box goes
@@ -737,8 +1002,9 @@ def named_lines(
     blank = synctex_edit(pdf, page, 0.0, 0.0)
     hits = {at: hit for at, hit in answers.items() if hit is not None and hit != blank}
     told = {at: hit for at, hit in hits.items() if _in_print(*at, held)}
-    edges = [w for w in held if not w.text.isdigit()] or held
-    for word in (min(edges, key=lambda w: w.top), max(edges, key=lambda w: w.bottom)):
+    edges = _edge_words(held)
+    highest, lowest = _highest_and_lowest(edges)
+    for word in (highest, lowest):
         if not any(word.top <= y <= word.bottom for _, y in told):
             at, hit = _at_middle(pdf, page, word)
             if hit is None or hit == blank:
@@ -747,11 +1013,51 @@ def named_lines(
     first, last = min(edges, key=lambda w: w.left), max(edges, key=lambda w: w.right)
     missed = [first] if all(x > first.right for x, _ in told) else []
     missed += [last] if all(x < last.left for x, _ in told) else []
-    for at, hit in [_at_middle(pdf, page, word) for word in missed]:
+    ends = min(_level(edges, highest), key=lambda w: w.left), max(_level(edges, lowest), key=lambda w: w.right)
+    missed += [w for w in ends if not any(w.left <= x <= w.right and w.top <= y <= w.bottom for x, y in told)]
+    for at, hit in each(lambda word: _at_middle(pdf, page, word), list(dict.fromkeys(missed))):
         if hit is not None and hit != blank and not sets_nothing(lines.get(hit[1], "")):
             told[at] = hit
-    into = _pictures([(y, line) for (_, y), (file, line) in hits.items() if file == name], drawing_lines(lines), edges)
+    near = lines if ranged is None else {n: lines[n] for n in range(ranged[0], ranged[1] + 1) if n in lines}
+    into = _pictures([(y, line) for (_, y), (file, line) in hits.items() if file == name], drawing_lines(near), edges)
     return {line for file, line in told.values() if file == name} | into
+
+
+def lines_apart(
+    pdf: Path,
+    page: int,
+    answers: PointAnswers,
+    name: str,
+    ranged: tuple[int, int],
+    held: Callable[[], Sequence[PageWord]],
+) -> list[int]:
+    """The lines of the input file name, in order, that a box's points name in its print far from ranged, the first and
+    last line of its range: farther than LINE_GAP, the other column of the page or a float's text. A point in white
+    space tells nothing, and neither does the line of the page's blank places (named_lines). held reads the words the box
+    holds; it is asked, and SyncTeX for the blank places, only when a point is so far off."""
+    first, last = ranged[0] - LINE_GAP, ranged[1] + LINE_GAP
+    far = {at: hit for at, hit in answers.items() if hit and hit[0] == name and not first <= hit[1] <= last}
+    if not far:
+        return []
+    words = held()
+    told = {hit for at, hit in far.items() if _in_print(*at, words)}
+    return sorted(line for _, line in told - {synctex_edit(pdf, page, 0.0, 0.0)}) if told else []
+
+
+def _edge_words(held: Sequence[PageWord]) -> Sequence[PageWord]:
+    """The words of a box (held) that may stand at its edges: those of digits alone, a page's number, only when it holds
+    no other."""
+    return [w for w in held if not w.text.isdigit()] or held
+
+
+def _highest_and_lowest(words: Sequence[PageWord]) -> tuple[PageWord, PageWord]:
+    """The word that reaches highest on the page and the one that reaches lowest, of one or more."""
+    return min(words, key=lambda w: w.top), max(words, key=lambda w: w.bottom)
+
+
+def _level(words: Sequence[PageWord], beside: PageWord) -> list[PageWord]:
+    """The words printed in the row of beside, one of them: those whose middle is level with it."""
+    return [w for w in words if beside.top <= (w.top + w.bottom) / 2 <= beside.bottom]
 
 
 def _pictures(hits: Collection[tuple[float, int]], pictures: Collection[int], words: Sequence[PageWord]) -> set[int]:
@@ -777,19 +1083,26 @@ def _in_print(x: float, y: float, words: Sequence[PageWord]) -> bool:
 
 @dataclass
 class PageWordsCache:
-    """The words of one run's last 16 pages read, each page of each PDF version (_pdf_key) its own entry. A point of
+    """The words of one run's last 16 pages read, each page of each PDF version (file_version) its own entry, as they stand
+    on the whole paper. A point of
     GET /api/pair-place is traced at up to nine probe points of one page, and each probe that prints nothing reads the
     page's words: without the cache, nine starts of pdftotext on the whole page (#612)."""
 
-    _entries: dict[tuple[_PdfKey, int], tuple[PageWord, ...]] = field(default_factory=dict)
+    _entries: dict[tuple[FileVersion, int], tuple[PageWord, ...]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def read(self, pdf: Path, page: int) -> tuple[PageWord, ...]:
-        """page's words in pdftotext's order: kept ones, else read with `pdftotext -bbox` (15 s). A read that times
+    def read(self, pdf: Path, page: int, turned: TurnedPage | None) -> tuple[PageWord, ...]:
+        """The words of page as it is displayed (shown_words; turned as rendered_turn answers it, so None only for a page
+        that is neither turned nor cropped), in pdftotext's order. pdftotext measures the whole paper:
+        its -cropbox is missing before Poppler 21.03, and cuts a word at the edge of the crop."""
+        return shown_words(self._on_paper(pdf, page), turned)
+
+    def _on_paper(self, pdf: Path, page: int) -> tuple[PageWord, ...]:
+        """page's words on the whole paper: kept ones, else read with `pdftotext -bbox` (15 s). A read that times
         out, finds no pdftotext or exits with a failure answers what it printed (no words when it printed nothing)
         and is not kept, nor is one whose PDF was replaced while it ran or cannot be stat'ed. The tool runs outside the
         lock, so another page is not kept waiting; two threads reading one page at once both run it."""
-        key = _pdf_key(pdf)
+        key = file_version(pdf)
         if key is not None:
             with self._lock:
                 kept = self._entries.get((key, page))
@@ -802,11 +1115,8 @@ class PageWordsCache:
             )
         except (subprocess.TimeoutExpired, FileNotFoundError):
             return ()
-        words = tuple(
-            PageWord(float(m[1]), float(m[2]), float(m[3]), float(m[4]), html.unescape(m[5]))
-            for m in WORD_BOX_RE.finditer(run.stdout)
-        )
-        if key is not None and run.returncode == 0 and _pdf_key(pdf) == key:
+        words = printed_words(run.stdout)
+        if key is not None and run.returncode == 0 and file_version(pdf) == key:
             with self._lock:
                 self._entries[key, page] = words
                 if len(self._entries) > 16:
@@ -814,20 +1124,44 @@ class PageWordsCache:
         return words
 
 
-def region_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float, words: PageWordsCache) -> str:
+# The end of a line that holds one Chinese, Japanese or Korean letter, before another such line: text set down a column.
+_SET_DOWN = re.compile(r"(?m)(?<=^[\u2e80-\uffff])\n+(?=[\u2e80-\uffff]$)")
+
+
+def region_text(
+    pdf: Path,
+    page: int,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    words: PageWordsCache,
+    turned: TurnedPage | None = None,
+) -> str:
     """The characters printed inside the selection rectangle, "" when pdftotext is missing or times out (15 s).
+
+    The rectangle is on the page as displayed. pdftotext measures its crop on the whole paper, so on a page with a
+    smaller CropBox the crop is moved by what is cut off (turned, as rendered_turn answers it).
 
     pdftotext's crop takes a word only when the word's lower part lies inside the rectangle, so a drag along a line of
     text, a few points high, or one over the top of a line, gets nothing: 8 pt over the top of a 9.3 pt word gave "". Such
     a drag touches the words all the same, so it reads the words it touches (touched_text), from the page's words as
     words keeps them. A rectangle with no width and no height - a point, as GET /api/pair-place asks - is not cropped:
     the crop of its one-point square gives a letter at most, the one whose foot is in it, and the point reads the word
-    it lies in (#612)."""
+    it lies in (#612).
+
+    Where text is read from right to left the crop leaves out the space beside a Latin word and puts a full stop on the
+    other side of it, so the words the rectangle holds are answered as they are read (printed_words). Text set down a
+    column comes with each letter on a line of its own and is put together."""
     if x1 > x0 or y1 > y0:
-        cropped = cropped_text(pdf, page, x0, y0, x1, y1).strip()
+        left, top = (0, 0) if turned is None else turned.cut
+        cropped = cropped_text(pdf, page, x0 + left, y0 + top, x1 + left, y1 + top).strip()
+        if has_leftward(cropped):
+            held = held_words(words.read(pdf, page, turned), x0, y0, x1, y1, turned)
+            return " ".join(word.text for word in held) or plain(cropped)
         if cropped:
-            return cropped
-    return touched_text(words.read(pdf, page), x0, y0, x1, y1)
+            return _SET_DOWN.sub("", cropped.translate(_PLACED))
+    return touched_text(words.read(pdf, page, turned), x0, y0, x1, y1)
 
 
 def cropped_text(pdf: Path, page: int, x0: float, y0: float, x1: float, y1: float) -> str:

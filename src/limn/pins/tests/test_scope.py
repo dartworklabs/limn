@@ -1,7 +1,7 @@
 """Pin revision projections and revision scoping on their own.
 
-Every revision route runs end to end through the handler in test_revisions.py. Here: limn.revisions.scope stays pure (no file,
-process, clock or HTTP import), neither module reads the server's globals or imports server.py or the HTTP layer,
+Every revision route runs end to end through the handler in test_revisions.py. Here: limn.revisions.scope, and the values
+and rows that it and the services share, stay pure (no file, process, clock or HTTP import), neither module reads the server's globals or imports server.py or the HTTP layer,
 and a refusal is a returned value of the ScopeRefusal set. The classes after them are the attribution rules of
 pin-scoped [View changes] (v0.3, issue #9, docs/adr/0005-pin-scoped-changes.md): git's -U0 output read into blocks,
 which blocks of a commit belong to a pin (recorded changes, else the pin's range mapped through the commit), the
@@ -23,11 +23,12 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from limn.pins.location.mapping import anchor_of
+from limn.pins.location.line_anchors import anchor_of
 from limn.pins.revision import revision_pin, valid_changes
-from limn.revisions import core as revisions, scope as scoping
+from limn.revisions import refusal_values, scope as scoping
 from limn.revisions.answer import SCOPE_REJECTIONS, scope_http_error
-from limn.revisions.core import matching_pin_changes, ref_commit
+from limn.revisions.close_ref_service import ref_commit
+from limn.revisions.commit_scope import matching_pin_changes
 
 from helpers import extract_js_fn, run_node
 from helpers_access import REPO_NEW as NEW, REPO_OLD as OLD
@@ -39,6 +40,8 @@ PURE_IMPORTS = {
     "collections.abc",
     "dataclasses",
     "typing",
+    "limn.platform.text",  # how lines are counted: text in, lines out
+    "limn.revisions.refusal_values",  # why a request has no answer: values only; itself checked below
     "limn.revisions.needs",  # the slice's own Protocols for the injected pin facts; itself checked below
 }
 NEEDS_IMPORTS = {"collections.abc", "pathlib", "typing"}  # declarations only: no feature, no effect
@@ -64,13 +67,29 @@ class Boundaries(unittest.TestCase):
         declarations of what it needs supplied (needs.py)."""
         self.assertLessEqual(imports_of(PKG / "revisions/scope.py"), PURE_IMPORTS)
         self.assertLessEqual(imports_of(PKG / "revisions/needs.py"), NEEDS_IMPORTS)
+        self.assertLessEqual(imports_of(PKG / "revisions/refusal_values.py"), PURE_IMPORTS)
+        self.assertLessEqual(imports_of(PKG / "revisions/history_parse.py"), PURE_IMPORTS)
 
     def test_neither_module_reads_server_globals(self):
         """The document and the instance's settings arrive as arguments (R5): no C., no cur_doc()."""
         for name in (
             "pins/revision.py",
             "revisions/scope.py",
-            "revisions/core.py",
+            "revisions/refusal_values.py",
+            "revisions/history_parse.py",
+            "revisions/git_service.py",
+            "revisions/pathspec_service.py",
+            "revisions/window_service.py",
+            "revisions/history_access_service.py",
+            "revisions/range_service.py",
+            "revisions/close_ref_service.py",
+            "revisions/source_service.py",
+            "revisions/comparison.py",
+            "revisions/context.py",
+            "revisions/commit_scope.py",
+            "revisions/paragraph_compare.py",
+            "revisions/source_diff.py",
+            "revisions/comparison_spec.py",
             "revisions/execution.py",
             "revisions/jobs.py",
             "runtime/documents.py",
@@ -89,13 +108,31 @@ class Boundaries(unittest.TestCase):
                     self.assertNotIn(name, source)
 
     def test_revisions_loads_without_server_or_the_http_layer(self):
-        """The revision core answers with values; the HTTP layer imports it, never the other way round."""
-        for name in ("core.py", "execution.py", "jobs.py"):
+        """The revision modules answer with values; the HTTP layer imports it, never the other way round."""
+        for name in (
+            "refusal_values.py",
+            "history_parse.py",
+            "git_service.py",
+            "pathspec_service.py",
+            "window_service.py",
+            "history_access_service.py",
+            "range_service.py",
+            "close_ref_service.py",
+            "source_service.py",
+            "comparison.py",
+            "context.py",
+            "commit_scope.py",
+            "paragraph_compare.py",
+            "source_diff.py",
+            "comparison_spec.py",
+            "execution.py",
+            "jobs.py",
+        ):
             with self.subTest(module=name):
                 self.assertFalse(
                     {n for n in imports_of(PKG / "revisions" / name) if n.startswith("limn.web") or n == "limn.server"}
                 )
-        code = "import sys, limn.revisions.core; print(sorted(m for m in sys.modules if m.startswith('limn.web') or 'server' in m))"
+        code = "import sys, limn.revisions.jobs, limn.revisions.source_diff, limn.revisions.source_service; print(sorted(m for m in sys.modules if m.startswith('limn.web') or 'server' in m))"
         r = subprocess.run(
             [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False, cwd=str(PKG.parent)
         )
@@ -139,7 +176,7 @@ class Refusals(unittest.TestCase):
         )
         for k in kinds:
             self.assertEqual(k(), k())
-        self.assertIn(scoping.PinNotInDoc, typing.get_args(revisions.DiffRefusal))
+        self.assertIn(refusal_values.PinNotInDoc, typing.get_args(refusal_values.DiffRefusal))
 
     def test_plan_refuses_with_values(self):
         """plan_scope_writes returns its refusal instead of raising: nothing to read, or a path that could escape."""
@@ -231,6 +268,13 @@ class Attribution(unittest.TestCase):
         # and a pin that was re-synced to the new side (line 12) lands on the same hunk
         self.assertEqual(self.blocks_for(anchored(12, 12, text=NEW)), ("inferred", [B_BLK]))
 
+    def test_a_range_ends_where_its_last_line_stands_now(self):
+        """Lines put into the range push its end down, so a change behind them is the pin's as well."""
+        old = "a\nThe first line of the pin.\nkept\nx = 1\nThe last line of the pin.\nb\n"
+        new = old.replace("kept\n", "one\ntwo\nthree\nkept\n").replace("x = 1", "x = 2")
+        self.files = [fc(old, new, b"@@ -2,0 +3,3 @@\n+one\n+two\n+three\n@@ -4 +7 @@\n-x = 1\n+x = 2\n")]
+        self.assertEqual(self.blocks_for(anchored(2, 5, text=old)), ("inferred", [(2, 0, 2, 3), (3, 1, 6, 1)]))
+
     def test_a_generic_anchor_is_placed_on_the_side_nearer_the_recorded_line(self):
         """Real-state incident: a generic anchor (\begin{equation}) must be placed by distance, not new-side-first."""
         # "\begin{equation}" is found on both sides. The pin kept old-side lines (closed before the server's checkout
@@ -243,16 +287,45 @@ class Attribution(unittest.TestCase):
         # recorded on the new side instead (line 13), the same anchor lands on the new side
         self.assertEqual(self.blocks_for(dict(pin, lo=13, hi=15)), ("inferred", [(8, 1, 13, 1)]))
 
-    def test_pin_lines_are_mapped_from_splitlines_to_git_numbering(self):
-        """Review finding: pins count lines with str.splitlines(), git with \n; a form feed must not shift attribution."""
-        # a form feed splits a line for str.splitlines() (how pins are numbered) but not for git: line 3 of the pin is
-        # git's line 2, and the change on git line 4 is the pin's line 5
-        old = "a\nb\x0cc\nd\ne\n"
-        new = "a\nb\x0cc\nd\nE\n"
+    def test_a_byte_order_mark_hides_no_anchor_on_the_first_line(self):
+        """A closed pin's text is the first line of a file with a byte order mark: the commit that rewrote it is the
+        pin's, whether its anchor was stored without the mark or, by an earlier release, with it."""
+        self.files = [fc("\ufeffTiny.\nb\nc\n", "\ufeffOther.\nb\nc\n", b"@@ -1 +1 @@\n-Tiny.\n+Other.\n")]
+        for mark in ("", "\ufeff"):
+            with self.subTest(stored=mark):
+                pin = anchored(3, 3, text="a\nb\nTiny.")
+                pin["anchor"].update(head=mark + "Tiny.", tail=mark + "Tiny.")
+                self.assertEqual(self.blocks_for(pin), ("inferred", [(0, 1, 0, 1)]))
+
+    def test_an_anchor_is_found_in_a_manuscript_of_before_utf8(self):
+        """The pin's text was read in the encoding of the file, and so is each side of the commit: the change to the end of
+        its line is the pin's, not the lines put in above it, where its number stands now."""
+        for text, encoding in (("東京の実験の結果を述べる" * 5, "cp932"), ("실험의 결과를 적는다 " * 5, "cp949")):
+            with self.subTest(encoding=encoding):
+                old = "a\nb\n%s first\nc\n" % text
+                change = fc(
+                    old,
+                    "n\nn\nn\n" + old.replace("first", "second"),
+                    b"@@ -0,0 +1,3 @@\n+n\n+n\n+n\n@@ -3 +6 @@\n-x\n+y\n",
+                )
+                sides = (
+                    tuple(line.decode("utf-8").encode(encoding) for line in side) for side in (change.old, change.new)
+                )
+                self.files = [change._replace(**dict(zip(("old", "new"), sides, strict=True)))]
+                self.assertEqual(self.blocks_for(anchored(3, 3, text=old)), ("inferred", [(2, 1, 5, 1)]))
+
+    def test_pin_lines_are_mapped_to_git_numbering(self):
+        """Review finding: a lone CR ends a pin's line and not git's; it must not shift attribution. A form feed ends
+        neither."""
+        # line 3 of the pin is git's line 2, and the change on git line 4 is the pin's line 5
+        old = "a\nb\rc\nd\ne\n"
+        new = "a\nb\rc\nd\nE\n"
         self.files = [fc(old, new, b"@@ -4 +4 @@\n-e\n+E\n")]
         self.assertEqual(self.blocks_for({"id": 1, "file": "/x", "lo": 5, "hi": 5}), ("inferred", [(3, 1, 3, 1)]))
         self.assertEqual(self.blocks_for({"id": 1, "file": "/x", "lo": 4, "hi": 4}), ("none", []))
-        self.assertEqual(self.blocks_for(anchored(5, 5, text=old.replace("\x0c", "\n"))), ("inferred", [(3, 1, 3, 1)]))
+        self.assertEqual(self.blocks_for(anchored(5, 5, text=old.replace("\r", "\n"))), ("inferred", [(3, 1, 3, 1)]))
+        self.files = [fc(old.replace("\r", "\x0c"), new.replace("\r", "\x0c"), b"@@ -4 +4 @@\n-e\n+E\n")]
+        self.assertEqual(self.blocks_for({"id": 1, "file": "/x", "lo": 4, "hi": 4}), ("inferred", [(3, 1, 3, 1)]))
 
     def test_raw_range_is_used_when_there_is_no_anchor(self):
         """Without an anchor the recorded range is read on the new side, or the old side for a stale pin."""
@@ -579,7 +652,7 @@ class ScopeDecisions(unittest.TestCase):
         row for every member of limn.revisions.scope.ScopeRefusal. The 404 gained its reason in 0.3.4 (every refusal names one,
         src/limn/web/tests/test_errors.py); its text is unchanged."""
         want = {
-            scoping.PinNotInDoc: (404, {"error": "이 문서의 핀이 아닙니다.", "reason": "pin_not_in_doc"}),
+            refusal_values.PinNotInDoc: (404, {"error": "이 문서의 핀이 아닙니다.", "reason": "pin_not_in_doc"}),
             scoping.ScopeUnreadable: (
                 422,
                 {"error": "이 핀의 변경만 골라 적용하지 못했습니다.", "reason": "scope_failed"},

@@ -3,20 +3,33 @@
 All external facts arrive as values; records preserve their field insertion order.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from posixpath import isabs
 from types import MappingProxyType
 from typing import NewType, TypeGuard
 
 from limn.pins.guard_rules import BaseRevision, StaleRevision, revision_conflict
-from limn.pins.model import Actor, Agent, DonePin, OpenPin, Person, Pin, Record, ReviewPin, ThreadEntry
+from limn.pins.model import (
+    Actor,
+    Agent,
+    DonePin,
+    OpenPin,
+    Person,
+    Pin,
+    Record,
+    ReviewPin,
+    ThreadEntry,
+    is_object,
+    state_of,
+)
 from limn.pins.thread import CLAIM_FIELDS, PinT, author, rev_after, round_marks, signature, thread_message, with_entry
+from limn.platform.text import is_text
 from limn.platform.values import is_int
 
 CloseId = NewType("CloseId", int)
 
-# What a reopen forgets: the last close and any review or confirmation of it.
+# What belongs to one close, with any review or confirmation of it: a reopen forgets it, and a close starts without it.
 CLOSE_FIELDS = ("close_reply", "close_ref", "changes", "changes_at", "review", "confirmed_by", "confirmed_at")
 
 
@@ -106,6 +119,16 @@ def confirm_review(pin: ReviewPin, by: Person, at: str) -> DonePin:
     return DonePin.from_record(record)
 
 
+def _changed_range(change: object) -> Record:
+    """A copy, which nobody can change, of one changed range: {file, lo, hi}, an absolute path and ordered positive
+    lines. ValueError for anything else."""
+    if is_object(change) and set(change) == {"file", "lo", "hi"}:
+        file, lo, hi = change["file"], change["lo"], change["hi"]
+        if isinstance(file, str) and isabs(file) and is_int(lo) and is_int(hi) and 1 <= lo <= hi:
+            return MappingProxyType(dict(change))
+    raise ValueError("changes must contain absolute files and ordered positive lines")
+
+
 @dataclass(frozen=True)
 class CloseRequest:
     """A close's reply, ref, changed ranges, review choice and optional observed pin revision.
@@ -122,29 +145,19 @@ class CloseRequest:
     base_rev: BaseRevision | None = None
 
     def __post_init__(self) -> None:
-        """Reject malformed local fields before a direct caller can save a broken close record."""
-        if self.reply is not None and not isinstance(self.reply, str):
+        """Reject malformed local fields before a direct caller can save a broken close record. changes is a tuple and
+        nothing like one, so that no range is added once they are checked."""
+        if self.reply is not None and not is_text(self.reply):
             raise ValueError("reply must be a string")
-        if self.ref is not None and not isinstance(self.ref, str):
+        if self.ref is not None and not is_text(self.ref):
             raise ValueError("ref must be a string")
-        if self.review is not None and not isinstance(self.review, bool):
+        if self.review not in (None, True, False):
             raise ValueError("review must be a boolean")
         if self.base_rev is not None and not is_int(self.base_rev):
             raise ValueError("base_rev must be an integer")
-        if not isinstance(self.changes, tuple):
+        if type(self.changes) is not tuple:
             raise ValueError("changes must be a tuple of ranges")
-        for change in self.changes:
-            if (
-                not isinstance(change, Mapping)
-                or set(change) != {"file", "lo", "hi"}
-                or not isinstance(change["file"], str)
-                or not isabs(change["file"])
-                or not is_int(change["lo"])
-                or not is_int(change["hi"])
-                or not 1 <= change["lo"] <= change["hi"]
-            ):
-                raise ValueError("changes must contain absolute files and ordered positive lines")
-        object.__setattr__(self, "changes", tuple(MappingProxyType(dict(change)) for change in self.changes))
+        object.__setattr__(self, "changes", tuple(_changed_range(change) for change in self.changes))
 
 
 @dataclass(frozen=True)
@@ -194,14 +207,17 @@ def decide_close(pin: Pin, by: Actor, at: str, request: CloseRequest) -> PinClos
 
 
 def evolve_close(pin: OpenPin, event: PinClosed) -> ReviewPin | DonePin:
-    """Apply a close only to an open pin; a second application is a caller defect.
+    """Apply a close only to a pin whose record is open (state_of); a second application is a caller defect.
 
     Records done_at, closed_by, reply/ref/changes when given, review when chosen, an ev=close thread entry, clears
-    the claim, and bumps rev. changes_at equals done_at, tying the changes to this close.
+    the claim, and bumps rev. changes_at equals done_at, tying the changes to this close. What an earlier close left on
+    the open record (CLOSE_FIELDS) goes: this close says nothing it was not told.
     """
-    if not isinstance(pin, OpenPin):
+    record = pin.record
+    if state_of(record) is not OpenPin:
         raise ValueError("a close event can only be applied to an open pin")
-    record = dict(pin.record)
+    for key in CLOSE_FIELDS + CLAIM_FIELDS:
+        record.pop(key, None)
     record["done"] = True
     record["done_at"] = event.at
     record["closed_by"] = signature(event.by)
@@ -218,55 +234,58 @@ def evolve_close(pin: OpenPin, event: PinClosed) -> ReviewPin | DonePin:
         pin.core.thread,
         thread_message(pin.core.thread, author(event.by), event.at, event.reply or "", ev="close", ref=event.ref),
     )
-    for key in CLAIM_FIELDS:
-        record.pop(key, None)
     record["rev"] = rev_after(pin.core.rev)
-    if record.get("review") is True:  # parse_pin()'s rule, done now true
-        return ReviewPin.from_record(record)
-    return DonePin.from_record(record)
+    return ReviewPin.from_record(record) if event.review else DonePin.from_record(record)
 
 
 @dataclass(frozen=True)
 class PinReopened:
-    """The fact that a pin was reopened: by whom, when, why, whom the reason tags, and whether it had been closed."""
+    """The fact that a closed pin was reopened: which one, by whom, when, why, and whom the reason tags."""
 
+    pin: ReviewPin | DonePin
     by: Actor
     at: str
     reason: str | None
     mentions: tuple[str, ...]
-    was_closed: bool
 
 
-def decide_reopen(pin: Pin, by: Actor, at: str, reason: str | None, mentions: tuple[str, ...]) -> PinReopened:
-    """What reopening does. Reopening is always allowed; only a pin that was closed gets a thread entry and notices."""
-    return PinReopened(by, at, reason, mentions, was_closed=not isinstance(pin, OpenPin))
+@dataclass(frozen=True)
+class AlreadyOpen:
+    """The pin is open; reopening it changes nothing, so whoever did reopen it stays on record."""
+
+    pin: OpenPin
 
 
-def evolve_reopen(pin: Pin, event: PinReopened) -> OpenPin:
-    """Apply a reopen: done false, who and when, the last close and its review/confirmation forgotten, and - if the pin
-    had been closed - an ev=reopen thread entry carrying the reason and its mentions. rev is the caller's: a reopen
-    request bumps it here via reopen_request(), a reopening reply bumps it once for the reply."""
+def decide_reopen(
+    pin: Pin, by: Actor, at: str, reason: str | None, mentions: tuple[str, ...]
+) -> PinReopened | AlreadyOpen:
+    """What reopening does. A closed pin is always reopened; an open one stays as it is, as a closed one does under a
+    second close."""
+    match pin:
+        case OpenPin():
+            return AlreadyOpen(pin)
+        case ReviewPin() | DonePin():
+            return PinReopened(pin, by, at, reason, mentions)
+
+
+def evolve_reopen(event: PinReopened) -> OpenPin:
+    """Reopen the closed pin of the event: done false, who and when, the last close and its review/confirmation
+    forgotten, an ev=reopen thread entry carrying the reason and its mentions, and rev bumped."""
+    pin = event.pin
     record = dict(pin.record)
     record["done"] = False
     record["reopened_at"] = event.at
     record["reopened_by"] = signature(event.by)
     for key in CLOSE_FIELDS:
         record.pop(key, None)
-    if event.was_closed:
-        record["thread"] = with_entry(
-            pin.core.thread,
-            thread_message(
-                pin.core.thread, author(event.by), event.at, event.reason or "", ev="reopen", mentions=event.mentions
-            ),
-        )
+    record["thread"] = with_entry(
+        pin.core.thread,
+        thread_message(
+            pin.core.thread, author(event.by), event.at, event.reason or "", ev="reopen", mentions=event.mentions
+        ),
+    )
+    record["rev"] = rev_after(pin.core.rev)
     return OpenPin.from_record(record)
-
-
-def reopen_request(pin: Pin, event: PinReopened) -> OpenPin:
-    """POST /reopen: apply the reopen and bump rev - also for a pin that was already open, which a reopen request
-    rewrites all the same."""
-    opened = evolve_reopen(pin, event)
-    return OpenPin.from_record({**opened.record, "rev": rev_after(pin.core.rev)})
 
 
 @dataclass(frozen=True)
@@ -311,10 +330,14 @@ def decide_reply(
 ) -> PinReopened | Replied | ThreadFull:
     """What a reply does: reopen the pin with the reply as the reason, refuse when the thread is full, or add a reply.
 
-    A reopening reply is not counted against the limit - it is recorded as a state-transition entry, like a close.
+    A reopening reply is not counted against the limit - it is recorded as a state-transition entry, like a close. An
+    open pin takes every reply as a plain one: reopens_on_reply() never says otherwise.
     """
-    if reopens:
-        return decide_reopen(pin, by, at, text, mentions)
+    match pin:
+        case ReviewPin() | DonePin() if reopens:
+            return PinReopened(pin, by, at, text, mentions)
+        case OpenPin() | ReviewPin() | DonePin():
+            pass
     if len(replies(pin.core.thread)) >= limit:
         return ThreadFull(limit)
     return Replied(by, at, text, mentions)

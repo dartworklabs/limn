@@ -13,27 +13,39 @@ import ast
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as limn_build, built_source, pin_build_queries, run as build_run
+from limn.builds import (
+    build_history_store,
+    built_source,
+    document_store,
+    pin_build_queries,
+    run as build_run,
+    source_mtime_store,
+    source_scan_queries,
+)
 from limn.builds.answer import build_failure_log
-from limn.builds.artifacts import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
+from limn.builds.values import BuildFailed, BuildOk, BuildOkWithErrors, BuildUnchanged
 from limn.pins.location import (
+    estimation,
     http as location_http,
     input as location_input,
+    line_diff,
     lookup as locate,
-    mapping,
-    position,
     range as source_range,
+    range_choice,
     resolve as pick_resolve,
     source as pick_source,
+    synctex_lines,
+    tex_words,
 )
 from limn.pins.location.copies_store import SyncedCopies
-from limn.pins.location.mapping import anchor_of
+from limn.pins.location.line_anchors import anchor_of
 from limn.pins.model import parse_pin
 from limn.platform.files import ManuscriptFile, ManuscriptReadError
 from limn.security.access import LOCAL_ACTOR
@@ -147,6 +159,27 @@ class SyncAll(unittest.TestCase):
         self.assertFalse(locate.sync_all([parse_pin(dict(pin, synced_at=0))], lambda r: None))
         self.assertIs(pins[0], kept)
 
+    def calls_for_an_unchanged_file(self, lines):
+        """How many functions run when a pin on the second of that many lines is matched on the file it was synced at."""
+        text = ["word %d" % n for n in range(lines)]
+        self.tex.write_text("\n".join(text) + "\n", encoding="utf-8")
+        mtime = os.stat(self.tex).st_mtime
+        place = {"file": str(self.tex), "lo": 2, "hi": 2, "anchor": anchor_of(text, 2, 2), "synced_at": mtime}
+        pins, calls = [parse_pin({"id": 1, **place})], []
+        sys.setprofile(lambda frame, event, arg: calls.append(event) if event in ("call", "c_call") else None)
+        try:
+            changed = locate.sync_all(pins, self.locator)
+        finally:
+            sys.setprofile(None)
+        self.assertFalse(changed)
+        return len(calls)
+
+    def test_the_lines_of_an_unchanged_file_are_not_taken_one_by_one(self):
+        """Every write reads every pinned file again under the pin lock: for a file that is as it was, a hundred times
+        the lines are no more work than their reading, so one large file does not hold up every write."""
+        few = self.calls_for_an_unchanged_file(50)
+        self.assertLess(self.calls_for_an_unchanged_file(5000), few + 50)
+
 
 def figure(tag):
     """A float figure whose head and tail lines repeat in every figure (the default --float-envs anchor)."""
@@ -229,7 +262,7 @@ class SyncAllCopies(unittest.TestCase):
         pins = [parse_pin(self.rec), parse_pin(alpha)]
         locate.sync_all(pins, self.locator, copies=copies)
         self.write(["Inserted line."] + self.lines, 1_000_010.0)
-        with mock.patch.object(position, "paired_lines", wraps=mapping.paired_lines) as diff:
+        with mock.patch.object(line_diff, "paired_lines", wraps=synctex_lines.paired_lines) as diff:
             self.assertTrue(locate.sync_all(pins, self.locator, copies=copies))
         self.assertEqual(diff.call_count, 1)
         self.assertEqual([(p.record["lo"], p.record["hi"]) for p in pins], [(12, 16), (4, 8)])
@@ -911,24 +944,22 @@ class PickOutcomes(Base):
         self.assertEqual((traced.via, traced.raw_lo, traced.raw_hi, traced.score), ("text", 4, 4, 1.0))
         self.assertEqual((traced.weak, traced.split, got.quote), (False, None, "AMBER VOLE"))
 
-    def test_an_author_repeated_in_prose_is_no_sure_pick(self):
-        """The same name in a sentence below: the drag's words are in two places. In a file long enough to weigh them
-        the answer names both lines; in a short one a name on two lines is too common to weigh, and SyncTeX's line keeps
-        its 0% and the warning."""
+    def test_an_author_repeated_in_prose_is_picked_at_its_line(self):
+        """The same name in a sentence below, which TeX had not read when it printed the title: \\maketitle printed what
+        stands above it, and there the name is written once. It is no weak match, however common the name is."""
         prose = self.ACMART.replace("Magenta otter body.", "Magenta otter body by Amber Vole.")
-        name = str(ps.APP.docs[0].build / "main.tex")
-        self.main.write_text(prose)
-        got = self.pick((name, 10, 10), "AMBER VOLE")
-        assert isinstance(got, pick_resolve.Picked), got
-        self.assertEqual(
-            (got.traced.via, got.traced.raw_lo, got.traced.score, got.traced.weak), ("synctex", 10, 0.0, True)
-        )
         filler = "\n" + "".join(f"Filler line {n} about walruses.\n" for n in range(40))
-        self.main.write_text(prose.replace("\\end{document}\n", filler + "\\end{document}\n"))
-        got = self.pick((name, 10, 10), "AMBER VOLE")
+        for text in (prose, prose.replace("\\end{document}\n", filler + "\\end{document}\n")):
+            self.main.write_text(text)
+            self.picked_as_the_author("AMBER VOLE")
+
+    def picked_as_the_author(self, printed):
+        """A drag that SyncTeX names by \\maketitle (line 10) and that printed these words is on the author's line."""
+        got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 10, 10), printed)
         assert isinstance(got, pick_resolve.Picked), got
-        self.assertEqual((got.traced.via, got.traced.weak), ("text", False))
-        self.assertEqual(sorted(got.traced.split or ()), [4, 12])
+        traced = got.traced
+        self.assertEqual((traced.via, traced.raw_lo, traced.raw_hi, traced.score), ("text", 4, 4, 1.0))
+        self.assertEqual((traced.weak, traced.split), (False, None))
 
     def acmart_with(self, body):
         """The acmart manuscript with body in place of its blank line after \\maketitle, and 40 filler lines to weigh by."""
@@ -936,24 +967,26 @@ class PickOutcomes(Base):
         text = self.ACMART.replace("\\maketitle\n\n", "\\maketitle\n" + body + "\n")
         self.main.write_text(text.replace("\\end{document}\n", filler + "\\end{document}\n"))
 
-    def test_a_name_also_written_in_lower_case_is_no_sure_pick(self):
-        """A sentence that writes the name in both cases: either spelling may be what was printed, so the words stay as
-        printed and SyncTeX's line keeps its 0% and the warning, for the name and for one word of it."""
+    def test_a_name_also_written_in_lower_case_is_picked_at_its_line(self):
+        """A sentence below writes the name in both cases: neither is what the title printed, for the name and for one
+        word of it."""
         self.acmart_with("\nAmber Vole used the words amber and vole.")
-        name = str(ps.APP.docs[0].build / "main.tex")
         for text in ("AMBER VOLE", "AMBER"):
             with self.subTest(text=text):
-                got = self.pick((name, 10, 10), text)
-                assert isinstance(got, pick_resolve.Picked), got
-                self.assertEqual((got.traced.via, got.traced.score, got.traced.weak), ("synctex", 0.0, True))
+                self.picked_as_the_author(text)
 
-    def test_a_name_repeated_next_to_maketitle_is_no_sure_pick(self):
+    def test_a_name_repeated_next_to_maketitle_is_picked_at_its_line(self):
         """The sentence right after \\maketitle repeats the author's name and lends SyncTeX's line its score, but that
-        line holds none of the words: the author's line, outside the answer, holds them as well and is named."""
+        line holds none of the words and TeX read the sentence later."""
         self.acmart_with("As Amber Vole showed, otters swim.")
+        self.picked_as_the_author("AMBER VOLE")
+
+    def test_a_name_written_twice_above_maketitle_is_no_sure_pick(self):
+        """The author's name in the title too: either may be what was dragged, so SyncTeX's line keeps its warning."""
+        self.main.write_text(self.ACMART.replace("Quartz Kestrel", "Quartz of Amber Vole"))
         got = self.pick((str(ps.APP.docs[0].build / "main.tex"), 10, 10), "AMBER VOLE")
         assert isinstance(got, pick_resolve.Picked), got
-        self.assertEqual((got.traced.via, got.traced.weak, got.traced.split), ("synctex", False, (10, 4)))
+        self.assertEqual((got.traced.via, got.traced.weak), ("synctex", True))
 
     PREAMBLE_MAIN = (
         "\\documentclass{article}\n"
@@ -1259,7 +1292,7 @@ class Estimate(Base):
 
     def _fake_build(self, name, src_hash, src_mtime=None):
         (ps.APP.C.state / name).mkdir(exist_ok=True)
-        ps.APP.C.pages_ptr.write_text(name)
+        (ps.APP.C.state / "pages.cur").write_text(name)
         build_run.finish_build(
             ps.APP.docs[0],
             BuildOk("", 0.1, None, None, src_hash, "-", name, 1),
@@ -1335,42 +1368,44 @@ class Estimate(Base):
     def test_legacy_pin_uses_epoch_heuristic_on_server(self):
         # a legacy pin without pdf_build: the server resolves at (server local-time string) to epoch and compares against built_at / the build-start src_mtime.
         (ps.APP.C.state / "built_at.txt").write_text("2026-09-22T10:00:00+09:00")
-        limn_build.write_built_src_mtime(ps.APP.docs[0], ps.APP.C.state, position.epoch("2026-09-22T09:30:00+09:00"))
+        source_mtime_store.write_built_src_mtime(
+            ps.APP.docs[0], ps.APP.C.state, estimation.epoch("2026-09-22T09:30:00+09:00")
+        )
         ctx = locate.est_context(ps.APP.docs[0], pin_build_queries())
         old = {"at": "2026-09-22T09:00:00+09:00", "sync": "ok"}
-        self.assertTrue(position.pin_est(old, ctx))
+        self.assertTrue(estimation.pin_est(old, ctx))
         # editing just the note pushes edited_at past the build, but estimated stays true (must-2 a) — the only criterion is at
-        self.assertTrue(position.pin_est(dict(old, edited_at="2026-09-22T11:00:00+09:00"), ctx))
+        self.assertTrue(estimation.pin_est(dict(old, edited_at="2026-09-22T11:00:00+09:00"), ctx))
         # the manuscript hasn't changed since
-        self.assertFalse(position.pin_est({"at": "2026-09-22T09:45:00+09:00"}, ctx))
-        self.assertFalse(position.pin_est({"at": "2026-09-22T10:30:00+09:00"}, ctx))  # placed after the build
+        self.assertFalse(estimation.pin_est({"at": "2026-09-22T09:45:00+09:00"}, ctx))
+        self.assertFalse(estimation.pin_est({"at": "2026-09-22T10:30:00+09:00"}, ctx))  # placed after the build
         # the legacy field name also takes the identity path
-        self.assertTrue(position.pin_est({"frac_build": "pages-x", "at": "2026-09-22T10:30:00+09:00"}, ctx))
+        self.assertTrue(estimation.pin_est({"frac_build": "pages-x", "at": "2026-09-22T10:30:00+09:00"}, ctx))
 
     def test_legacy_epoch_ignores_process_timezone_for_offset_strings(self):
         with mock.patch.dict(os.environ, {"TZ": "America/New_York"}):
             time.tzset()
             try:
-                ny = position.epoch("2026-09-22T09:00:00+09:00")
+                ny = estimation.epoch("2026-09-22T09:00:00+09:00")
             finally:
                 pass
         with mock.patch.dict(os.environ, {"TZ": "Asia/Seoul"}):
             time.tzset()
-            seoul = position.epoch("2026-09-22T09:00:00+09:00")
+            seoul = estimation.epoch("2026-09-22T09:00:00+09:00")
         time.tzset()
         self.assertEqual(ny, seoul)
 
     def test_fingerprint_ignores_diff_dirs_and_tracks_content(self):
-        h0 = limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state)
+        h0 = source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state)
         for d in ("diff", "diff_temporary"):
             (self.src / d).mkdir()
             (self.src / d / "x.tex").write_text("latexdiff", encoding="utf-8")
             (self.src / d / "y.pdf").write_bytes(b"%PDF")
-        self.assertEqual(limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
+        self.assertEqual(source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
         os.utime(self.main, (time.time() + 10, time.time() + 10))  # only the timestamp changed
-        self.assertEqual(limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
+        self.assertEqual(source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
         self.main.write_text(TEX + "% x\n", encoding="utf-8")
-        self.assertNotEqual(limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
+        self.assertNotEqual(source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state), h0)
 
     def test_build_history_and_seq_in_meta(self):
         m0 = ps.APP.document_views.meta(ps.APP.docs[0], dict(LOCAL_ACTOR), light=True)
@@ -1387,7 +1422,7 @@ class Estimate(Base):
         self.assertEqual(m["last_build"]["state"], "fail")
         self.assertEqual(m["last_build"]["errors"], [{"line": 3, "msg": "x"}])
         self.assertTrue(m["last_build"]["finished_at"])
-        h = limn_build.load_builds(ps.APP.docs[0])
+        h = build_history_store.load_builds(ps.APP.docs[0])
         self.assertEqual(h["seq"], 2)
         # a failure doesn't leave a build in history
         self.assertEqual([b["build"] for b in h["builds"]], ["pages-20260101000000"])
@@ -1402,8 +1437,8 @@ class Estimate(Base):
             build_failure_log,
         )
         ps.APP.docs[0].bstate.update(state="idle", seq=0, last=None, errors=[], log_tail="")  # simulate a restart
-        limn_build.seed_builds(ps.APP.docs[0], ps.APP.C.state)
-        st = limn_build.state_snapshot(ps.APP.docs[0])
+        build_history_store.seed_builds(ps.APP.docs[0], ps.APP.C.state)
+        st = document_store.state_snapshot(ps.APP.docs[0])
         self.assertEqual((st["state"], st["seq"]), ("ok_errors", 2))
         self.assertEqual(st["errors"], [{"line": 1, "msg": "m"}])
         self.assertEqual(st["log_tail"], "L")
@@ -1412,16 +1447,18 @@ class Estimate(Base):
         d = ps.APP.C.state / "pages"
         d.mkdir()
         (d / "page-1.png").write_bytes(b"x")
-        limn_build.write_built_src_mtime(
-            ps.APP.docs[0], ps.APP.C.state, limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True) + 1
+        source_mtime_store.write_built_src_mtime(
+            ps.APP.docs[0], ps.APP.C.state, source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True) + 1
         )
-        limn_build.seed_builds(ps.APP.docs[0], ps.APP.C.state)
-        ent = limn_build.load_builds(ps.APP.docs[0])["by"]["pages"]
-        self.assertEqual(ent["src_hash"], limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state))
+        build_history_store.seed_builds(ps.APP.docs[0], ps.APP.C.state)
+        ent = build_history_store.load_builds(ps.APP.docs[0])["by"]["pages"]
+        self.assertEqual(
+            ent["src_hash"], source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state)
+        )
         # first pin after startup -> no false positive from a rebuild that didn't change the manuscript
         pid = self.add()
         self._fake_build(
-            "pages-20260101000100", limn_build.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state)
+            "pages-20260101000100", source_scan_queries.source_fingerprint(ps.APP.docs[0], self.src, ps.APP.C.state)
         )
         self.assertIs(self.est_of(pid), False)
 
@@ -1429,33 +1466,35 @@ class Estimate(Base):
         d = ps.APP.C.state / "pages"
         d.mkdir()
         (d / "page-1.png").write_bytes(b"x")
-        limn_build.write_built_src_mtime(
-            ps.APP.docs[0], ps.APP.C.state, limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True) - 100
+        source_mtime_store.write_built_src_mtime(
+            ps.APP.docs[0],
+            ps.APP.C.state,
+            source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True) - 100,
         )
-        limn_build.seed_builds(ps.APP.docs[0], ps.APP.C.state)
-        self.assertIsNone(limn_build.load_builds(ps.APP.docs[0])["by"]["pages"]["src_hash"])
+        build_history_store.seed_builds(ps.APP.docs[0], ps.APP.C.state)
+        self.assertIsNone(build_history_store.load_builds(ps.APP.docs[0])["by"]["pages"]["src_hash"])
 
     def test_light_meta_does_not_write_builds_file(self):
         self._fake_build("pages-20260101000000", "h1")
-        st = ps.APP.C.builds_file.stat()
+        st = (ps.APP.C.state / "builds.json").stat()
         for _ in range(3):
             self.talk(req("GET", "/api/meta?light=1"))
-        st2 = ps.APP.C.builds_file.stat()
+        st2 = (ps.APP.C.state / "builds.json").stat()
         self.assertEqual((st.st_mtime_ns, st.st_size), (st2.st_mtime_ns, st2.st_size))
 
     @needs_tex("latexmk", "pdftoppm")
     def test_real_build_est_end_to_end(self):
         """With the real latexmk: an unchanged rebuild -> no est, a rebuild after editing the manuscript -> est, and it stays after editing the note."""
         self.assertEqual(type(ps.APP.build_requests.build_all(ps.APP.docs[0])), BuildOk)
-        b1 = limn_build.cur_pages(ps.APP.docs[0]).name
+        b1 = document_store.cur_pages(ps.APP.docs[0]).name
         pid = self.add()
         self.assertEqual(self.pin(pid)["pdf_build"], b1)
         # an unchanged rebuild keeps build 1 on screen; a forced one within the same second still gets a page
         # directory of its own (test_build.Outcomes) with the same fingerprint
         self.assertEqual(type(ps.APP.build_requests.build_all(ps.APP.docs[0])), BuildUnchanged)
-        self.assertEqual(limn_build.cur_pages(ps.APP.docs[0]).name, b1)
+        self.assertEqual(document_store.cur_pages(ps.APP.docs[0]).name, b1)
         self.assertEqual(type(ps.APP.build_requests.build_all(ps.APP.docs[0], force=True)), BuildOk)
-        self.assertNotEqual(limn_build.cur_pages(ps.APP.docs[0]).name, b1)
+        self.assertNotEqual(document_store.cur_pages(ps.APP.docs[0]).name, b1)
         self.assertIs(self.est_of(pid), False)
         self.main.write_text(
             TEX.replace("After table epsilonunique.", "After table epsilonunique longer."), encoding="utf-8"
@@ -1503,7 +1542,7 @@ class NumbersTheSourceLacks(unittest.TestCase):
         """Two printed numbers that both match another line stay under the word that only the right line has."""
         lines = ("Frozen encoder (\\ref{a}, \\ref{b}).", "encoder 3.2 4.5") + ("filler",) * 98
         tw = pick_source.TokenCache().weights("Frozen encoder 3.2 4.5", lines, ("f", 1, 1))
-        self.assertEqual(mapping.trace_range(tw, lines, (1, 1), ("table",)).raw_lo, 1)
+        self.assertEqual(range_choice.trace_range(tw, lines, (1, 1), ("table",)).raw_lo, 1)
 
     def test_numbers_tell_two_rows_of_one_label_apart(self):
         """Two tables with the same row label: the numbers are what picks the row SyncTeX did not name."""
@@ -1515,14 +1554,14 @@ class NumbersTheSourceLacks(unittest.TestCase):
             "\\end{tabular}",
         ) + ("filler words",) * 40
         tw = pick_source.TokenCache().weights("Frozen encoder 0.12 0.34", lines, ("f", 1, 1))
-        t = mapping.trace_range(tw, lines, (4, 4), ("table",))
+        t = range_choice.trace_range(tw, lines, (4, 4), ("table",))
         self.assertEqual((t.via, t.raw_lo), ("text", 1))
 
     def test_a_word_of_another_file_still_counts_against_the_place(self):
         """The drag is on a file SyncTeX did not name: its words are absent here, and they must weigh, or a wrong file looks
         sure. One held word of three keeps the score at a third of the weight."""
         tw = pick_source.TokenCache().weights("transfer unrelated absentwords", self.LINES, ("f", 1, 1))
-        self.assertLess(mapping.score_range(tw, self.LINES, 2, 2), 0.5)
+        self.assertLess(tex_words.score_range(tw, self.LINES, 2, 2), 0.5)
 
 
 class RegionText(unittest.TestCase):

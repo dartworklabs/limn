@@ -1,6 +1,7 @@
 // Where each character of a page's text items stands, from the glyphs PDF.js draws. A text item gives only its whole
 // width: the words of a justified line, the wider space after a sentence and tracked letters are not in it. The
 // operator list has every glyph's advance and every adjustment between two, so the positions are read, not estimated.
+import { placedLetters } from '../platform/text-fold.ts';
 
 /** One drawn glyph in the page's PDF units: the text it stands for, where it starts and where its advance ends. */
 interface GlyphSpot {
@@ -85,7 +86,7 @@ function showGlyphs(state: TextState, shown: unknown, spots: GlyphSpot[]) {
     advance(state, entry.width * state.size * state.advance);
     const [endX, endY] = pen(state);
     if ('unicode' in entry && typeof entry.unicode === 'string' && entry.unicode.trim())
-      spots.push({ text: entry.unicode, x, y, endX, endY });
+      spots.push({ text: placedLetters(entry.unicode), x, y, endX, endY });
     advance(state, state.charSpacing + ('isSpace' in entry && entry.isSpace === true ? state.wordSpacing : 0));
   }
 }

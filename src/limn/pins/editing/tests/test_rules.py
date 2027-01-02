@@ -198,6 +198,8 @@ class DecideEdit(unittest.TestCase):
         self.assertEqual(
             decide(OpenPin.from_record(line_record(note="")), note_append="more").note, "(추가 10:00) more"
         )
+        full = "n" * (NOTE_MAX - len("\n(추가 10:00) more"))
+        self.assertEqual(len(decide(OpenPin.from_record(line_record(note=full)), note_append="more").note), NOTE_MAX)
 
     def test_merged_note_over_the_limit_is_refused_with_its_length(self):
         """The merged length is what counts, even when the appended text alone is short."""
@@ -277,6 +279,21 @@ class EvolveEdit(unittest.TestCase):
         ).record
         self.assertEqual((out["page"], out["frac"], out["scope"], out["kind"]), (3, [0, 0, 1, 1], "para", "env"))
         self.assertNotIn("frac_build", out)
+
+    def test_the_scope_and_kind_of_the_new_place_win_over_those_beside_it(self):
+        """A loc that names its own scope and kind keeps them when the same request names others next to it."""
+        fields = {
+            "file": "/ms/main.tex",
+            "name": "main.tex",
+            "lo": 4,
+            "hi": 5,
+            "page": 1,
+            "scope": "env",
+            "kind": "table",
+        }
+        event = edited(place=LinePlace(fields, frozenset(fields)), range_changed=True, scope="para", kind="lines")
+        out = evolve_edit(OpenPin.from_record(line_record()), event, None, None, None, None).record
+        self.assertEqual((out["scope"], out["kind"]), ("env", "table"))
 
     def test_region_re_placement_sets_the_region_and_drops_an_unsent_quote(self):
         """A view-only pin's page, frac and pdf_build are replaced; a quote not sent is removed."""
@@ -436,6 +453,18 @@ class NewPins(unittest.TestCase):
             {"assignee": ""},
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
+                EditRequest(**changes)
+
+    def test_no_request_takes_text_that_no_file_can_hold(self):
+        """Half of a surrogate pair is no character: a store that wrote it would fail, or set the pin aside when it
+        reads it back. A direct caller is refused as the request's parser refuses the body."""
+        place = LinePlace({"file": "/ms/main.tex", "name": "main.tex", "lo": 4, "hi": 5, "page": 1}, frozenset())
+        half = "a\ud800"
+        for changes in ({"note": half}, {"assignee": half}, {"hints": (half,)}):
+            with self.subTest(add=changes), self.assertRaises(ValueError):
+                AddRequest(place=place, **({"note": "valid"} | changes))
+        for changes in ({"note": half}, {"note_append": half}, {"kind": half}, {"assignee": half}, {"hints": (half,)}):
+            with self.subTest(edit=changes), self.assertRaises(ValueError):
                 EditRequest(**changes)
 
     def test_new_line_pin(self):

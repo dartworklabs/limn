@@ -14,6 +14,8 @@
 // TypeScript does not read in a .ts file at all. A third, also local, finds a DOM query whose element class TypeScript
 // inferred from where its answer goes. Two more local rules keep the code readable
 // (docs/adr/0044-viewer-name-and-comment-gates.md): a declared name is whole words, and a comment carries no history.
+// The last two keep a viewer served under a base path to itself (docs/handbook/viewer.md §바탕 경로): an address of the
+// server is made with at(), and a stored value is named with own() or is one every paper shares.
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import { historyIn, loadNameLists, nameProblems } from './tools/viewer_naming.mjs';
@@ -45,6 +47,19 @@ const UNWRAP = new Set(['TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExp
 
 // The DOM queries whose generic overload can take its class from the receiving type (no-inferred-query-class).
 const QUERY_NAMES = new Set(['querySelector', 'querySelectorAll', 'closest']);
+
+// The stored values every paper of an origin shares on purpose (docs/handbook/viewer.md §바탕 경로): a person's preferences
+// and language. Any other stored value belongs to one paper.
+const SHARED_NAMES = new Set(['pinPrefs', 'limnLang', 'limnLanguageMenu']);
+
+// The calls that name something the browser keeps per origin, by the object they are made on.
+const STORAGE_CALLS = new Map([
+  ['localStorage', ['getItem', 'setItem', 'removeItem']],
+  ['sessionStorage', ['getItem', 'setItem', 'removeItem']],
+  ['indexedDB', ['open', 'deleteDatabase']],
+  ['caches', ['open', 'has', 'delete']],
+  ['locks', ['request']],
+]);
 
 /** @type {Record<string, RuleModule>} */
 export const limnRules = {
@@ -257,7 +272,107 @@ export const limnRules = {
       };
     },
   },
+  // An address of this paper's server written from the root ('/api/meta', `/pages/${name}`, src="/...") is made with
+  // at() (js/platform/base.ts): under a base path the bare one asks the server of every paper, not this one. The path
+  // is where a string starts, so '/drop' added to the end of another and the endpoint 'GET /api/meta', which api()
+  // turns into an address, are none.
+  'server-address': {
+    meta: {
+      type: 'problem',
+      messages: { root: 'An address from the root leaves the base path: make it with at() (js/platform/base.ts).' },
+      schema: [],
+    },
+    create(context) {
+      /** Whether node is part of an argument of at(), with nothing but an expression in between. @param {any} node */
+      const made = (node) => {
+        for (let n = node; n.parent && !/Function|Statement|Declaration$/.test(n.parent.type); n = n.parent)
+          if (isBaseCall(context, n.parent, 'at') && n.parent.arguments.includes(n)) return true;
+        return false;
+      };
+      /** Whether node goes on from a string before it. @param {any} node */
+      const goesOn = (node) => {
+        let n = node;
+        for (; n.parent?.type === 'BinaryExpression' && n.parent.operator === '+'; n = n.parent)
+          if (n.parent.right === n) return true;
+        return false;
+      };
+      return {
+        /** @param {any} node */
+        Literal(node) {
+          if (typeof node.value !== 'string' || !/^\/[\w?#]/.test(node.value)) return;
+          if (!goesOn(node) && !made(node)) context.report({ node, messageId: 'root' });
+        },
+        /** @param {any} node */
+        TemplateLiteral(node) {
+          const [first] = node.quasis;
+          const starts = /^\/[\w?#]/.test(first.value.raw) || (first.value.raw === '/' && node.expressions.length > 0);
+          if (starts && !goesOn(node) && !made(node)) context.report({ node, messageId: 'root' });
+          for (const part of node.quasis)
+            if (/\b(?:src|href|action|poster)=["']?\/(?!\/)/.test(part.value.raw))
+              context.report({ node: part, messageId: 'root' });
+        },
+      };
+    },
+  },
+  // The browser keeps one storage per origin, and several papers may share the origin: a name there is this paper's own
+  // (own(), js/platform/base.ts) or one of SHARED_NAMES. localStorage and sessionStorage are reached only through a call
+  // that names the value, so no name goes unread.
+  'storage-name': {
+    meta: {
+      type: 'problem',
+      messages: {
+        name: "Say whose this stored value is: own() for this paper's (js/platform/base.ts), or a name in SHARED_NAMES (eslint.config.mjs) for every paper's.",
+        access: 'Reach browser storage through getItem, setItem or removeItem, whose name this rule reads.',
+      },
+      schema: [],
+    },
+    create(context) {
+      /** The name a storage object is known by: `caches`, `window.caches`, `navigator.locks`. @param {any} node */
+      const nameOf = (node) => (node.type === 'MemberExpression' ? node.property.name : node.name);
+      return {
+        /** @param {any} node */
+        CallExpression(node) {
+          const { callee } = node;
+          if (callee.type !== 'MemberExpression') return;
+          if (!STORAGE_CALLS.get(nameOf(callee.object))?.includes(callee.property.name)) return;
+          const [name] = node.arguments;
+          if (name?.type === 'Literal' && SHARED_NAMES.has(name.value)) return;
+          if (!isBaseCall(context, name, 'own')) context.report({ node, messageId: 'name' });
+        },
+        /** @param {any} node */
+        Identifier(node) {
+          if (node.name !== 'localStorage' && node.name !== 'sessionStorage') return;
+          const store = node.parent.type === 'MemberExpression' && node.parent.property === node ? node.parent : node;
+          const call = store.parent;
+          const named =
+            call.type === 'MemberExpression' &&
+            call.object === store &&
+            !call.computed &&
+            STORAGE_CALLS.get(node.name)?.includes(call.property.name) &&
+            call.parent.type === 'CallExpression' &&
+            call.parent.callee === call;
+          if (!named) context.report({ node, messageId: 'access' });
+        },
+      };
+    },
+  },
 };
+
+/**
+ * Whether node is a call of name as js/platform/base.ts exports it, and not of a local that has the same name.
+ * @param {import('eslint').Rule.RuleContext} context
+ * @param {any} node
+ * @param {'at' | 'own'} name
+ */
+function isBaseCall(context, node, name) {
+  if (node?.type !== 'CallExpression' || node.callee.type !== 'Identifier' || node.callee.name !== name) return false;
+  const variable = findVariable(context.sourceCode.getScope(node), name);
+  return Boolean(
+    variable?.defs.some(
+      (d) => d.type === 'ImportBinding' && /(^|\/)base\.ts$/.test(String(/** @type {any} */ (d.parent).source.value)),
+    ),
+  );
+}
 
 /**
  * The variable named name as seen from scope, looking outwards.
@@ -397,6 +512,9 @@ export default [
       // Names are whole words, and a comment carries no history; both are held by the ratchet like the rest.
       'limn/plain-names': 'error',
       'limn/no-history-comment': 'error',
+      // Under a base path an address keeps the path, and a stored value says which paper it is of.
+      'limn/server-address': 'error',
+      'limn/storage-name': 'error',
       // A switch over a closed union handles every member, and a default does not stand in for a missing one.
       '@typescript-eslint/switch-exhaustiveness-check': [
         'error',

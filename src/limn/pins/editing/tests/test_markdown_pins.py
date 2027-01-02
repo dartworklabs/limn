@@ -680,7 +680,7 @@ class MarkdownSuggestionsOverHttp(MarkdownDocument):
     def test_the_refusal_names_markdown_in_either_language(self):
         """The 400 suggest_unsupported body a view-only PDF's pin gets, shown through the viewer's own errText (the
         reason's English entry in en, the server's Korean text in ko), names Markdown beside LaTeX in both languages; the
-        English one also names text documents, which take suggestions too (Doc.takes_suggestions)."""
+        English one names every kind of document that takes suggestions (Doc.takes_suggestions)."""
         (self.src / "review.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
         rv = Doc("rv", "리뷰", "pdf", self.src, self.src / "review.pdf", paths=ps.APP.C.paths)
         ps.APP.set_docs([self.ms, self.nt, rv])
@@ -705,7 +705,7 @@ class MarkdownSuggestionsOverHttp(MarkdownDocument):
             with self.subTest(lang=lang):
                 self.assertIn("LaTeX", text)
                 self.assertIn("Markdown", text)
-        self.assertIn("LaTeX, Markdown or text document", shown["en"])
+        self.assertIn("LaTeX, Typst, HWP, Word, Markdown or text document", shown["en"])
 
 
 class FileOnlyRouting(Base):

@@ -2,7 +2,7 @@
 
 A record passes the check (fits_record) or is Broken; one that passes is parsed into its state type (parse_record) or,
 for a Trash line, its TrashedPin (parse_trashed) - Parse below. The parse as the store gets it (server.parse_record,
-with limn.runtime.documents.DOC_KEY_RE and limn.security.people_store.is_actor) is driven
+with limn.runtime.documents.DOC_KEY_RE and limn.security.people_parse.is_actor) is driven
 end to end in test_server.py and test_service.py (CloseChanges), and on malformed threads in ThreadShape at the end
 of this file; the purity of the module is in test_pins_lifecycle.py (Purity). Above it the document key and actor
 rules are stand-ins, so each test also sees that the check asks them - and only them - for those two shapes.
@@ -14,8 +14,8 @@ import json
 import unittest
 from pathlib import Path
 
-from limn.pins.model import DonePin, OpenPin, Region, TrashedPin
-from limn.pins.record import THREAD_EVENTS, Broken, fits_record, is_int, parse_record, parse_trashed
+from limn.pins.model import THREAD_EVENTS, DonePin, OpenPin, Region, TrashedPin
+from limn.pins.record import Broken, fits_record, is_int, parse_record, parse_trashed
 
 from helpers import Base, ps
 
@@ -78,6 +78,8 @@ class Location(unittest.TestCase):
             {"page": None},
             {"page": 0},
             {"lo": 1, "hi": 2},
+            {"lo": 1},
+            {"hi": 2},
             {"frac": None},
             {"frac": [0.1, 0.2, 0.5]},
             {"frac": [0.1, 0.2, 0.5, True]},
@@ -127,6 +129,7 @@ class OptionalFields(unittest.TestCase):
             {"kind_req": "Q"},
             {"mentions": "bob"},
             {"mentions": [1]},
+            {"mentions": ["bob@example.com", 1]},
             {"assignee": ""},
             {"assignee": 1},
             {"anchor": "x"},

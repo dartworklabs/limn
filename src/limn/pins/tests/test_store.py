@@ -10,27 +10,34 @@ Run: uv run pytest -q src/limn/pins/tests/test_store.py
 """
 
 import ast
+import errno
+import io
 import json
 import os
+import re
 import tempfile
 import threading
 import time
 import unittest
+from contextlib import redirect_stderr
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from unittest import mock
 
 from hypothesis import given, strategies as st
 
-from limn.builds import artifacts as limn_build
+from limn.builds import document_store
 from limn.pins import store
 from limn.pins.editing.rules import PinOutsideTree
+from limn.pins.idem import keyed_pin
 from limn.pins.lifecycle.rules import CloseRequest
-from limn.pins.location import mapping
+from limn.pins.location import line_anchors
 from limn.pins.model import TrashedPin, parse_pin
 from limn.pins.record import Broken
-from limn.pins.store import PinFiles, PinStore, dump_jsonl, find_pin
+from limn.pins.store import PinFiles, PinReader, PinStore, dump_jsonl
 from limn.platform import files
+from limn.platform.high_water import HighWater
 from limn.security.access import LOCAL_ACTOR
 from limn.web.errors import InputRejected
 
@@ -125,6 +132,8 @@ class ModuleBoundaryTest(unittest.TestCase):
                 "limn.pins.retention",
                 "limn.pins.model",
                 "limn.pins.record",
+                "limn.pins.work_list_parse",
+                "limn.platform.high_water",
                 "limn.runtime.paths",
             },
         )
@@ -145,10 +154,10 @@ class WriteOrderTest(StoreBase):
         order = []
         real = store.atomic_write
 
-        def spy(path, text, mode=None):
+        def spy(path, text, **how):
             """Records which file was replaced, then replaces it."""
             order.append(path.name)
-            real(path, text, mode)
+            real(path, text, **how)
 
         with mock.patch.object(store, "atomic_write", side_effect=spy):
             self.store.transact(self.add(1))
@@ -259,26 +268,40 @@ class CorruptLineTest(StoreBase):
         self.put(self.CORRUPT)
         self.assertEqual(self.read(), ([{"id": 1}, {"id": 3}], [2, 3]))
 
+    def test_the_warning_counts_every_bad_line_and_names_the_first_ten(self):
+        """A file with twelve bad lines is told in one short sentence."""
+        self.put('{"id": 1}\n' + "junk\n" * 12)
+        said = io.StringIO()
+        with redirect_stderr(said):
+            self.read()
+        self.assertIn(
+            "failed to read 12 line(s) of pins.jsonl (line [2, 3, 4, 5, 6, 7, 8, 9, 10, 11])", said.getvalue()
+        )
+
     def test_rewrite_backs_up_the_original_bytes(self):
         """The first write after a corrupt read copies the original file to pins.jsonl.corrupt-<time>.bak, byte for
-        byte, and then writes only the readable rows (plus the change)."""
+        byte and with its time, and then writes only the readable rows (plus the change)."""
         self.put(self.CORRUPT)
+        os.utime(self.store.files.pins_jsonl, (1_700_000_000, 1_700_000_000))
         with mock.patch("time.strftime", return_value="20260926-100000"):
             self.store.transact(self.add(4))
         bak = self.state / "pins.jsonl.corrupt-20260926-100000.bak"
         self.assertEqual(bak.read_text(encoding="utf-8"), self.CORRUPT)
+        self.assertEqual(bak.stat().st_mtime, 1_700_000_000)
         self.assertEqual(self.store.files.pins_jsonl.read_text(encoding="utf-8"), '{"id": 1}\n{"id": 3}\n{"id": 4}\n')
 
     def test_second_backup_in_the_same_second_gets_a_new_name(self):
-        """Two corrupt rewrites in one second keep both originals (-1 suffix), never overwriting the first."""
+        """Three corrupt rewrites in one second keep every original (-1, -2), never overwriting an earlier one."""
         self.put(self.CORRUPT)
         with mock.patch("time.strftime", return_value="20260926-100000"):
             self.store.transact(self.add(4))
             self.put("junk\n")
             self.store.transact(self.add(5))
+            self.put("more junk\n")
+            self.store.transact(self.add(6))
         self.assertEqual(
             sorted(p.name for p in self.state.glob("*.bak")),
-            ["pins.jsonl.corrupt-20260926-100000-1.bak", "pins.jsonl.corrupt-20260926-100000.bak"],
+            ["pins.jsonl.corrupt-20260926-100000%s.bak" % n for n in ("-1", "-2", "")],
         )
         self.assertEqual((self.state / "pins.jsonl.corrupt-20260926-100000-1.bak").read_text(), "junk\n")
 
@@ -301,21 +324,212 @@ class CorruptLineTest(StoreBase):
         )
         self.assertEqual(self.store.files.dropped.read_text(encoding="utf-8"), '{"id": 1}\n')
 
+    def test_a_line_with_bytes_that_are_not_utf8_keeps_its_pin_and_its_original_bytes(self):
+        """A file saved once in another encoding (CP949, Latin-1) still lists its pins, with U+FFFD for the bytes no
+        text can be read from; those lines are numbered as damaged, so the first write backs up the original bytes
+        of the live file and of the Trash instead of replacing them for good."""
+        good, other = '{"id": 1, "note": "메모"}\n'.encode(), '{"id": 2, "note": "메모"}\n'.encode("cp949")
+        self.store.files.pins_jsonl.write_bytes(good + other)
+        self.store.files.dropped.write_bytes(other + good)
+        rows, bad = self.read()
+        self.assertEqual(([r["id"] for r in rows], bad), ([1, 2], [2]))
+        self.assertEqual(rows[0]["note"], "메모")
+        self.assertIn("\ufffd", rows[1]["note"])
+        dropped, trash_bad = self.store.read_dropped()
+        self.assertEqual((len(dropped), trash_bad), (2, [1]))
+        with mock.patch("time.strftime", return_value="20260926-100000"):
+            self.store.transact(self.add(4))
+            self.store.write_dropped(dropped, trash_bad)
+        self.assertEqual((self.state / "pins.jsonl.corrupt-20260926-100000.bak").read_bytes(), good + other)
+        self.assertEqual((self.state / "pins.dropped.jsonl.corrupt-20260926-100000.bak").read_bytes(), other + good)
+        self.assertEqual(self.read()[1], [])
+
+    def test_a_line_of_blank_characters_of_any_kind_is_no_damage(self):
+        """A line left with only a no-break space, an ideographic space (a Korean or Japanese input method) or U+0085
+        holds no record to lose: it gives no warning, and the next write makes no backup. Blank bytes that are no
+        text are still damage."""
+        for blank in ("", " \t\r", "\u00a0", "\u3000", "\x85", "\u3000 \u00a0"):
+            with self.subTest(blank=blank):
+                self.put('{"id": 1}\n%s\n{"id": 2}\n' % blank)
+                self.assertEqual(self.read(), ([{"id": 1}, {"id": 2}], []))
+                self.store.transact(self.add(3))
+        self.assertEqual(list(self.state.glob("*.corrupt-*.bak")), [])
+        self.store.files.pins_jsonl.write_bytes(b'{"id": 1}\n\xa0\n')  # U+00A0 as Latin-1 writes it
+        self.assertEqual(self.read(), ([{"id": 1}], [2]))
+
+    def test_a_byte_order_mark_does_not_cost_the_first_pin(self):
+        """A Windows editor may save a pin file with a UTF-8 byte order mark and CRLF line ends: every line is read,
+        nothing counts as damaged, and the next write leaves the mark out."""
+        saved = '\ufeff{"id": 1, "note": "메모"}\r\n{"id": 2}\r\n'.encode()
+        rows = [{"id": 1, "note": "메모"}, {"id": 2}]
+        self.store.files.pins_jsonl.write_bytes(saved)
+        self.store.files.dropped.write_bytes(saved)
+        self.assertEqual(self.read(), (rows, []))
+        dropped, trash_bad = self.store.read_dropped()
+        self.assertEqual((records(dropped), trash_bad), (rows, []))
+        self.store.transact(self.add(3))
+        self.assertEqual(self.store.files.pins_jsonl.read_text(encoding="utf-8"), dump_jsonl([*rows, {"id": 3}]))
+        self.assertEqual(list(self.state.glob("*.corrupt-*.bak")), [])
+
+    def test_line_separators_stored_raw_are_read_and_leave_the_file_at_the_next_write(self):
+        """A file of Limn 0.5.1 to 0.8.0 holds LINE_SEPARATORS raw. Its pins are read whole, and the next pin write
+        stores them as escapes, so that 0.5.0 reads all of them."""
+        rows = [{"id": 1, "note": "above%sbelow" % LINE_SEPARATORS}, {"id": 2}]
+        raw = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+        self.put(raw)
+        self.assertEqual(self.read(), (rows, []))
+        self.store.transact(self.add(3))
+        stored = self.store.files.pins_jsonl.read_text(encoding="utf-8")
+        self.assertEqual([json.loads(line) for line in stored.splitlines()], [*rows, {"id": 3}])
+
     def test_missing_file_reads_empty(self):
         """No pins.jsonl yet is an empty store, not an error."""
         self.assertEqual(self.read(), ([], []))
 
+    def test_a_missing_folder_is_an_error_and_not_an_empty_store(self):
+        """The state folder went away under the server (a disk that is not mounted any more, a folder deleted): the
+        pins are not known to be none, so reading them fails with the path, and neither list reads as empty."""
+        gone = PinReader(PinFiles(self.state / "gone"), threading.RLock(), parse_rec, parse_trash)
+        for name, read in (("pins.jsonl", gone.read_pins), ("pins.dropped.jsonl", gone.read_dropped)):
+            with self.subTest(file=name), self.assertRaises(FileNotFoundError) as caught:
+                read()
+            self.assertEqual(caught.exception.filename, str(self.state / "gone" / name))
+
     @given(st.lists(ANY_TEXT, max_size=4))
     def test_a_written_record_reads_back_whatever_its_text_holds(self, notes):
-        """Every record written to pins.jsonl or to the Trash reads back equal, and no line counts as broken. Only LF
-        ends a line of these files: U+2028, U+2029 and U+0085 are stored raw inside a record (LINE_SEPARATORS), and a
-        reader that ends the line there loses the pin, which the next write then drops from the file."""
+        """Every record written to pins.jsonl or to the Trash reads back equal, and no line counts as broken - neither
+        here nor in Limn 0.5.0 and before, whose reader ended a line wherever str.splitlines() does (LINE_SEPARATORS):
+        a server put back to such a version did not show the pin."""
         rows = [{"id": i, "note": note} for i, note in enumerate(notes, 1)]
+        self.assertEqual([json.loads(line) for line in dump_jsonl(rows).splitlines()], rows)
         self.put(dump_jsonl(rows))
         self.assertEqual(self.read(), (rows, []))
         self.store.files.dropped.write_text(dump_jsonl(rows), encoding="utf-8")
         dropped, bad = self.store.read_dropped()
         self.assertEqual((records(dropped), bad), (rows, []))
+
+
+class MaintainTest(StoreBase):
+    """maintain() brings pins.md, pins.jsonl and the Trash up to date in one pass, whatever state it finds them in."""
+
+    def test_a_pins_md_that_is_not_utf8_is_rendered_again_and_the_pass_goes_on(self):
+        """pins.md is only a rendering, so bytes in it that no text can be read from (the file saved once by an editor
+        in another encoding) are replaced like any stale text; they must not stop the re-sync and the Trash expiry,
+        which run in the same pass."""
+        self.put('{"id": 1}\n')
+        self.store.files.pins_md.write_bytes("갱신: 메모\n".encode("cp949"))
+        self.store.files.dropped.write_text(
+            '{"id": 2, "dropped_at": "2026-01-01 00:00:00", "dropped_by": {"login": "local", "name": "Agent"}}\n'
+        )
+        self.sync_result = True
+        self.store.maintain(30, time.time() - 8 * 86400)
+        self.assertEqual(self.store.files.pins_md.read_text(encoding="utf-8"), "#1\n")
+        self.assertEqual(self.read()[0], [{"id": 1, "synced": True}])
+        self.store.maintain(30, time.time())
+        self.assertEqual(self.store.files.dropped.read_text(encoding="utf-8"), "")
+
+    def test_the_trash_gives_up_expired_entries_and_copies_of_live_pins_and_the_pass_counts_them_apart(self):
+        """An entry past its days goes for good and a copy of a live pin goes as a shadow, whatever its age; a young
+        entry and one whose age cannot be read stay. The age counts once a pass has found it so for a week: a clock
+        may be wrong. A later pass finds nothing to take out."""
+        self.put('{"id": 1}\n')
+        now = 1790000000.0
+        week = 7 * 86400
+
+        def entry(pid, days_ago):
+            """A Trash line of pin pid dropped days_ago, or without a readable time."""
+            at = "?" if days_ago is None else time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - days_ago * 86400))
+            return {"id": pid, "dropped_at": at, "dropped_by": {"login": "local", "name": "Agent"}}
+
+        rows = [entry(1, 31), entry(2, 31), entry(3, 1), entry(4, None)]
+        self.store.files.dropped.write_text(dump_jsonl(rows), encoding="utf-8")
+        held = store.TrashHeld(1, now + week)
+        self.assertEqual(self.store.maintain(30, now), store.TrashPruned(expired=0, shadows=1, held=held))
+        self.assertEqual(records(self.store.read_dropped()[0]), rows[1:])
+        self.assertEqual(self.store.maintain(30, now + week - 1), store.TrashPruned(expired=0, shadows=0))
+        self.assertEqual(self.store.maintain(30, now + week), store.TrashPruned(expired=1, shadows=0))
+        self.assertEqual(records(self.store.read_dropped()[0]), rows[2:])
+        self.assertEqual(self.store.maintain(30, now + week), store.TrashPruned(expired=0, shadows=0))
+
+    def test_a_crash_between_two_replacements_never_loses_the_bytes_of_a_damaged_line(self):
+        """The pass may be cut off after any one of its file replacements, with no rollback. At each of them the
+        original bytes of a damaged pins.jsonl and of a damaged Trash are still there, under their own name or as a
+        .corrupt backup, and pins.md is never newer than pins.jsonl."""
+        live, trash = b'{"id": 1}\n{cut off\n', b'{"id": 9}\n{"id": 1}\n{cut off too\n'
+        self.store.files.pins_jsonl.write_bytes(live)
+        self.store.files.dropped.write_bytes(trash)
+        self.store.files.pins_md.write_text("old")
+        self.sync_result = True
+        moments = []
+        real = os.replace
+
+        def replaced(source, target):
+            """Replaces the file, then notes what a crash right after it would leave in the state folder."""
+            real(source, target)
+            if Path(target).parent == self.state:
+                moments.append({p.name: p.read_bytes() for p in self.state.iterdir() if p.is_file()})
+
+        with mock.patch("os.replace", replaced):
+            self.store.maintain(30, time.time())
+        self.assertGreaterEqual(len(moments), 5)
+        for left in moments:
+            self.assertIn(live, [data for name, data in left.items() if name.startswith("pins.jsonl")])
+            self.assertIn(trash, [data for name, data in left.items() if name.startswith("pins.dropped.jsonl")])
+            if left["pins.md"] != b"old":
+                self.assertNotEqual(left["pins.jsonl"], live)
+
+
+# What a stored key or a field near it may be: two keys, one with every class of character, and values that are none.
+KEYS = ("q-7f3a9c2e1b4d5a6c", "AZaz09_-AZaz09_-")
+KEY_LIKE = st.sampled_from([*KEYS, KEYS[0][:-1], KEYS[0] + "x", None, 7])
+
+
+def key_row(pid: int, key: object, note: str, spelled: bool) -> bytes:
+    """The stored line of pin pid with this key and note; spelled writes the key's letters as JSON escapes, as an editor
+    of the file may."""
+    line = json.dumps({"id": pid, "note": note, "idem": key}, ensure_ascii=False)
+    if spelled and isinstance(key, str):
+        line = line.replace(json.dumps(key), '"%s"' % "".join("\\u%04x" % ord(c) for c in key))
+    return line.encode()
+
+
+KEY_ROWS = st.lists(st.tuples(KEY_LIKE, st.one_of(ANY_TEXT, st.sampled_from(KEYS)), st.booleans()), max_size=6)
+
+
+class HoldingTest(StoreBase):
+    """read_holding: the look-up of an idempotency key among the stored pins without a parse of all of them."""
+
+    def counted(self) -> tuple[PinStore, list[object]]:
+        """The store with parses that note every line they are asked for, and those notes."""
+        asked: list[object] = []
+
+        def noted(parse):
+            """parse, which notes what it is given."""
+            return lambda r: (asked.append(r), parse(r))[1]
+
+        return replace(self.store, parse=noted(parse_rec), parse_trashed=noted(parse_trash)), asked
+
+    def test_only_the_lines_with_the_key_are_parsed(self):
+        """Of two hundred live pins and as many in the Trash, each with a key of its own, one of each is parsed: the
+        history of closed and removed pins grows for ever, and every new pin asks."""
+        rows = [{"id": n, "note": "n", "idem": "key-%016d" % n} for n in range(1, 401)]
+        self.store.files.pins_jsonl.write_text(dump_jsonl(rows[:200]), encoding="utf-8")
+        self.store.files.dropped.write_text(dump_jsonl(rows[200:]), encoding="utf-8")
+        counted, asked = self.counted()
+        self.assertEqual([p.core.id for p in counted.read_holding("key-%016d" % 7)[0]], [7])
+        self.assertEqual([e.pin.core.id for e in counted.read_holding("key-%016d" % 307)[1]], [307])
+        self.assertEqual(len(asked), 2)
+
+    @given(live=KEY_ROWS, dropped=KEY_ROWS)
+    def test_the_key_is_held_by_the_same_pin_as_in_a_full_read(self, live, dropped):
+        """Whatever the notes hold and however the key is spelled in the file, with damaged lines between."""
+        for path, rows, first in ((self.store.files.pins_jsonl, live, 1), (self.store.files.dropped, dropped, 50)):
+            lines = [key_row(first + n, *row) for n, row in enumerate(rows)]
+            path.write_bytes(b"\n".join([*lines, b"{", b"\xff" + KEYS[0].encode(), b""]))
+        with redirect_stderr(io.StringIO()):
+            every = self.store.read_pins()[0], self.store.read_dropped()[0]
+            for key in KEYS:
+                self.assertEqual(keyed_pin(key, *self.store.read_holding(key)), keyed_pin(key, *every))
 
 
 class LockTest(StoreBase):
@@ -379,13 +593,122 @@ class IdTest(StoreBase):
         self.assertEqual(self.store.next_id([parse_pin({"id": 20})]), 21)
         self.assertEqual(self.store.files.seq.read_text(), "21")
 
-    def test_unreadable_seq_counts_as_zero(self):
-        """A garbled pins.seq falls back to the rows' largest id."""
+    def test_unreadable_seq_falls_back_to_the_rows(self):
+        """A garbled pins.seq in a folder with no other records falls back to the rows' largest id."""
         self.store.files.seq.write_text("x")
         self.assertEqual(self.store.next_id([parse_pin({"id": 4})]), 5)
 
+    def test_an_unreadable_seq_never_hands_out_the_id_of_a_dropped_or_archived_pin(self):
+        """A pins.seq that holds no number (empty after a full disk, garbled) or is gone while the server runs says
+        nothing about the ids handed out, so the next id is past the Trash and the archives too: a live pin with a
+        trashed pin's id hides that Trash entry, and the next cleanup deletes it. Each case is a run of its own, which
+        knows no number yet."""
+        self.put('{"id": 2}\n')
+        for text in ("", "\n", "x", None):
+            for path, last in ((self.store.files.dropped, 7), (self.state / "pins_260101_000000.jsonl.bak", 9)):
+                with self.subTest(seq=text, file=path.name):
+                    self.store = replace(self.store, numbers=HighWater())
+                    if text is None:
+                        self.store.files.seq.unlink()
+                    else:
+                        self.store.files.seq.write_text(text)
+                    path.write_text('{"id": %d}\n' % last)
+                    self.assertEqual(self.store.next_id(self.store.read_pins()[0]), last + 1)
+                    path.unlink()
+
+    def test_init_seq_replaces_a_seq_that_holds_no_number(self):
+        """Startup repairs an empty or garbled pins.seq as it fills a missing one."""
+        self.store.files.dropped.write_text('{"id": 5}\n')
+        for text in ("", "x"):
+            with self.subTest(seq=text):
+                self.store.files.seq.write_text(text)
+                self.store.init_seq()
+                self.assertEqual(self.store.files.seq.read_text(), "5")
+
+    def test_init_seq_raises_a_number_that_is_lower_than_an_id_on_disk(self):
+        """A pins.seq whose number is below a live, dropped or archived id (left by a version that counted a garbled
+        file as 0) is raised to the largest of them at startup."""
+        archive = self.state / "pins_260101_000000.jsonl.bak"
+        for path in (self.store.files.pins_jsonl, self.store.files.dropped, archive):
+            with self.subTest(file=path.name):
+                path.write_text('{"id": 5}\n')
+                self.store.files.seq.write_text("3")
+                self.store.init_seq()
+                self.assertEqual(self.store.files.seq.read_text(), "5")
+                path.unlink()
+
+    def test_a_trashed_pin_outlives_the_pins_saved_after_a_seq_that_was_too_low(self):
+        """Live #2, #5 in the Trash and a pins.seq of 3: no pin saved after the startup gets the number 5, so upkeep
+        does not take the Trash entry for a stale copy of a live pin and delete it."""
+        self.put('{"id": 2}\n')
+        self.store.files.dropped.write_text('{"id": 5}\n')
+        self.store.files.seq.write_text("3")
+        self.store.init_seq()
+        for _ in range(3):
+            self.store.transact(lambda pins: (pins.append(parse_pin({"id": self.store.next_id(pins)})), True))
+        self.store.maintain(30, time.time())
+        self.assertEqual([p.core.id for p in self.store.read_pins()[0]], [2, 6, 7, 8])
+        self.assertEqual(records(self.store.read_dropped()[0]), [{"id": 5}])
+
+    def id_files(self):
+        """The files that say which ids were handed out: pins.seq, and the ones read when it holds no number."""
+        archive = self.state / "pins_260101_000000.jsonl.bak"
+        return self.store.files.seq, self.store.files.pins_jsonl, self.store.files.dropped, archive
+
+    def test_no_id_is_handed_out_while_the_last_one_cannot_be_read(self):
+        """A pins.seq that is there but cannot be read, or without one a pin file that cannot be read, leaves the last
+        id unknown - only that file may remember a purged pin - so a save fails, names the file and writes nothing."""
+        for path in self.id_files():
+            with self.subTest(file=path.name):
+                path.symlink_to(path.name)  # a loop: there, and every read fails, also for root
+                before = {p.name: p.lstat().st_ino for p in self.state.iterdir()}
+                with self.assertRaisesRegex(OSError, re.escape(path.name)):
+                    self.store.next_id([parse_pin({"id": 4})])
+                with self.assertRaises(OSError):
+                    self.store.transact(lambda pins: (pins.append(parse_pin({"id": self.store.next_id(pins)})), True))
+                self.assertEqual({p.name: p.lstat().st_ino for p in self.state.iterdir()}, before)
+                path.unlink()
+
+    def test_startup_leaves_pins_seq_alone_while_the_last_id_cannot_be_read(self):
+        """Startup goes on with one warning that names the file it could not read, and replaces nothing: a number
+        taken from the other files could be one that was handed out before."""
+        for path in self.id_files():
+            with self.subTest(file=path.name):
+                self.store.files.seq.write_text("3")
+                path.unlink(missing_ok=True)
+                path.symlink_to(path.name)
+                before = {p.name: p.lstat().st_ino for p in self.state.iterdir()}
+                with redirect_stderr(io.StringIO()) as output:
+                    self.store.init_seq()
+                self.assertRegex(output.getvalue(), r"\Awarning: [^\n]*%s[^\n]*\n\Z" % re.escape(str(path)))
+                self.assertEqual({p.name: p.lstat().st_ino for p in self.state.iterdir()}, before)
+                path.unlink()
+
+    @unittest.skipUnless(Path("/proc/self/mem").exists(), "needs a file that opens and fails at its first read")
+    def test_a_read_that_fails_after_the_open_names_the_file_too(self):
+        """The system names no file in the error of a failed read (a bad disk); the warning and the refused save do."""
+        for path in (self.store.files.seq, self.store.files.dropped):
+            with self.subTest(file=path.name):
+                path.symlink_to("/proc/self/mem")
+                with redirect_stderr(io.StringIO()) as output:
+                    self.store.init_seq()
+                self.assertIn(str(path), output.getvalue())
+                with self.assertRaisesRegex(OSError, re.escape(str(path))) as refused:
+                    self.store.next_id([])
+                self.assertEqual(refused.exception.errno, errno.EIO)
+                path.unlink()
+
+    @unittest.skipIf(os.geteuid() == 0, "root lists a folder whatever its mode")
+    def test_a_state_folder_that_cannot_be_listed_hides_no_archive(self):
+        """Without the folder's listing the archives are unseen, not absent: no id is handed out from what is left."""
+        (self.state / "pins_260101_000000.jsonl.bak").write_text('{"id": 9}\n')
+        self.state.chmod(0o300)
+        self.addCleanup(self.state.chmod, 0o700)
+        with self.assertRaises(PermissionError):
+            self.store.next_id([parse_pin({"id": 4})])
+
     def test_init_seq_takes_the_max_over_live_archived_and_dropped(self):
-        """A state directory without pins.seq gets it once from the largest id anywhere; an existing one is kept."""
+        """A state directory without pins.seq gets it from the largest id anywhere; a higher number is never lowered."""
         self.put('{"id": 2}\n')
         (self.state / "pins_260101_000000.jsonl.bak").write_text('{"id": 8}\n')
         self.store.files.dropped.write_text('{"id": 5}\n')
@@ -445,10 +768,10 @@ class WriteLinkTest(StoreBase):
         order = []
         real = store.atomic_write
 
-        def spy(path, text, mode=None):
+        def spy(path, text, **how):
             """Records which file was replaced, then replaces it."""
             order.append(path.name)
-            real(path, text, mode)
+            real(path, text, **how)
 
         with mock.patch.object(store, "atomic_write", side_effect=spy):
             self.assertIsNone(self.store.write_link(self.LINKS, None, self.md))
@@ -474,11 +797,11 @@ class WriteLinkTest(StoreBase):
         """When pins.md cannot be replaced the new link stands and the answer is PinsMdNotWritten."""
         real = store.atomic_write
 
-        def fail_md(path, text, mode=None):
+        def fail_md(path, text, **how):
             """Replaces pairs.json; refuses pins.md."""
             if path.name == "pins.md":
                 raise OSError("disk full")
-            real(path, text, mode)
+            real(path, text, **how)
 
         with mock.patch.object(store, "atomic_write", side_effect=fail_md):
             answer = self.store.write_link(self.LINKS, None, self.md)
@@ -517,17 +840,11 @@ class WriteLinkTest(StoreBase):
 
 
 class HelperTest(unittest.TestCase):
-    """The two pure helpers: the stored line format and lookup by id."""
+    """The stored line format."""
 
     def test_dump_jsonl_keeps_non_ascii_and_ends_each_line(self):
         """Each record is one compact JSON line with non-ASCII kept as is."""
         self.assertEqual(dump_jsonl([{"id": 1, "note": "고쳐"}, {"id": 2}]), '{"id": 1, "note": "고쳐"}\n{"id": 2}\n')
-
-    def test_find_pin_returns_the_row_itself(self):
-        """find_pin returns the stored row (so a step can change it in place), or None for a missing id."""
-        rows = [{"id": 1}, {"id": 2}]
-        self.assertIs(find_pin(rows, 2), rows[1])
-        self.assertIsNone(find_pin(rows, 3))
 
 
 # ---------------------------------------------------------------- through server.py's wiring
@@ -736,14 +1053,14 @@ class Store(Base):
     def test_add_pin_stamps_pdf_build(self):
         # design 1: pin the coordinate system frac points into by "which build it was" (pdf_build), not the wall clock.
         pid = self.add()
-        self.assertEqual(self.pin(pid)["pdf_build"], limn_build.cur_pages(ps.APP.docs[0]).name)
+        self.assertEqual(self.pin(pid)["pdf_build"], document_store.cur_pages(ps.APP.docs[0]).name)
 
     def test_add_pin_keeps_client_pdf_build(self):
         """A pin keeps the pdf_build the viewer sends; a bad name is refused as bad_pdf_build."""
         # the viewer sends back pdf_build from the pick response as-is (the build on screen at drag time) —
         # a drag made right after a rebuild, before the screen updates, must stay tagged with the old build.
         (ps.APP.C.state / "pages-20260101000000").mkdir()
-        ps.APP.C.pages_ptr.write_text("pages-20260101000000")
+        (ps.APP.C.state / "pages.cur").write_text("pages-20260101000000")
         pid = add_pin(
             {"file": str(self.main), "lo": 4, "hi": 5, "page": 1, "pdf_build": "pages"}, dict(LOCAL_ACTOR)
         ).record["id"]
@@ -755,7 +1072,7 @@ class Store(Base):
 
     def _new_build(self, name="pages-20260101000000"):
         (ps.APP.C.state / name).mkdir(exist_ok=True)
-        ps.APP.C.pages_ptr.write_text(name)
+        (ps.APP.C.state / "pages.cur").write_text(name)
         return name
 
     def test_edit_loc_with_new_frac_restamps_pdf_build(self):
@@ -829,7 +1146,7 @@ class Store(Base):
 
     def test_meta_exposes_pages_build(self):
         d = ps.APP.document_views.meta(ps.APP.docs[0], dict(LOCAL_ACTOR), light=True)
-        self.assertEqual(d["pages_build"], limn_build.cur_pages(ps.APP.docs[0]).name)
+        self.assertEqual(d["pages_build"], document_store.cur_pages(ps.APP.docs[0]).name)
 
 
 class LegacyPinsNotRewritten(Base):
@@ -850,7 +1167,7 @@ class LegacyPinsNotRewritten(Base):
             "done": True,
             "done_at": "2026-09-21 21:00:00",
             "close_reply": "고침",
-            "anchor": mapping.anchor_of(
+            "anchor": line_anchors.anchor_of(
                 files.tex_lines(files.file_in_tree(str(self.main), self.main.parent, self.main.parent / "state")), 4, 5
             ),
             "synced_at": self.main.stat().st_mtime + 10,

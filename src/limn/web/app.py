@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol, TypeAlias
+from typing import Protocol, TypeAlias
 
 from limn.runtime.activity import RequestActivity
 from limn.runtime.config import RunConfig
@@ -12,16 +12,16 @@ from limn.security.application import RequestGuards
 from limn.web.errors import Messages
 from limn.web.routes import PathPolicy, RouteBundle
 
-Json: TypeAlias = dict[str, Any]
-Query: TypeAlias = dict[str, list[str]]
+Json: TypeAlias = dict[str, object]
 Document: TypeAlias = Doc
 Principal: TypeAlias = access.Principal
+Actor: TypeAlias = access.Actor
 
 
 class PeopleRecorder(Protocol):
     """The human-change recording operation needed after successful changing POSTs."""
 
-    def record(self, actor: Json, now: float | None = None, role: access.Role | None = None) -> bool:
+    def record(self, actor: Actor, now: float | None = None, role: access.Role | None = None) -> bool:
         """Record a real human change with the verified role; return whether the file changed."""
         ...
 

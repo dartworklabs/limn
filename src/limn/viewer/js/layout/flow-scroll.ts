@@ -162,10 +162,12 @@ function armGlide(to: number): ScrollBehavior {
     setJumpTarget(top);
     IS_GLIDING = true;
     LAST_SCROLL_AT = performance.now();
-  } else if (JUMP_TARGET !== null) {
-    setJumpTarget(null);
+  } else {
+    // This scroll replaces a glide in flight (reduced motion turned on during it), and its guard goes with it - also one
+    // whose target lapsed before it ended, as a slow machine's does (lapseJump).
+    if (JUMP_TARGET !== null) setJumpTarget(null);
     IS_GLIDING = false;
-  } // this scroll replaces a glide in flight (reduced motion turned on during it): its guard goes with it
+  }
   return how;
 }
 function glideTo(top: number) {

@@ -5,6 +5,7 @@ import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translate } from '../platform/i18n.ts';
 import { $ } from '../platform/dom.ts';
 import { REPLY } from '../app/state.ts';
+import { drawDoneRows } from './view-list-scroll.ts';
 import { findRowFocus, restoreRowFocus, resultRow } from './view-review-pick.ts';
 
 // Whether the done section shows its pins as result rows. Not remembered: a reload shows archive rows again, as a
@@ -34,7 +35,7 @@ function drawDoneRead(list: Pin[], open: boolean, listed = list.length): boolean
   button.setAttribute('aria-pressed', String(DONE_READ));
   setHtml(button, html`${DONE_READ ? lucideIcon('check') : ''}${translate('결과로 읽기')}`);
   $('#sec-done').classList.toggle('rv-reading', DONE_READ);
-  if (DONE_READ) setHtml($('#done-list'), html`${list.map((pin) => resultRow(pin, true))}`);
+  if (DONE_READ) drawDoneRows(list, (pin) => resultRow(pin, true));
   restoreRowFocus(keep, [$('#done-read'), $('#done-toggle')]);
   return DONE_READ;
 }

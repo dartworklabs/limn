@@ -4,16 +4,18 @@ A module's role comes from its path below src/limn, never from a list of modules
 every `__init__.py` as its package's surface, then the basename (`rules.py`, or `<anything>_rules.py`) through
 ROLE_WORDS, then the boundary package it sits in (PATH_ROLES). A module none of these name has no role, and that is a
 violation. Each role in ROLES says which roles' modules it may import, whether it may perform I/O, use isinstance or
-import limn.web, and whether its public signatures and fields are checked for primitive types. Three rules hold in
-every role: no typing.cast, no `# type: ignore` or `# pyright:` comment, and no irrefutable `case` (`case _`, a bare
-capture) unless its body is `assert_never(...)`.
+import limn.web, and whether its public signatures and fields are checked for primitive types. Four rules hold in
+every role: no typing.cast, no `# type: ignore` or `# pyright:` comment, no irrefutable `case` (`case _`, a bare
+capture) unless its body is `assert_never(...)`, and no function of more than MAX_BRANCHES branches. A function over
+that limit counts once for each branch beyond it, so one that the baseline lets stand cannot grow either.
 
 Counts per module and rule are held to tools/fitness-baseline/<slice>.json, one file per top-level package of
 src/limn (root.json for the files directly under it), so work on different slices edits different files. A count above
 its baseline fails (new code meets the rules); a count below it fails too until --update lowers the baseline, and
---update refuses to raise one. --rename OLD=NEW carries a moved module's counts to its new path within one --update.
+--update refuses to raise one. --rename OLD=NEW carries a moved module's counts to its new path within one --update,
+and --split OLD=NEW,NEW... those of a module taken apart to its parts: together they may hold no more than it did.
 
-Run: uv run python tools/check_fitness.py [--update [--rename OLD=NEW ...]]
+Run: uv run python tools/check_fitness.py [--update [--rename OLD=NEW ...] [--split OLD=NEW,NEW... ...]]
 """
 
 import argparse
@@ -167,7 +169,7 @@ ROLES: dict[str, Role] = {
     ),
 }
 
-ENTRY_POINTS = {"server.py", "cli.py", "__main__.py"}
+ENTRY_POINTS = {"server.py", "home_server.py", "cli.py", "__main__.py"}
 # Basename word -> role; `<word>.py` and `<anything>_<word>.py` both take the role.
 ROLE_WORDS = {
     "rules": "decision",
@@ -248,18 +250,24 @@ RULES = (
     "ignore-comment",
     "wildcard-case",
     "primitive",
+    "branches",
 )
+# The most branches one function may have, those of the functions inside it included. Lines are not limited: a plain
+# list of like steps may be long.
+MAX_BRANCHES = 30
 IGNORE_COMMENT = re.compile(r"#\s*(?:type:\s*ignore|pyright\s*:)")
 
 
 @dataclass(frozen=True)
 class Violation:
-    """One broken rule: the module's path below src/limn, the rule, the line, and what broke it."""
+    """One broken rule: the module's path below src/limn, the rule, the line, what broke it, and how many times over it
+    counts."""
 
     path: str
     rule: str
     line: int
     detail: str
+    times: int = 1
 
     def __str__(self) -> str:
         """The `path:line: rule: detail` form the command prints."""
@@ -561,6 +569,43 @@ def _asserts_never(body: Sequence[ast.stmt]) -> bool:
     return (func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")) == "assert_never"
 
 
+def functions(tree: ast.Module) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """The functions and methods of a module that are not inside another function."""
+    waiting: list[ast.AST] = [tree]
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node
+        else:
+            waiting.extend(ast.iter_child_nodes(node))
+
+
+def branches(function: ast.AST) -> int:
+    """How many branches a function has, with those of the functions inside it: each condition, loop, `case`, exception
+    handler, comprehension and assertion, and each further operand of `and` and `or`."""
+    found = 0
+    for node in ast.walk(function):
+        if isinstance(node, ast.BoolOp):
+            found += len(node.values) - 1
+        elif isinstance(node, ast.comprehension):
+            found += 1 + len(node.ifs)
+        elif isinstance(node, BRANCHING):
+            found += 1
+    return found
+
+
+BRANCHING = (
+    ast.If,
+    ast.IfExp,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.ExceptHandler,
+    ast.match_case,
+    ast.Assert,
+)
+
+
 def scan(sources: Mapping[str, str]) -> list[Violation]:
     """Every violation in a set of production modules, keyed by path below src/limn (`pins/model.py`)."""
     trees = {path: ast.parse(text, filename=path) for path, text in sources.items()}
@@ -615,6 +660,11 @@ def scan(sources: Mapping[str, str]) -> list[Violation]:
                 if not _asserts_never(node.body):
                     line = node.pattern.lineno
                     found.append(Violation(path, "wildcard-case", line, "an irrefutable case without assert_never"))
+        for function in functions(tree):
+            over = (has := branches(function)) - MAX_BRANCHES
+            if over > 0:
+                detail = f"{function.name} has {has} branches, {over} over {MAX_BRANCHES}"
+                found.append(Violation(path, "branches", function.lineno, detail, over))
         for token in tokenize.generate_tokens(io.StringIO(sources[path]).readline):
             if token.type == tokenize.COMMENT and IGNORE_COMMENT.search(token.string):
                 found.append(Violation(path, "ignore-comment", token.start[0], token.string.strip()))
@@ -642,7 +692,9 @@ Counts = dict[str, dict[str, int]]
 
 def count(violations: Sequence[Violation]) -> Counts:
     """Violations per module path and rule, without zero entries."""
-    tally = Counter((v.path, v.rule) for v in violations)
+    tally: Counter[tuple[str, str]] = Counter()
+    for v in violations:
+        tally[v.path, v.rule] += v.times
     result: Counts = {}
     for (path, rule), n in sorted(tally.items()):
         result.setdefault(path, {})[rule] = n
@@ -674,6 +726,31 @@ def renamed(baseline: Counts, renames: Mapping[str, str]) -> tuple[Counts, list[
             problems.append(f"--rename {old}={new}: the baseline already lists {new}")
         else:
             moved[new] = moved.pop(old)
+    return moved, problems
+
+
+def taken_apart(counts: Counts, baseline: Counts, splits: Mapping[str, Sequence[str]]) -> tuple[Counts, list[str]]:
+    """The baseline with each OLD path's counts handed to its parts as they are now, and the refusals: an OLD that the
+    baseline lacks, a part it already holds, and a rule that the parts break more often together than OLD did. A module
+    whose name says no role breaks that rule once, and so does each part of it."""
+    moved = {path: dict(rules) for path, rules in baseline.items()}
+    problems = []
+    for old, parts in splits.items():
+        name = f"--split {old}={','.join(parts)}"
+        held = [part for part in parts if part in moved]
+        if old not in moved:
+            problems.append(f"{name}: the baseline lists no {old}")
+            continue
+        if held:
+            problems.append(f"{name}: the baseline already lists {', '.join(held)}")
+            continue
+        before = moved.pop(old)
+        for rule in RULES:
+            now = sum(counts.get(part, {}).get(rule, 0) for part in parts)
+            most = before.get(rule, 0) * (len(parts) if rule == "role-unknown" else 1)
+            if now > most:
+                problems.append(f"{name}: {rule} {now} in the parts, {most} before")
+        moved |= {part: dict(counts[part]) for part in parts if part in counts}
     return moved, problems
 
 
@@ -745,12 +822,27 @@ def parse_renames(pairs: Sequence[str]) -> dict[str, str]:
     return renames
 
 
+def parse_splits(pairs: Sequence[str]) -> dict[str, list[str]]:
+    """The OLD=NEW,NEW... values of --split as paths below src/limn; a malformed value exits with a message."""
+    splits = {}
+    for value in pairs:
+        old, _, new = value.partition("=")
+        parts = new.split(",")
+        if not old or len(parts) < 2 or not all(parts) or len(set(parts)) < len(parts):
+            raise SystemExit(f"--split takes OLD=NEW,NEW..., got {value!r}")
+        splits[old.removeprefix("src/limn/")] = [part.removeprefix("src/limn/") for part in parts]
+    return splits
+
+
 def main(argv: Sequence[str]) -> int:
     """Compare the counts with the baseline (exit 1 on any difference); with --update lower the baseline to them."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--update", action="store_true", help="lower the baseline to the current counts")
     parser.add_argument(
         "--rename", action="append", default=[], metavar="OLD=NEW", help="carry a moved module's counts"
+    )
+    parser.add_argument(
+        "--split", action="append", default=[], metavar="OLD=NEW,NEW...", help="hand a module's counts to its parts"
     )
     args = parser.parse_args(argv)
     sources = production_sources(SOURCE)
@@ -768,6 +860,8 @@ def main(argv: Sequence[str]) -> int:
     if args.update:
         baseline, problems = renamed(baseline, parse_renames(args.rename))
         if not problems:
+            baseline, problems = taken_apart(counts, baseline, parse_splits(args.split))
+        if not problems:
             problems = lowered(counts, baseline)
         for line in problems:
             print(line, file=sys.stderr)
@@ -777,8 +871,8 @@ def main(argv: Sequence[str]) -> int:
         written = write_baseline(BASELINE_DIR, counts)
         print(f"lowered {len(written)} baseline file(s): {sum(sum(r.values()) for r in counts.values())} violations")
         return 0
-    if args.rename:
-        print("--rename only applies with --update", file=sys.stderr)
+    if args.rename or args.split:
+        print("--rename and --split only apply with --update", file=sys.stderr)
         return 1
     problems = compare(counts, baseline)
     for line in problems:

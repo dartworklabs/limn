@@ -1,4 +1,4 @@
-import { pinState, lineRange } from '../app/rules-pins.ts';
+import { pinState, placeName } from '../app/rules-pins.ts';
 import { VERDICT_PLACE, PIN_STATE, REQUEST_KIND } from '../app/rules-tables.ts';
 import { COMPOSE, DOC, META, imeKey, isFigureKind, KIND_NEW, setComposeRetryVerdict } from '../app/state.ts';
 import { SUGGEST_DRAFT } from '../composer/state-suggest.ts';
@@ -202,6 +202,13 @@ function verdictButton(
     : line
       ? translateTemplate('{word} 판정 — {target}', { word: choice.label, target })
       : translateTemplate('{word} 판정으로 저장 — {target}', { word: choice.label, target });
+  // A line's waiting word carries the word it is at rest too: where the words stand in rows it keeps that width
+  // (.vd-arm, components.css).
+  const label = !armed
+    ? choice.label
+    : line
+      ? html`<span class="vd-arm">${translateTemplate('{word} 확정', { word: choice.label })}</span>`
+      : translateTemplate('{word} 확정', { word: choice.label });
   const forFigure = where === VERDICT_PLACE.COMPOSER && !!figureVerdictRoot(COMPOSE.current);
   let tip = armed
     ? name
@@ -226,7 +233,7 @@ function verdictButton(
   return html`<button type="button" class="vd-b hit${choice.confirm ? ' vd-confirm' : ''}${armed ? ' armed' : ''}" translate="no" data-act="${where === VERDICT_PLACE.COMPOSER ? 'verdict-save' : 'pv-save'}" \
 data-key="${choice.key}" data-page="${page}" aria-label="${name}"${line ? html` aria-pressed="${on ? 'true' : 'false'}"` : ''}${on && pressed !== PRESSED_AS.SAVING ? html` aria-describedby="pv-on-${page}"` : ''}${on && pressed === PRESSED_AS.SAVING ? html` aria-description=""` : ''}\
 ${quiet || (armed && line) ? html` data-tip-press="${tip}"` : html` data-tip="${tip}"`}${keyNumber ? html` data-kn="${keyNumber}"` : ''}${said ? html` aria-keyshortcuts="${keyNumber}"` : ''}${off ? (line ? html` aria-disabled="true"` : html` disabled`) : ''}>\
-${on ? lucideIcon('check') : ''}<span class="lbl">${armed ? translateTemplate('{word} 확정', { word: choice.label }) : choice.label}</span></button>`;
+${on ? lucideIcon('check') : ''}<span class="lbl"${armed && line ? html` data-rest="${choice.label}"` : ''}>${label}</span></button>`;
 }
 
 // A page line's word state (verdictButton's `pressed`): not pressed, or pressed as the person's own open verdict (a
@@ -268,9 +275,7 @@ function pressedAsOf(pin: Pin) {
 function selectionTargetName(selection: ComposerSelection) {
   const figureRoot = figureVerdictRoot(selection);
   if (figureRoot && selection.page !== undefined) return figureName(selection.page, figureRoot);
-  return isRegion(selection)
-    ? translateTemplate('{page}쪽 영역', { page: selection.page })
-    : selection.name + ' ' + lineRange(selection.lo, selection.hi);
+  return isRegion(selection) ? translateTemplate('{page}쪽 영역', { page: selection.page }) : placeName(selection);
 }
 
 // A figure's name for a person: its title in the map (meta pages[].title, '[후보] PL26 · …'), else '그림 <id>', with

@@ -34,6 +34,7 @@ ASKED = {"seq": 4, "navigation": 7, "touches": 2, "build": "pages", "linked": Tr
 # Each lookup table rules-pair.ts reads its words from, for a harness that pulls a function reading one.
 TABLES = (
     "PAIR_TIMING",
+    "SAME_TOP",
     "PLACE_NONE_NOTE",
     "ARRIVAL_ERROR_NOTE",
     "DEPARTURE_ERROR_NOTE",
@@ -48,7 +49,7 @@ HEAD_TABLES = (
     "EQUATION_REFERENCE",
     "CITATION_COMMAND",
     "DROPPED_COMMANDS",
-    "ADDRESS_COMMANDS",
+    "SECOND_KEPT_COMMANDS",
     "OPTION_COMMANDS",
     "PRINTED_COMMANDS",
     "ESCAPED_SYMBOLS",
@@ -170,6 +171,27 @@ def test_arrival_depth_from_a_float_is_its_box_s_height():
     point = {"page": 3, "y": 0.5, "depth": 256, "pageHeight": 1000}
     expr = "arrivalDepth(%s,'pages',%s)" % (json.dumps(point), json.dumps(FLOAT))
     assert node(["placeOnPage", "arrivalDepth"], expr) == pytest.approx(56)
+
+
+def test_place_height_is_that_of_the_one_box_the_place_opens():
+    """A side whose one box starts at its place is as tall as from the place to the box's foot, the two tops measured up
+    to a hundredth of the page apart; a side of several boxes, one whose box starts elsewhere on the page (the first
+    line stands inside it), one with no box and one with no page have no height."""
+    figure = {**SIDE, "y": 0.3, "boxes": [{"page": 3, "frac": [0.1, 0.3, 0.8, 0.25]}]}
+    near = {**figure, "y": 0.305}
+    inside = {**figure, "y": 0.45}
+    two = {**figure, "boxes": [*figure["boxes"], {"page": 4, "frac": [0.1, 0.1, 0.8, 0.1]}]}
+    sides = [figure, near, FLOAT, inside, two, {**figure, "boxes": []}, {"ranges": [], "place_error": "no_build"}]
+    expr = "[%s]" % ",".join("placeHeight(%s)" % json.dumps(side) for side in sides)
+    assert node(["placeOnPage", "placeHeight"], expr) == pytest.approx([0.25, 0.245, 0.2, 0, 0, 0, 0])
+
+
+def test_whole_depth_moves_a_place_no_farther_than_it_needs():
+    """Between 40 and 800: a place that stands whole at its depth stays; one that would run past the foot is raised, one
+    that would start above the top is lowered, just enough; one taller than the room, or of no known height, stays."""
+    asked = [(256, 300), (600, 300), (-90, 300), (256, 760), (256, 761), (-90, 0)]
+    expr = "[%s]" % ",".join("wholeDepth(%d,%d,40,800)" % each for each in asked)
+    assert node(["wholeDepth"], expr) == [256, 500, 40, 40, 256, -90]
 
 
 def test_arrival_note_per_level_and_reason():
@@ -377,6 +399,10 @@ READABLE_HEADS = [
     ("A\\\\[2pt][0,1) is half-open", "A [0,1) is half-open"),
     ("\\begin{itemize} \\item First \\includegraphics[width=3cm]{a.pdf}", "First"),
     ("see \\href{https://example.com/a}{the site}", "see the site"),
+    # The words of a colour stay and its name goes, as an argument or as a declaration, with its model.
+    ("the \\textcolor{red}{revised words} and \\textcolor[rgb]{1,0,0}{more} here", "the revised words and more here"),
+    ("{\\color{blue}New text} on \\colorbox {yellow} {marked words}", "New text on marked words"),
+    ("\\textcolor{red}{cut sho", "cut sho"),
     # White space between a command and its arguments is skipped, as TeX does (the head joins lines with spaces); the
     # space after a command with no argument stays.
     ("by \\citep [see] {a,b} next", "by [a, b] next"),
@@ -603,7 +629,7 @@ class PairState(unittest.TestCase):
             "console.log(JSON.stringify(calls));})();"
         )
         names = ["withDocQuery", "askPlaceAtPoint", "askPlaceOfLines", "readPair", "setLink"]
-        calls = self.served(names, ["LAG_PAGE_ROWS", "PAIR_LINK_SOURCE"], "var DOC='ms';" + body)
+        calls = self.served(names, ["LAG_PAGE_ROWS", "PAIR_LINK_SOURCE", "API_WAIT"], "var DOC='ms';" + body)
         assert calls == [
             ["GET /api/pair-place", "?page=2&x=0.25&y=0.5&pdf_build=pages-1&doc=ms", None],
             ["GET /api/pair-place", "?file=kr%2Fmain.tex&lo=3&hi=4&doc=ms", None],
@@ -646,7 +672,9 @@ class PairState(unittest.TestCase):
             "return {status:403,data:{error:'x'}};}"
             "(async()=>{const data=await setLink('ms',true);console.log(JSON.stringify([seen,data]));})();"
         )
-        (expect, source), data = self.served(["withDocQuery", "setLink"], ["PAIR_LINK_SOURCE"], "var DOC='ms';" + body)
+        (expect, source), data = self.served(
+            ["withDocQuery", "setLink"], ["PAIR_LINK_SOURCE", "API_WAIT"], "var DOC='ms';" + body
+        )
         assert sorted(expect) == [403, 500, 503]
         assert source == "pair-link"
         assert data == {"error": "x"}

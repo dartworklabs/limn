@@ -14,6 +14,9 @@ drawn at, so no page moves as lines are skipped and drawn again, at any place in
 far from the view - its page's verdict saved elsewhere, its width - is measured drawn and stands at its new height, and
 shows what it holds when it comes in.
 
+A scroll also changes texts of the bar - the section and the page read -, and each of them must restyle a part of the
+document only. That is a count too, of the elements in the style recalculations.
+
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_verdict_scroll.py
 """
 
@@ -27,7 +30,7 @@ from helpers import blank_png, ps, split_resp
 from helpers_access import ALICE, talk_to
 from helpers_browser import BrowserBase, settle
 from helpers_csp import add_test_style
-from helpers_trace import SCROLL_ADDING_FONTS, laid_out, traced
+from helpers_trace import SCROLL_ADDING_FONTS, laid_out, restyled, traced
 
 N_PAGES = 60  # each a figure with its line; the issue's document had 88
 WORDS = {
@@ -60,6 +63,11 @@ PAGE_TOPS = """() => {const d = document.querySelector('#doc').getBoundingClient
   return [...document.querySelectorAll('#doc .pgw')].map(w => w.getBoundingClientRect().top - d);}"""
 # Scrolls the PDF area to fraction f of its range.
 SCROLL_TO = "f => {const L = document.querySelector('#left'); L.scrollTop = (L.scrollHeight - L.clientHeight) * f;}"
+# Puts n texts into the bar's section name one after another, each followed by a layout as in a frame of its own; returns
+# how many elements of the page are drawn.
+BAR_TEXTS = """n => {const at = document.querySelector('#section-current');
+  for (let i = 0; i < n; i++) { at.textContent = 'section ' + i; void at.offsetHeight; }
+  return [...document.querySelectorAll('*')].filter(e => e.checkVisibility({contentVisibilityAuto: true})).length;}"""
 # Whether page n's line is drawn (not skipped).
 DRAWN = "n => document.querySelector('#doc .pv[data-page=\"' + n + '\"]>.pv-t').checkVisibility({contentVisibilityAuto: true})"
 
@@ -170,6 +178,20 @@ class ManyLinesWhileThePdfScrolls(SixtyFigurePages):
             " (layouts %s, long tasks %s ms)" % (max(laid), max(drawn), nodes, sorted(laid, reverse=True)[:8], long),
         )
 
+    def test_a_text_of_the_bar_restyles_fewer_elements_than_are_drawn(self):
+        """The bar names the section and counts the page that is read, so most steps of a scroll change a text of it. Chromium
+        keeps one list of what the style rules with :has() style inside the box they ask about, and at any change of a
+        text it restyles every element on that list, wherever the text is. A rule that names nothing there
+        ('.pv-t:has(>.pv-undo)>*') puts every element on it. Two such rules of the page line did: 1,815 elements at each text,
+        with about 950 drawn, against 494 without them, and nearly three times the style work in a scroll."""
+        page = self.on_fig(must_skip=False)
+        page.evaluate("clearInterval(LIGHT_TIMER)")  # no poll's redraw is counted
+        settle(page)
+        drawn, events = traced(page, BAR_TEXTS, 5)
+        counts = restyled(events)
+        self.assertGreaterEqual(len(counts), 5, "a text without a style recalculation in the trace")
+        self.assertLess(max(counts), drawn, "elements restyled at each text of the bar: %s" % counts)
+
     def test_through_the_document_no_page_moves_and_no_line_near_the_view_is_skipped(self):
         """From the top to the end in steps: at each, lines are skipped, none in the view nor the reading line is, every
         line stands at the height it is drawn at, and every page stands where it stood at the top."""
@@ -216,7 +238,11 @@ class ManyLinesWhileThePdfScrolls(SixtyFigurePages):
         self.assertEqual(page.evaluate(HEIGHTS), [], "lines that stand at another height than they are drawn at")
         self.skipped(page, n)
         before = page.evaluate("s => document.querySelector(s).getBoundingClientRect().height", line)
-        page.evaluate("s => {const l = document.querySelector(s); l.style.width = '300px'; fitPageLines([l]);}", line)
+        # by a rule: a width on the line itself lasts until a redraw, a poll's too, writes its own again (sizePageLines)
+        add_test_style(page, "body.test-narrow %s{width:300px!important}" % line)
+        page.evaluate(
+            "s => {document.body.classList.add('test-narrow'); fitPageLines([document.querySelector(s)]);}", line
+        )
         settle(page)
         self.skipped(page, n)
         got = page.evaluate(
@@ -231,7 +257,7 @@ class ManyLinesWhileThePdfScrolls(SixtyFigurePages):
             page.evaluate("s => getComputedStyle(document.querySelector(s)).contentVisibility", line), "visible"
         )
         page.evaluate("document.activeElement.blur()")
-        page.evaluate("sizePageLines()")
+        page.evaluate("()=>{document.body.classList.remove('test-narrow'); sizePageLines();}")
         page.evaluate("s => document.querySelector(s).parentElement.scrollIntoView({block: 'center'})", line)
         settle(page)
         self.assertTrue(page.evaluate(DRAWN, n), "the line scrolled to is skipped")

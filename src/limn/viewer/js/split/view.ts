@@ -201,6 +201,7 @@ function applyOrientation() {
   // The launch buttons show the separator's direction even before the pane opens.
   const grip = $('#split-grip');
   grip.setAttribute('aria-orientation', orient === SPLIT_ORIENT.ROW ? 'vertical' : 'horizontal');
+  body.dataset.splitWay = orient;
   if (!SPLIT.open) return orient;
   const changed = orient !== SPLIT.orient;
   setSplitOrient(orient);

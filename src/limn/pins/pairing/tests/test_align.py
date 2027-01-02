@@ -10,9 +10,8 @@ from limn.pins.pairing.align_rules import (
     OTHER_ENV,
     PAIR_CELLS,
     RANGES_MAX,
-    REGION_CELLS,
+    UNEVEN,
     align,
-    block_score,
     blocks_by_level,
 )
 from limn.pins.pairing.model import (
@@ -26,7 +25,7 @@ from limn.pins.pairing.model import (
     LineNo,
     SourceLine,
 )
-from limn.pins.pairing.tests.cases import align_texts, doc
+from limn.pins.pairing.tests.cases import align_texts, block_score, doc
 from limn.pins.pairing.token_rules import tokens_of, weights
 
 
@@ -83,8 +82,8 @@ def bundle_with(alignment: Alignment, source_block: int) -> Bundle:
 
 
 def test_the_constants_are_the_specs():
-    assert (FLOOR, MARGIN, CONTAIN, OTHER_ENV) == (0.34, 0.10, 0.50, 0.5)
-    assert (REGION_CELLS, PAIR_CELLS, RANGES_MAX) == (250_000, 4_000_000, 8)
+    assert (FLOOR, MARGIN, CONTAIN, OTHER_ENV, UNEVEN) == (0.34, 0.10, 0.50, 0.5, 1.6)
+    assert (PAIR_CELLS, RANGES_MAX) == (20_000_000, 8)
 
 
 def test_a_label_printed_once_in_each_document_pairs_blocks_of_one_kind():
@@ -114,14 +113,37 @@ def test_a_block_linked_by_labels_to_two_blocks_goes_to_a_group():
     ]
 
 
+def test_a_block_labels_join_to_two_blocks_pairs_with_no_third_one():
+    """The translation puts two labelled equations in one, which also holds what a third equation of the source does:
+    what it holds does not pair the two against the labels, from either side."""
+    apart = Doc().env("equation", "\\label{eq:a}", "\\cite{p,q,r}").env("equation", "\\label{eq:b}", "\\cite{x,y,z}")
+    apart.env("equation", numbers(1, 30))
+    joined = Doc().env("equation", "\\label{eq:a} \\\\ \\label{eq:b}", numbers(1, 30)).para("\\cite{p,q,r,x,y,z}")
+    assert shape(run(apart, joined)) == [("group", "between", (0, 1, 2), (0, 1))]
+    assert shape(run(joined, apart)) == [("group", "between", (0, 1), (0, 1, 2))]
+
+
+def test_a_label_without_a_name_is_no_evidence():
+    """An empty \\label{ } in each document says nothing of the two blocks that hold one."""
+    source, translation = Doc().env("equation", "\\label{} a"), Doc().env("equation", "\\label{ } b")
+    assert shape(run(source, translation)) == [("group", "between", (0,), (0,))]
+
+
 def test_a_float_label_pair_is_a_pair_but_no_anchor():
     figure = ("\\begin{figure}", "\\caption{가}\\label{fig:a}", "\\end{figure}")
     source = Doc().env("figure", *figure, floating=True).para("\\cite{p1}").para("\\cite{p2}")
     translation = Doc().para("\\cite{p1}").para("\\cite{p2}").env("figure", *figure, floating=True)
-    assert shape(run(source, translation)) == [
-        ("block", "tokens", (1,), (0,)),
-        ("block", "tokens", (2,), (1,)),
-        ("block", "label", (0,), (2,)),
+    kept = Doc().para("\\cite{p1}").para("\\cite{p2}").env("figure", *figure)
+    for other in (translation, kept):  # one that floats in one of the two documents alone is no anchor either
+        assert shape(run(source, other)) == [
+            ("block", "tokens", (1,), (0,)),
+            ("block", "tokens", (2,), (1,)),
+            ("block", "label", (0,), (2,)),
+        ]
+    assert shape(run(kept, source)) == [
+        ("block", "tokens", (0,), (1,)),
+        ("block", "tokens", (1,), (2,)),
+        ("block", "label", (2,), (0,)),
     ]
 
 
@@ -183,6 +205,7 @@ def test_a_token_pair_needs_the_margin_over_every_rival_in_the_document(side):
 def test_blocks_of_other_kinds_never_pair():
     cases = [
         (Doc().head("\\section{\\cite{k}}"), Doc().para("\\cite{k}")),
+        (Doc().para("\\cite{k}"), Doc().head("\\section{\\cite{k}}")),
         (Doc().para("\\cite{k}"), Doc().env("equation", "\\cite{k}")),
         (Doc().head("\\section{\\cite{k}}", 2), Doc().head("\\section{\\cite{k}}", 3)),
     ]
@@ -259,6 +282,9 @@ def test_a_lone_block_beside_a_pair_is_absorbed_when_the_pair_holds_more_than_ha
     source = Doc().para("\\cite{h}").para("\\cite{a1,a2} $x+y$ 3.14").para("\\cite{t}")
     rest = Doc().para("\\cite{h}").para("\\cite{a1,a2} $x+y$").para("then 3.14 it ends").para("\\cite{t}")
     assert bundle_with(run(source, rest), 1) == Bundle("group", "between", (1,), (1, 2))
+    start = Doc().para("\\cite{h}").para("first 3.14 comes").para("\\cite{a1,a2} $x+y$").para("\\cite{t}")
+    assert bundle_with(run(source, start), 1) == Bundle("group", "between", (1,), (1, 2))
+    assert bundle_with(run(start, source), 1) == Bundle("group", "between", (1, 2), (1,))
     nothing = Doc().para("\\cite{h}").para("\\cite{a1,a2} $x+y$").para("then it ends").para("\\cite{t}")
     assert bundle_with(run(source, nothing), 1) == Bundle("block", "tokens", (1,), (1,))
     half_source = Doc().para("\\cite{h}").para("\\cite{a1,a2} $x+y$ 3.14").para("\\cite{t}").env("equation", "7")
@@ -266,22 +292,94 @@ def test_a_lone_block_beside_a_pair_is_absorbed_when_the_pair_holds_more_than_ha
     assert bundle_with(run(half_source, half), 1) == Bundle("block", "tokens", (1,), (1,))
 
 
-def test_a_region_over_250000_cells_is_a_section():
-    def plain(n: int) -> Doc:
+def test_a_long_document_without_labels_is_aligned():
+    """600 paragraphs a side and not one label to anchor them: every paragraph with a key of its own is paired, and one
+    without stays between its neighbours. The size of a region is no reason to leave a book in one section."""
+
+    def book(lang: str) -> Doc:
         doc = Doc()
-        for _ in range(n):
-            doc.para("가")
+        for k in range(600):
+            doc.para("\\cite{a%d}" % k if k % 3 else lang)
         return doc
 
-    assert shape(run(plain(501), plain(500))) == [("section", "limit", tuple(range(501)), tuple(range(500)))]
-    assert [b.level for b in run(plain(500), plain(500)).bundles] == ["group"]
+    bundles = run(book("가"), book("X")).bundles
+    assert [(b.source, b.translation) for b in bundles] == [((k,), (k,)) for k in range(600)]
+    assert [b.level for b in bundles] == ["block" if k % 3 else "group" for k in range(600)]
 
 
-def test_past_4000000_cells_the_rest_is_sections(monkeypatch):
-    """Regions of 3 x 3 blocks between label anchors. Each region costs 13: its 9 cells and the 4 scores of its two
-    cited blocks against their rivals. With the pair's limit at 30 the first two regions are aligned (26) and the
-    third and every later one are sections. The real limit is the spec's 4,000,000."""
-    monkeypatch.setattr(align_rules, "PAIR_CELLS", 30)
+def test_a_heading_whose_section_looks_like_another_gives_way_to_the_paragraphs():
+    """The translation has one heading, and it stands below the first paragraph. By what lies under it it looks like the
+    source's first heading. The pair of the two would leave the first paragraphs on two sides of it, unpaired, though
+    each holds a key only the other holds."""
+    source = Doc().head("\\section{가}").para("\\cite{a}").para("\\cite{b}").para("\\cite{c}")
+    source.head("\\section{나}").para("\\cite{d}")
+    translation = Doc().para("\\cite{a}").head("\\section{A}").para("\\cite{b}").para("\\cite{c}").para("\\cite{d}")
+    pairs = {(b.source, b.translation) for b in run(source, translation).bundles if b.level == "block"}
+    assert pairs == {((1,), (0,)), ((2,), (2,)), ((3,), (3,)), ((5,), (4,))}
+
+
+def test_an_environment_moved_without_a_label_is_paired_out_of_order():
+    """A table the translation puts two paragraphs further on is found by what it holds; a paragraph moved as far, with
+    as much of its own, is not, since only what is in no language stands without the order."""
+    source = Doc().para("\\cite{a}").env("tabular", "3.14 & 2.71").para("\\cite{b}").para("\\cite{c}")
+    moved = Doc().para("\\cite{a}").para("\\cite{b}").para("\\cite{c}").env("tabular", "3.14 & 2.71")
+    alignment = run(source, moved)
+    assert shape(alignment)[-1] == ("block", "tokens", (1,), (3,))
+    assert {b.level for b in alignment.bundles} == {"block"}
+    text = Doc().para("\\cite{a}").para("3.14 2.71").para("\\cite{b}").para("\\cite{c}")
+    text_moved = Doc().para("\\cite{a}").para("\\cite{b}").para("\\cite{c}").para("3.14 2.71")
+    assert bundle_with(run(text, text_moved), 1) == Bundle("group", "between", (1,), ())
+
+
+def test_an_environment_whose_label_names_another_block_does_not_leave_the_order():
+    """Two equations hold the same formula, but the label of one is the label of another equation of the source: the
+    two say different things about it, and no pair is made."""
+    source = Doc().env("equation", "\\label{eq:one}", "a=1").env("equation", "\\label{eq:two}", "3.14")
+    translation = Doc().env("equation", "\\label{eq:one}", "3.14").env("equation", "\\label{eq:one}", "a=1")
+    pairs = {(b.source, b.translation) for b in run(source, translation).bundles if b.level == "block"}
+    assert ((1,), (0,)) not in pairs
+
+
+def between(*blocks: str) -> Doc:
+    """Paragraphs without anything of their own between two that are pairs."""
+    doc = Doc().para("\\cite{first}")
+    for text in blocks:
+        doc.para(text)
+    return doc.para("\\cite{last}")
+
+
+def test_a_group_whose_sides_run_in_step_is_a_group_for_each_block():
+    """Three paragraphs and three paragraphs of lengths that go together: each stands beside the one at its place. The
+    place is still told as one found by order alone."""
+    source = between("가" * 100, "나" * 300, "다" * 60)
+    translation = between("a" * 210, "b" * 590, "c" * 130)
+    assert shape(run(source, translation))[1:-1] == [("group", "between", (k,), (k,)) for k in (1, 2, 3)]
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        ("a" * 210, "b" * 590),
+        ("a" * 590, "b" * 210, "c" * 130),
+        ("a" * 210, "\\begin{equation}", "c" * 130),
+    ],
+    ids=["one block less", "lengths of another order", "another kind"],
+)
+def test_a_group_whose_sides_do_not_run_in_step_stays_one(blocks):
+    """A block left out, put elsewhere or of another kind: nothing says which stands for which."""
+    source = between("가" * 100, "나" * 300, "다" * 60)
+    translation = Doc().para("\\cite{first}")
+    for text in blocks:
+        translation = translation.env("equation", text) if text.startswith("\\begin") else translation.para(text)
+    translation.para("\\cite{last}")
+    assert shape(run(source, translation))[1] == ("group", "between", (1, 2, 3), tuple(range(1, len(blocks) + 1)))
+
+
+def test_past_the_work_of_a_pair_the_rest_is_sections(monkeypatch):
+    """Regions of 3 x 3 blocks between label anchors. Each region costs 22: its two cited blocks a side meet one block
+    each (4), and the two scores look up one token each (2 x (SCORE_WORK + 1)). With the limit at 50 the first two
+    regions are aligned (44) and the third and every later one are sections."""
+    monkeypatch.setattr(align_rules, "PAIR_CELLS", 50)
 
     def regions(lang: str) -> Doc:
         doc = Doc()
@@ -298,11 +396,12 @@ def test_past_4000000_cells_the_rest_is_sections(monkeypatch):
 
 
 def test_the_scores_against_rivals_count_against_the_limit(monkeypatch):
-    """Regions of one block a side, every block sharing a key with every block of the other document: each region has
-    1 cell but reaches 11 blocks from each of its two blocks (10 by the shared key, 1 by its own), 23 in all. With the
-    limit at 50 two regions are aligned and the rest are sections, so a document whose blocks share much costs no more
-    than the limit."""
-    monkeypatch.setattr(align_rules, "PAIR_CELLS", 50)
+    """Regions of one block a side, every block sharing a key with every block of the other document: each block meets
+    11 (10 by the shared key, 1 by its own), and is scored against all 10. A region's work is 22 for the meetings and
+    19 x (SCORE_WORK + 2) for the scores, the one of the two blocks counted once: 212. With the limit at 500 two
+    regions are aligned and the rest are sections, so a document whose blocks share much costs no more than the
+    limit."""
+    monkeypatch.setattr(align_rules, "PAIR_CELLS", 500)
 
     def shared(n: int) -> Doc:
         doc = Doc()

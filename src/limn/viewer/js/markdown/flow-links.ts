@@ -2,7 +2,7 @@
 import { docInfo } from '../documents/state.ts';
 import { DOC, rendersInBrowser, showsSourceLines, SWITCHSEQ, COMPOSE } from '../app/state.ts';
 import { switchPending, switchDoc } from '../documents/flow-switch.ts';
-import { BACK } from '../layout/flow-back.ts';
+import { BACK, afterLayerEntry } from '../layout/flow-back.ts';
 import { MARKDOWN_VIEW } from './state.ts';
 import { $, focusFell, focusHold } from '../platform/dom.ts';
 import { imeOpen } from '../platform/composition.ts';
@@ -15,20 +15,32 @@ let PENDING_HEADING: { doc: string; id: string; seq: number } | null = null;
 // ends that switch (NAVGEN). While a back layer holds the entry on top (a sheet on a phone, layout/input.ts) no entry
 // is added, as a tab switch adds none; the layer's entry must stay the top one. Followed again while the switch it
 // started still waits for that document (a double click, switchPending), it adds no second entry and starts no second
-// switch: it only names the heading to go to.
+// switch: it only names the heading to go to. A link followed as a sheet closes waits until the sheet's entry has gone
+// (afterLayerEntry).
 function goToDocLink(link: HTMLElement) {
   const docKey = String(link.dataset.doc || ''),
-    id = String(link.dataset.anchor || ''),
-    entry = docInfo(docKey);
+    id = String(link.dataset.anchor || '');
+  if (docKey === DOC || switchPending(docKey)) {
+    openLinked(docKey, id);
+    return;
+  }
+  if (!docInfo(docKey)) return;
+  afterLayerEntry(() => {
+    if (!BACK && docKey !== DOC && !switchPending(docKey))
+      window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
+    openLinked(docKey, id);
+  });
+}
+// Shows the linked document at its heading. [다시 시도] of an opening that failed comes back here: the link's history
+// entry is there already.
+function openLinked(docKey: string, id: string) {
+  const entry = docInfo(docKey);
   if (!entry) return;
   if (docKey === DOC) {
     if (id) goToSlug(id);
     return;
   }
-  if (!switchPending(docKey)) {
-    if (!BACK) window.history.pushState(null, '', window.location.pathname + window.location.search + '#doc=' + docKey);
-    void switchDoc(docKey);
-  }
+  if (!switchPending(docKey)) void switchDoc(docKey, { retry: () => openLinked(docKey, id) });
   PENDING_HEADING = rendersInBrowser(entry.kind)
     ? { doc: docKey, id: showsSourceLines(entry.kind) ? '' : id, seq: SWITCHSEQ }
     : null;

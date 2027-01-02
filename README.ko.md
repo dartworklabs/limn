@@ -13,7 +13,7 @@
   <a href="https://github.com/dartworklabs/limn/actions/workflows/ci.yml"><img alt="CI 상태" src="https://img.shields.io/github/actions/workflow/status/dartworklabs/limn/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;labelColor=6b6a66"></a>
 </p>
 
-<p align="center"><a href="README.md">English</a> | 한국어 | <a href="https://dartworklabs.github.io/limn/ko/">사용 안내서</a></p>
+<p align="center"><a href="README.md">English</a> | 한국어 | <a href="https://dartworklabs.github.io/limn/ko/guide.html">사용 안내서</a></p>
 
 원고를 읽다가 고칠 곳을 골라 메모를 남기세요. **Limn**(림)이 그 대목의 원본 파일과 줄을 찾아 **핀**으로 묶어 두면,
 공저자나 AI 에이전트가 바로 그 줄을 고칩니다.
@@ -23,7 +23,8 @@
   브라우저에서 첫 핀을 남깁니다. Limn은 설치하지 않아도 됩니다.
 - **[내 원고를 검토받으려면](#설치)**
 
-  Limn을 설치해 원고를 열고 공저자와 공유합니다.
+  Limn을 설치해 원고를 열고 공저자와 공유합니다. 논문이 여럿이면
+  [한 주소에서 열 수 있습니다](#한-주소에서-여러-논문-열기).
 - **[AI 에이전트에게 맡기려면](#에이전트에게-수정-맡기기)**
 
   에이전트가 핀을 읽고 원고를 고치면 결과를 확인합니다.
@@ -37,8 +38,8 @@
   </picture>
 </p>
 
-LaTeX, Typst, Markdown, 텍스트, 소스 코드를 열 수 있습니다. PDF에서 고른 대목의 줄은 LaTeX라면 SyncTeX로, Typst라면
-컴파일러의 배치 정보로 찾습니다. TeX를 설치하기 전에 둘러보려면 `limn demo`로 [예제를 엽니다](docs/README.ko.md#tex-없이-시작하기).
+LaTeX, Typst, 한글(HWP), Word, Markdown, 텍스트, 소스 코드를 열 수 있습니다. PDF에서 고른 대목의 줄은 LaTeX라면
+SyncTeX로, Typst라면 컴파일러의 배치 정보로 찾습니다. 한글과 Word 문서에서는 줄 대신 문단을 가리킵니다. TeX를 설치하기 전에 둘러보려면 `limn demo`로 [예제를 엽니다](docs/README.ko.md#tex-없이-시작하기).
 
 ## 설치
 
@@ -48,7 +49,8 @@ LaTeX, Typst, Markdown, 텍스트, 소스 코드를 열 수 있습니다. PDF에
 
 TeX 대신 [Docker](https://docs.docker.com/get-started/get-docker/)만 있어도 됩니다. 이때는 아래의 TeX와 Poppler 설치를
 건너뜁니다. `limn serve`는 `latexmk`를 찾지 못하면 TeX를 컨테이너에서 실행합니다. 처음에는 이미지를 만드느라 몇 분이
-걸리고(회선이 느리면 더 걸립니다) 디스크를 1.3 GB쯤 씁니다. 다음부터는 만들어 둔 이미지를 씁니다.
+걸리고(회선이 느리면 더 걸립니다) 디스크를 1.4 GB쯤 씁니다. 다음부터는 만들어 둔 이미지를 씁니다.
+원본 없이 PDF만 열 때도 Poppler 대신 Docker를 쓸 수 있습니다. 이때 만드는 이미지는 0.7 GB쯤입니다.
 
 ### macOS
 
@@ -72,10 +74,14 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 이 패키지들은 `pdflatex`로 빌드합니다. 원고가 다른 엔진을 쓰면 그 엔진도 설치합니다. 설치가 끝나면 셸이 `uv`를 찾도록
 새 터미널을 엽니다.
 
+Limn을 실제로 써 본 가장 오래된 시스템은 Ubuntu 20.04와 Debian 11입니다. 배포판에 들어 있는 Git 2.25, Poppler 0.86,
+latexmk 4.67, TeX Live 2019로 됩니다. Fedora, Arch, Alpine에서 설치할 패키지는
+[운영 문서](docs/handbook/operations.md#요구-환경)에 있습니다.
+
 ### Limn 설치
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.5.3
+uv tool install git+https://github.com/dartworklabs/limn@v0.9.2
 limn version
 ```
 
@@ -83,7 +89,7 @@ limn version
 GitHub에 SSH로 접속한다면 이 주소로 설치합니다.
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.5.3
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.2
 ```
 
 시스템의 Python이 3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고 브라우저
@@ -102,6 +108,9 @@ limn update
 
 첫 번째 명령은 무엇이 바뀔지 보여 주기만 합니다. 이전 버전으로 돌아가려면 `limn update --ref v<이전 버전>`을 실행합니다.
 
+연결이 끊기는 등으로 업데이트가 중간에 멈췄다면 `limn update`를 다시 실행합니다. 셸이 `limn`을 찾지 못하면
+`uv tool uninstall dartwork-limn`을 실행하고 위의 명령으로 다시 설치합니다. 핀과 설정은 그대로 남습니다.
+
 Linux에서 사용자 systemd를 쓰면 인스턴스를 운영하는 계정마다 자동 업데이트를 켤 수 있습니다.
 이 명령이 들어 있는 버전을 설치하고 인스턴스를 한 번 재시작한 뒤 `limn auto-update enable`을 실행합니다.
 한 시간마다 새 정식 릴리스를 확인합니다. 실행 중인 모든 인스턴스에서 시작이나 문서 열기, 초안 입력, 저장 후
@@ -116,10 +125,11 @@ Linux에서 사용자 systemd를 쓰면 인스턴스를 운영하는 계정마�
 지정한 소유자 중 한 명이 승인하면 이 계정에서 실행 중인 관리 서버를 함께 업데이트하고 재시작합니다.
 다시 지정하면 전체 명단을 교체합니다. 모두의 허가를 철회하려면 `limn auto-update deny-viewer`를 실행합니다.
 
-프록시와 포트 번호를 공유한다면 먼저 `limn update --ref v0.4.82`로 한 번 갱신하세요.
-자동 업데이트는 에이전트 토큰 없이 각 서버의 실행 버전만 확인합니다.
-
 ## 서버 하나 띄우기
+
+어느 파일이 메인인지, 무엇이 없는지 모르겠다면 원고 폴더에서 `limn doctor`를 실행하세요. 바꾸는 것은 없습니다. 문서를
+찾고, 필요한 도구가 있는지와 이미 열려 있는지 확인한 뒤 다음에 칠 명령을 보여 줍니다. 파일 하나만 볼 때는
+`limn doctor paper.pdf`처럼 씁니다.
 
 기존 원고 폴더에서 터미널을 엽니다. 명령의 `.`은 현재 폴더를 뜻합니다.
 `main.tex`는 그 폴더 바로 아래에 있는 LaTeX 메인 파일 이름으로 바꿉니다.
@@ -133,6 +143,8 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
 ```
 
 1. **주소를 엽니다.** 터미널은 열어 둡니다. `address` 옆의 주소를 브라우저에서 열고 PDF가 뜰 때까지 기다립니다.
+   Safari 17.4(iOS 17.4), Chrome·Edge 119, Firefox 122나 그보다 새 브라우저를 쓰세요. 더 옛 브라우저에서는 쪽이
+   흐린 채 남고 검색이 아무것도 찾지 못합니다.
 
    <img src="docs/assets/walkthrough/terminal.ko.png" width="376" alt="limn serve를 실행한 터미널에서 address 옆의 주소에 테두리를 둘렀습니다.">
 
@@ -159,6 +171,22 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
 포트가 이미 사용 중이면 `--port 18300`을 빼고 실행하세요. Limn이 빈 포트를 찾습니다.
 [서버가 뜨지 않거나 원문 위치가 보이지 않을 때](docs/README.ko.md#문제-해결)
 
+### 원고를 옮기거나 이름을 바꿀 때
+
+핀은 원고 폴더가 아니라 `state` 줄에 나온 폴더에 있고, 그 폴더의 이름은 원고의 경로에서 나옵니다. 옮긴 원고를
+옛 상태 폴더로 열면 핀이 모두 제자리에 돌아옵니다.
+
+- **폴더의 이름을 바꾸거나 옮겼을 때.** `limn serve`가 핀 없이 뜨면서 핀이 있는 곳을 알려 줍니다. 서버를 끄고, 알려 준
+  `--state-dir`을 붙여 다시 실행하세요. `limn doctor`는 그 옵션을 명령에 넣어 줍니다.
+- **`limn add`로 서버를 계속 켜 둘 때.** `~/.config/limn/<이름>.env`의 `MANUSCRIPT`를 새 경로로 고치고
+  `limn start <이름>`을 실행하세요.
+- **컴퓨터를 바꿨을 때.** 서버를 끄고 상태 폴더를 통째로 새 컴퓨터에 복사한 뒤, 복사한 경로를 `--state-dir`로 주세요.
+  원고의 경로는 달라도 됩니다.
+- **저장소를 하나 더 복제하거나 worktree를 만들었을 때.** 핀을 따로 두는 두 번째 원고입니다.
+
+원고 안에서는 파일의 이름을 바꾸고 나누고 합쳐도 됩니다. 핀이 글을 따라갑니다. 글이 어디로 갔는지 확실하지 않으면
+짐작한 자리로 옮기지 않고, 위치를 잃었다고 표시합니다.
+
 ### Typst 원고 검토하기
 
 이 버전의 Limn 소스 폴더에서 서버와 선택 도구를 함께 설치합니다. Rust와 Cargo, Poppler,
@@ -179,6 +207,30 @@ limn serve --manuscript /path/to/paper --main main.typ
 컴파일러는 그 안의 파일만 읽습니다. 외부 패키지는 내려받지 않으므로 필요한 소스를 원고에 두고
 상대 경로로 불러오세요. 자동 생성한 내용은 정의한 줄을 가리킬 수 있습니다. LaTeX용 변경 비교 PDF는
 제공하지 않습니다. [빌드 제한과 배포 방법](docs/handbook/build-sync.md#typst-빌드)을 참고하세요.
+
+### 한글이나 Word 문서 검토하기
+
+`.hwp`, `.hwpx`, `.docx` 파일을 한글이나 Word 없이 열 수 있습니다. 화면은
+[Docker](https://docs.docker.com/get-started/get-docker/)에 넣은 무료 도구가 그립니다. 처음 한 번 이미지를 만듭니다.
+몇 분이 걸리고 디스크를 0.7 GB쯤 씁니다.
+
+```bash
+limn para setup
+limn serve --manuscript . --auth local --doc 'report=보고서:보고서.hwp'
+```
+
+문장, 표 칸, 글상자를 드래그하면 핀이 그 문단을 가리킵니다. 에이전트는 `limn para`로 원본 파일의 그 문단만
+고칩니다. 나머지는 그대로이고, 고치기 전 파일을 20개까지 남깁니다. 고치기 전에 한글이나 Word에서 파일을 닫으세요.
+머리말과 꼬리말, 따로 선 수식, 자동 번호, 그림 속 글자를 드래그하면 핀이 문단 대신 쪽의 그 영역을 가리킵니다.
+
+```bash
+limn para show 보고서.hwp 41-43
+limn para set 보고서.hwp 41 --was '지금 글' --text '새 글'
+```
+
+한컴과 Microsoft의 글꼴은 배포할 수 없어서 줄바꿈과 쪽 나눔이 다를 수 있습니다. 문서에 쓴 글꼴을 문서 옆
+`fonts` 폴더에 넣으면 그 글꼴로 그립니다. 표의 행과 열, 그림, 서식, Word의 글상자는 한글이나 Word에서 고쳐야 합니다.
+옛 `.doc` 파일은 `.docx`로 저장한 뒤 여세요. [도구와 제한](docs/handbook/build-sync.md#hwpword-문서)을 참고하세요.
 
 ## 다른 문서도 함께 열기
 
@@ -201,7 +253,7 @@ limn serve --manuscript . --auth local \
 | 상위 폴더의 파일도 읽는 하위 폴더 원고 | `--doc 'main=Manuscript:.::paper/main.tex'`로 원고 폴더 전체를 빌드에 포함합니다. |
 | 노트나 코드 | `--doc 'notes=Notes:notes.md'`는 Markdown을 화면에 그립니다. `--doc 'code=Code:plot.py'`는 원문을 줄 단위로 보여 줍니다. 두 경우 모두 핀은 해당 파일의 줄을 가리킵니다. |
 | 원본 소스가 없는 PDF | `--doc 'review=Review:review.pdf'`로 보기 전용 탭을 엽니다. |
-| 코드로 그린 그림 | `--doc 'fig=Figures:figures.limnmap.json'`으로 PDF와 요소 지도를 엽니다. 두 파일은 그림 저장소가 만듭니다. 핀은 해당 요소를 그린 코드 줄을 가리킵니다. 그 줄을 찾을 수 없으면 선택한 영역을 표시합니다. Limn에서 그림을 다시 그리려면 `--doc-build 'fig=make_figures.sh'`를 더하고 원고 폴더에 있는 실행 파일 이름을 적습니다. |
+| 코드로 그린 그림 | `--doc 'fig=Figures:figures.limnmap.json'`으로 PDF와 요소 지도를 엽니다. 두 파일은 그림 저장소가 만듭니다. 처음에 쓸 코드는 [안내](skills/limn/references/figure-map.md)(영어)에 있습니다. 핀은 해당 요소를 그린 코드 줄을 가리킵니다. 그 줄을 찾을 수 없으면 선택한 영역을 표시합니다. Limn에서 그림을 다시 그리려면 `--doc-build 'fig=make_figures.sh'`를 더하고 원고 폴더에 있는 실행 파일 이름을 적습니다. |
 
 ### 판정 버튼 두기
 
@@ -300,7 +352,7 @@ mkdir -p "$base" &&
 
 **`--allow`를 쓰지 않으면 이 컴퓨터에 접속할 수 있는 테일넷 사용자는 누구나 공동 작업에 참여할 수 있습니다.**
 `--allow`는 목록에 적은 로그인만 들어오게 합니다. `--members-only`는 `limn member list`에 나오는 사람,
-곧 `limn member add`로 등록한 사람과 두 옵션 없이 열려 있던 검토에 들어온 적이 있는 사람을 들어오게 합니다.
+곧 `limn member add`로 등록한 사람과 두 옵션 없이 열려 있던 검토에 핀이나 답글을 남긴 사람을 들어오게 합니다.
 두 옵션을 함께 쓰면 어느 한쪽 목록에만 있어도 들어올 수 있습니다. 사람마다 역할이 있습니다.
 
 | 역할 | 할 수 있는 일 |
@@ -327,6 +379,12 @@ Limn이 접근 파일을 읽지 못하면 Tailscale로 로그인해 들어오는
 
 **인증 리버스 프록시 뒤에서 실행할 때**는 `--auth trusted-proxy`와 `--trusted-proxies`를 지정합니다.
 루프백 밖의 주소에 바인드할 수 있는 방식은 이것뿐입니다.
+
+Limn은 프록시가 알려 준 사람을 그대로 믿으므로 먼저 세 가지를 확인하세요. `--proxy-user-header`로 준 헤더는
+방문자가 같은 헤더를 보냈더라도 프록시가 요청마다 직접 써야 합니다. `--proxy-email-header`를 쓴다면 그 헤더와,
+`--proxy-name-header`로 준 헤더도 마찬가지입니다. 프록시가 이름 헤더를 쓰지 않으면 두 옵션에 같은 헤더를 주세요. 그러지 않으면 다른 사람에게 보이는
+이름을 방문자가 정합니다. 그리고 다른 길로는 서버에 닿을 수 없어야 합니다. `tailscale serve`도, 두 번째 프록시도,
+그 컴퓨터의 다른 계정도 안 됩니다. 믿는 주소에서 온 요청은 누구의 이름이든 댈 수 있기 때문입니다.
 
 ## 서버 계속 실행하기
 
@@ -372,6 +430,48 @@ systemd와 Tailscale을 쓰는 Linux에서는 원고마다 이름을 붙여 **�
 자동으로 변경을 받으려면 로컬 `main`이 원격 `*/main`을 추적해야 합니다.
 수동 재빌드는 다른 브랜치에서도 현재 브랜치의 업스트림에서 변경을 가져오려고 시도합니다.
 
+## 한 주소에서 여러 논문 열기
+
+**홈**은 연구실의 모든 논문을 여는 서버 하나입니다. 한 번 설치하면 사람들은 주소 하나를 열어 브라우저에서 논문을 더하고
+골라서 검토하고, 에이전트도 같은 주소로 일합니다. 핀은 논문마다 따로 보관합니다. 홈은 논문을 컨테이너에서만 빌드하므로
+[Docker](https://docs.docker.com/get-started/get-docker/)가 필요합니다. 명단은 모든 논문에 하나입니다. 명단에 있는 사람은
+모든 논문을 보고, 고른 사람만 보게 할 논문은 따로 정합니다.
+
+```bash
+limn home init papers --owner alice@example.com
+limn home github add example
+limn url papers
+```
+
+1. `init`은 본인을 소유자로 명단에 올리고, 실패하면 다시 켜지는 사용자 서비스로 서버를 켭니다. 이메일 주소를 본인의
+   Tailscale 로그인으로 바꿉니다. 혼자 쓰는 컴퓨터라면 `--auth local`을 더합니다. 그러면 다른 사람은 열 수 없습니다.
+2. `github add`는 그 사용자나 조직의 [fine-grained 토큰](https://github.com/settings/personal-access-tokens/new)을 묻고,
+   토큰으로 열 수 있는 저장소를 보여 준 뒤 넣을지 확인합니다. 권한은 **Contents**와 **Metadata** 읽기입니다. 편집자는 그 저장소를 모두
+   연결할 수 있으므로, 토큰을 만들 때 저장소를 고르세요.
+3. 주소를 열어 **논문 추가**를 누르고 저장소와 원고 파일을 고릅니다. Limn이 저장소를 받아 PDF를 만들고, 1분마다 새 커밋을
+   확인합니다. 계산 코드와 원고가 한 저장소에 있어도 됩니다.
+4. **사람**을 열어 사람을 들입니다. `limn member add papers bob@example.com --role editor`로도 됩니다. 일부만 볼 논문은 그
+   논문의 **···**에서 **볼 수 있는 사람**을 고릅니다. 다른 사람의 목록에는 나오지 않습니다. 자주 함께 고르는 사람은
+   그룹으로 묶어 둡니다.
+
+| 할 일 | 명령 |
+| --- | --- |
+| 쓰던 인스턴스를 핀과 함께 가져오기 | `limn home import paper2`. 옛 주소는 `limn home settle paper2`를 실행할 때까지 그대로 열립니다 |
+| 이 서버의 폴더에 있는 원고를 소유자가 고를 수 있게 하기 | `limn home roots add /srv/papers` |
+| 논문 목록 보기, 목록에서 빼기 | `limn home papers`, `limn home remove <논문>`. 핀은 남습니다 |
+| 따로 켜 둔 Limn을 목록에 넣기 | `limn home link add https://limn.example.ts.net:18015/ --title "히트펌프 리뷰"`. 논문과 핀은 그곳에 그대로 있습니다 |
+| 다른 디스크에 백업하기 | `limn home backup --to /mnt/backup`. 매일 하나를 만들고 14일 동안 둡니다 |
+| 핀 되살리기 | `limn home restore <파일>` |
+| 켜기, 끄기, 업데이트 | `limn start papers`, `limn stop papers`, `limn update` |
+
+에이전트를 연결하려면 홈 화면에서 **에이전트 연결**을 누르고, 나온 명령을 에이전트를 쓰는 컴퓨터에서 실행합니다. 그
+컴퓨터에 토큰을 두고, 스킬을 모든 폴더에 둘지 이 프로젝트에만 둘지 묻습니다. 스킬은 홈의 버전을 저절로 따라갑니다.
+`--mcp`를 더하면 [MCP](https://modelcontextprotocol.io) 서버를 등록하는 명령도 보여 줍니다. systemd가 없는 Linux에서는
+`limn home run`을 씁니다. macOS에서는 혼자 로그인하는 컴퓨터라면 `--auth local`로, 아니면
+회사의 로그인 페이지 뒤(`--auth trusted-proxy`)에서 씁니다.
+
+자세한 내용은 [핸드북의 홈 장](docs/handbook/home.md)에 있습니다.
+
 ## 에이전트에게 수정 맡기기
 
 Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있습니다. 에이전트는 핀을 읽고 원문을 고쳐 커밋한 뒤,
@@ -379,8 +479,8 @@ Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있�
 
 <img src="docs/assets/walkthrough/review.ko.png" width="322" alt="에이전트가 닫은 핀입니다. 답글과 커밋, 이전과 이후 문장이 나오고 아래에 변경 보기, 답글, 확인 버튼이 있습니다.">
 
-1. **Limn 스킬을 설치합니다.** 스킬에는 에이전트가 핀을 읽고 닫는 방법이 적혀 있습니다. Claude Code라면
-   다음 명령을 실행합니다.
+1. **Limn 스킬을 설치합니다.** 스킬에는 에이전트가 핀을 읽고 닫는 방법이 적혀 있습니다. 홈이라면
+   `limn connect`가 이미 했습니다. 인스턴스이고 Claude Code를 쓴다면 다음 명령을 실행합니다.
 
    ```bash
    limn skill --install ~/.claude/skills/limn
@@ -418,10 +518,10 @@ Claude Code나 Codex 같은 AI 코딩 에이전트가 핀을 처리할 수 있�
 
 ## 문서
 
-- [사용 안내서](https://dartworklabs.github.io/limn/ko/)([Markdown 원본](docs/README.ko.md))와
+- [사용 안내서](https://dartworklabs.github.io/limn/ko/guide.html)([Markdown 원본](docs/README.ko.md))와
   [에이전트 스킬](skills/limn/SKILL.md)
 - 사용 안내서를 로컬에서 HTML로 읽으려면 저장소 루트에서 `uv run --locked tools/build_docs.py`를 실행한 뒤
-  브라우저에서 `build/docs/ko/index.html`을 여세요.
+  브라우저에서 `build/docs/ko/guide.html`을 여세요.
 - [보안 안내](SECURITY.md), [기여 방법](CONTRIBUTING.md), [릴리스 기록](CHANGELOG.md)
 - `limn serve --help`로 `--state-dir`, `--ui-lang`, `--max-connections` 등 모든 옵션을 확인할 수 있습니다.
 - [시스템 핸드북](docs/handbook/index.md)에서 [서버 실행 옵션](docs/handbook/operations.md#실행-인자),

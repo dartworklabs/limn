@@ -6,15 +6,18 @@ test_access_paths.py; this file is what the routes answer and write once the rol
 Run: uv run pytest -q src/limn/security/tests/test_access_http.py
 """
 
+import contextlib
+import io
 import json
+import os
+from pathlib import Path
 from unittest import mock
 
 from limn.platform.tailnet import TailnetDirectory, TailnetUser, unavailable
 from limn.security import access_service
-from limn.security.access_store import write_access
 
 from helpers import ps, set_config
-from helpers_access import ALICE, BOB, CAROL, AccessBase
+from helpers_access import ALICE, BOB, CAROL, AccessBase, write_access
 
 CONFIRM = {"confirm": "manage access from the viewer"}
 OWNER_ROW = {"login": "alice@example.com", "name": "Alice", "role": "owner"}
@@ -72,6 +75,23 @@ class AccessHttp(AccessBase):
             [(m["login"], m["name"], m["role"]) for m in d["members"]],
             [("alice@example.com", "Alice", "owner"), ("bob@example.com", "Bob", "editor")],
         )
+
+    def test_a_member_is_shown_with_the_time_of_the_last_visit(self):
+        """last_seen is in a member's row once it is recorded, and left out before."""
+        self.set_people([OWNER_ROW, dict(BOB_ROW, last_seen="2026-01-02 03:04:05")])
+        members = self.call("GET", "/api/access", headers=ALICE)[1]["members"]
+        self.assertEqual([m.get("last_seen") for m in members], [None, "2026-01-02 03:04:05"])
+
+    def test_members_only_admits_not_everyone(self):
+        """Without the flag, --members-only and --allow each keep strangers out; with neither anyone gets in."""
+        for options, everyone in (
+            ({"members_only": True}, False),
+            ({"allow": frozenset({"alice@example.com"})}, False),
+            ({}, True),
+        ):
+            with self.subTest(options=options):
+                set_config(**{"members_only": False, "allow": frozenset(), **options})
+                self.assertIs(self.call("GET", "/api/access", headers=ALICE)[1]["unmanaged_admits_everyone"], everyone)
 
     def test_unmanaged_instance_carries_the_transition_screen(self):
         """Before the switch the answer also says who gets in today and which rows the owner may check; with neither
@@ -256,13 +276,28 @@ class AccessHttp(AccessBase):
         """Changing a role and removing a member take effect on the next request; an absent member answers ok false."""
         self.manage()
         code, d = self.call("POST", "/api/members/role", {"login": "bob@example.com", "role": "viewer"}, ALICE)
-        self.assertEqual((code, d["member"]["role"]), (200, "viewer"))
+        self.assertEqual((code, d["ok"], d["member"]["role"]), (200, True, "viewer"))
         self.assertEqual(self.call("POST", "/api/pin", {"file": str(self.main), "lo": 4, "hi": 5}, BOB)[0], 403)
         code, d = self.call("POST", "/api/members/remove", {"login": "bob@example.com"}, ALICE)
-        self.assertEqual((code, d["ok"]), (200, True))
+        self.assertEqual((code, d["ok"], d["member"]["login"]), (200, True, "bob@example.com"))
         self.assertEqual(self.call("GET", "/api/pins", headers=BOB)[0], 403)
         code, d = self.call("POST", "/api/members/remove", {"login": "bob@example.com"}, ALICE)
         self.assertEqual((code, d), (200, {"ok": True, "member": None}))
+
+    def test_a_member_written_twice_is_changed_and_removed_for_good(self):
+        """A people.json edited by hand names bob twice: a viewer role takes his changes away at once, and once removed
+        he no longer gets in."""
+        self.manage()
+        path = ps.APP.C.state / "people.json"
+        people = json.loads(path.read_text(encoding="utf-8"))
+        (bob,) = [x for x in people["people"] if x["login"] == "bob@example.com"]
+        people["people"].append(dict(bob, role="editor"))
+        path.write_text(json.dumps(people), encoding="utf-8")
+        code, d = self.call("POST", "/api/members/role", {"login": "bob@example.com", "role": "viewer"}, ALICE)
+        self.assertEqual((code, d["member"]["role"]), (200, "viewer"))
+        self.assertEqual(self.call("POST", "/api/pin", {"file": str(self.main), "lo": 4, "hi": 5}, BOB)[0], 403)
+        self.assertEqual(self.call("POST", "/api/members/remove", {"login": "bob@example.com"}, ALICE)[0], 200)
+        self.assertEqual(self.call("GET", "/api/pins", headers=BOB)[0], 403)
 
     def test_member_add_of_a_member_or_a_bad_login_is_refused(self):
         """409 already_member for a login people.json holds, 400 bad_login for one no person could have."""
@@ -273,6 +308,39 @@ class AccessHttp(AccessBase):
             with self.subTest(login=bad):
                 code, d = self.call("POST", "/api/members/add", {"login": bad, "role": "viewer"}, ALICE)
                 self.assertEqual((code, d["reason"]), (400, "bad_login"), d)
+
+    def test_a_member_name_must_be_text(self):
+        """400 bad_access_request for a name that is no string, and nobody is let in."""
+        self.manage()
+        body = {"login": "carol@example.com", "role": "viewer", "name": 7}
+        code, d = self.call("POST", "/api/members/add", body, ALICE)
+        self.assertEqual((code, d["reason"]), (400, "bad_access_request"), d)
+        self.assertEqual(self.people_file(), [OWNER_ROW, BOB_ROW])
+
+    def test_a_people_file_that_cannot_be_written_is_a_500_without_its_path(self):
+        """A full disk: the four changes answer `internal`, change nobody and record nothing. What the system says names
+        a path of the server, so it stands in the server's log and not in the answer."""
+        self.manage()
+        members = [{"login": "carol@example.com", "role": "viewer"}]
+        for path, body in (
+            ("/api/members/add", {"login": "carol@example.com", "role": "viewer"}),
+            ("/api/members/role", {"login": "bob@example.com", "role": "viewer"}),
+            ("/api/members/remove", {"login": "bob@example.com"}),
+            ("/api/access/managed", dict(CONFIRM, managed=True, members=members)),
+        ):
+            full = OSError(28, "No space left on device", str(ps.APP.C.state / "people.json"))
+            said = io.StringIO()
+            with (
+                self.subTest(path=path),
+                mock.patch("limn.platform.files.os.replace", side_effect=full),
+                contextlib.redirect_stderr(said),
+            ):
+                code, d = self.call("POST", path, body, ALICE)
+                self.assertEqual((code, d["reason"]), (500, "internal"), d)
+                self.assertNotIn(str(ps.APP.C.state), json.dumps(d))
+                self.assertIn("No space left on device", said.getvalue())
+        self.assertEqual(self.people_file(), [OWNER_ROW, BOB_ROW])
+        self.assertEqual(self.audit_lines(), [])
 
     def test_member_post_on_unmanaged_instance_is_409(self):
         """Without the flag a member change says to switch first, and writes nothing."""
@@ -325,17 +393,35 @@ class AccessHttp(AccessBase):
         self.assertFalse(ps.APP.C.access_file.exists())
 
     def test_transition_body_must_have_its_shape(self):
-        """managed is a boolean, members a list of {login, role}; anything else is bad_access_request."""
+        """managed is a boolean, members a list of {login, role}; anything else is bad_access_request. Switching on
+        needs the list: it is what the owner approved."""
         for body in (
+            dict(CONFIRM, managed=True),
+            dict(CONFIRM, managed=True, members=None),
             dict(CONFIRM, managed="yes", members=[]),
             dict(CONFIRM, managed=True, members={}),
             dict(CONFIRM, managed=True, members=["bob@example.com"]),
             dict(CONFIRM, managed=True, members=[{"login": "bob@example.com"}]),
+            dict(CONFIRM, managed=True, members=[{"login": 7, "role": "viewer"}]),
             dict(CONFIRM, managed=True, members=[BOB_ROW, BOB_ROW]),
         ):
             with self.subTest(body=body):
                 code, d = self.call("POST", "/api/access/managed", body, ALICE)
                 self.assertEqual((code, d["reason"]), (400, "bad_access_request"), d)
+        self.assertFalse(ps.APP.C.access_file.exists())
+
+    def test_switching_off_with_a_list_makes_the_list_the_members(self):
+        """A list sent with the switch counts in that direction too; without one the rows stay as they are."""
+        self.manage()
+        code, d = self.call("POST", "/api/access/managed", dict(CONFIRM, managed=False, members=[]), ALICE)
+        self.assertEqual((code, d["managed"], d["removed"]), (200, False, ["bob@example.com"]), d)
+        self.assertEqual(self.people_file(), [OWNER_ROW])
+
+    def test_transition_with_a_login_no_person_could_have_is_400(self):
+        """bad_login for the whole list, and the instance stays as it was."""
+        members = [BOB_ROW, {"login": "has space", "role": "viewer"}]
+        code, d = self.call("POST", "/api/access/managed", dict(CONFIRM, managed=True, members=members), ALICE)
+        self.assertEqual((code, d["reason"]), (400, "bad_login"), d)
         self.assertFalse(ps.APP.C.access_file.exists())
 
     def test_transition_role_owner_names_the_login_and_the_role(self):
@@ -423,13 +509,22 @@ class AccessHttp(AccessBase):
         generic one, and says the member list stands, the flag did not change, and pressing again is safe."""
         self.manage()
         body = dict(CONFIRM, managed=True, members=[{"login": "carol@example.com", "role": "viewer"}])
-        with mock.patch.object(access_service, "write_access", side_effect=OSError("disk full")):
+        real = os.replace
+
+        def replace(src, dst):
+            """os.replace on a disk that fails for access.json."""
+            if Path(dst).name == "access.json":
+                raise OSError("input/output error")
+            real(src, dst)
+
+        with mock.patch("limn.platform.files.os.replace", replace):
             code, d = self.call("POST", "/api/access/managed", body, ALICE)
         self.assertEqual((code, d["reason"]), (500, "flag_not_written"), d)
         self.assertNotIn(str(ps.APP.C.state), json.dumps(d))
         self.assertIn("carol@example.com", [x["login"] for x in self.people_file()])
         # the rows the press wrote are audited; the flag it could not write is not
-        self.assertEqual([x["action"] for x in self.audit_lines()], ["member_removed", "member_added"])
+        self.assertEqual([x["action"] for x in self.audit_lines()], ["member_added"])
+        self.assertIn("bob@example.com", [x["login"] for x in self.people_file()])  # the row that was to go stands
 
     def test_a_switch_records_its_own_audit_line(self):
         """Every access change is recorded: the flag the owner wrote, by whom, through "http" - including a press
@@ -551,6 +646,29 @@ class AccessHttp(AccessBase):
         self.assertEqual([x["login"] for x in self.people_file()], ["alice@example.com"])
         code, d = self.call("GET", "/api/pins", headers=BOB)
         self.assertEqual((code, d["reason"]), (403, "not_member"), d)
+
+    def test_a_removed_member_is_not_recorded_back_under_members_only_either(self):
+        """The same race on an instance run with --members-only: there too a row is the membership, so the request that
+        outlives the removal leaves none, whatever role the person had."""
+        set_config(members_only=True)
+        for hour, role in enumerate(("viewer", "editor", "agent")):  # hours apart: past the recorder's memo
+            with self.subTest(role=role):
+                self.set_people([OWNER_ROW, {"login": "bob@example.com", "name": "Bob", "role": role}])
+                self.assertEqual(self.call("GET", "/api/pins", headers=BOB)[0], 200)
+                self.set_people([OWNER_ROW])
+                bob = {"login": "bob@example.com", "name": "Bob"}
+                self.assertFalse(ps.APP.web.recorder.record(bob, now=3600.0 * hour))
+                self.assertEqual([x["login"] for x in self.people_file()], ["alice@example.com"])
+                code, d = self.call("GET", "/api/pins", headers=BOB)
+                self.assertEqual((code, d["reason"]), (403, "not_member"), d)
+
+    def test_members_only_still_records_who_is_let_in_without_a_row(self):
+        """A login --allow names, and the machine's own user, get their first row as before: it admits neither."""
+        set_config(members_only=True, allow=frozenset({"carol@example.com"}))
+        self.assertTrue(ps.APP.web.recorder.record({"login": "carol@example.com", "name": "Carol"}))
+        set_config(members_only=True, allow=frozenset(), auth="local")
+        self.assertTrue(ps.APP.web.recorder.record({"login": "dana", "name": "dana"}, role="owner"))
+        self.assertEqual([x["login"] for x in self.people_file()][-2:], ["carol@example.com", "dana"])
 
     def test_a_members_visit_is_still_recorded_on_a_managed_instance(self):
         """Only the creation stops: a member's row keeps its last_seen, so the panel still shows who has been in."""

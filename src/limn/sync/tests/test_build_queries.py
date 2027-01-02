@@ -34,7 +34,6 @@ def test_watch_rebuild_and_settlement_use_owner_answers():
         PullShare(),
         started.append,
         lambda: "T",
-        lambda: 0.0,
         heads.__getitem__,
     )
     assert started == [behind]
@@ -56,7 +55,6 @@ def test_missing_published_head_stays_behind_after_noop_pull():
         PullShare(),
         started.append,
         lambda: "T",
-        lambda: 0.0,
         lambda doc: "",
     )
     assert result["state"] == "updating"

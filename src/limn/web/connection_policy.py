@@ -12,7 +12,7 @@ class LeaseToken:
 
     def __post_init__(self) -> None:
         """Reject invalid generations before they can enter any listener's live sets."""
-        if isinstance(self.generation, bool) or not isinstance(self.generation, int) or self.generation < 0:
+        if self.generation < 0:
             raise ValueError("Lease generation must be a nonnegative integer")
 
     def __eq__(self, other: object) -> bool:
@@ -38,23 +38,15 @@ class AdmissionState:
     claimed: frozenset[LeaseToken] = frozenset()
 
     def __post_init__(self) -> None:
-        """Reject mutable, foreign, unissued, overlapping or over-capacity live ownership."""
-        if isinstance(self.limit, bool) or not isinstance(self.limit, int) or self.limit <= 0:
+        """Reject foreign, unissued, overlapping or over-capacity live ownership."""
+        if self.limit <= 0:
             raise ValueError("Connection limit must be a positive integer")
-        if (
-            isinstance(self.next_generation, bool)
-            or not isinstance(self.next_generation, int)
-            or self.next_generation < 0
-        ):
+        if self.next_generation < 0:
             raise ValueError("Next lease generation must be a nonnegative integer")
-        if not isinstance(self.stopped, bool):
-            raise ValueError("Stopped admission must be a boolean")
-        if not isinstance(self.pending, frozenset) or not isinstance(self.claimed, frozenset):
-            raise ValueError("Live leases must be immutable sets")
         if self.pending & self.claimed:
             raise ValueError("Pending and claimed leases must be disjoint")
         for token in self.pending | self.claimed:
-            if not isinstance(token, LeaseToken) or token.owner is not self.owner:
+            if token.owner is not self.owner:
                 raise ValueError("Live leases must belong to this listener")
             if token.generation >= self.next_generation:
                 raise ValueError("Live lease generation must already be allocated")

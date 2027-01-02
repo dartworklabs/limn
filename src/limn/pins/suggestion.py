@@ -13,7 +13,10 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, TypeAlias, TypeGuard
+from typing import Literal, TypeAlias
+
+from limn.pins.model import is_object, is_texts
+from limn.platform.text import without_mark
 
 # What a stored suggestion's lines say now (GET /api/pins `suggest_state`): replace them (ready), leave them because
 # they no longer read as the base (changed), or leave them because they cannot be compared (unknown).
@@ -31,7 +34,7 @@ class Suggestion:
     def __post_init__(self) -> None:
         """Reject a value the stored form cannot mean: a base or text that is not a string, or that still holds a
         carriage return (the parsers remove every one)."""
-        if not (isinstance(self.base, str) and isinstance(self.text, str)):
+        if not is_texts([self.base, self.text]):
             raise ValueError("a suggestion's base and text are strings")
         if "\r" in self.base or "\r" in self.text:
             raise ValueError("a suggestion's base and text hold no carriage return")
@@ -77,7 +80,7 @@ def hidden_added(s: Suggestion) -> list[tuple[str, int]]:
     code point, 'U+202E' - in the order they first appear in text; [] when it adds none. Every one is counted, a sequence
     the viewer leaves unmarked (an emoji's joiner) included: pins.md flags what an agent should confirm, not what it may
     skip."""
-    counts = Counter(_HIDDEN.findall(s.text))
+    counts: Counter[str] = Counter(_HIDDEN.findall(s.text))
     counts.subtract(_HIDDEN.findall(s.base))
     return [("U+%04X" % ord(ch), n) for ch, n in counts.items() if n > 0]
 
@@ -97,24 +100,33 @@ def lines_text(lines: Sequence[str], lo: int, hi: int) -> str | None:
     return without_cr("\n".join(lines[lo - 1 : hi]))
 
 
-def is_suggest_record(v: object) -> TypeGuard[dict[str, Any]]:
-    """Is v a stored `suggest` the store may trust? An object whose base and text are strings. Keys it does not know
-    pass, as an el's do, so a later version may add one without an older one breaking the line."""
-    return isinstance(v, dict) and isinstance(v.get("base"), str) and isinstance(v.get("text"), str)
+def is_suggest_record(v: object) -> bool:
+    """Is v a stored `suggest` the store may trust: one suggestion_of reads?"""
+    return suggestion_of(v) is not None
 
 
 def suggestion_of(v: object) -> Suggestion | None:
     """The suggestion a stored `suggest` holds, with any carriage return removed (only a hand-edited line can carry
-    one), or None when v is missing, null or not a shape is_suggest_record accepts. Total: never raises."""
-    if not is_suggest_record(v):
+    one), or None when v is no object whose base and text are strings. Keys it does not know pass, as an el's do, so a
+    later version may add one without an older one breaking the line. Total: never raises."""
+    if not is_object(v):
         return None
-    return Suggestion(without_cr(v["base"]), without_cr(v["text"]))
+    base, text = v.get("base"), v.get("text")
+    return Suggestion(without_cr(base), without_cr(text)) if isinstance(base, str) and isinstance(text, str) else None
+
+
+def reads_as(suggestion: Suggestion, current: str | None) -> bool:
+    """Whether current - the pin's lines now, as lines_text reads them, None when they lie outside the file - is the base
+    of suggestion. A byte order mark at the head of either is no text of the lines: a file saved again with one, or
+    without its own, still reads as the base."""
+    return current is not None and without_mark(without_cr(current)) == without_mark(suggestion.base)
 
 
 def suggest_state(suggestion: Suggestion, current: str | None, stale: bool) -> SuggestState:
     """Whether a suggestion still fits its pin's lines. "unknown" when the pin lost its place (stale) or its lines
     could not be read - current None: the file is outside the manuscript tree, unreadable, or shorter than the range;
-    otherwise "ready" when current (the lines lo..hi now, as lines_text reads them) is the base, else "changed"."""
+    otherwise "ready" when current (the lines lo..hi now, as lines_text reads them) is the base (reads_as), else
+    "changed"."""
     if stale or current is None:
         return "unknown"
-    return "ready" if without_cr(current) == suggestion.base else "changed"
+    return "ready" if reads_as(suggestion, current) else "changed"

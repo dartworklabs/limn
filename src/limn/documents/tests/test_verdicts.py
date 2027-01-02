@@ -24,7 +24,7 @@ from unittest import mock
 
 from hypothesis import given, strategies as st
 
-from limn.builds import artifacts as build_artifacts
+from limn.builds import source_mtime_store, source_scan_queries
 from limn.documents import verdicts as verdicts_module
 from limn.documents.verdicts import (
     VERDICTS_MAX_BYTES,
@@ -408,15 +408,15 @@ class Reader(unittest.TestCase):
 
     def test_the_word_file_is_no_source_of_the_build(self):
         """Writing a word file next to main.tex changes neither the manuscript fingerprint nor src_mtime: it is not a
-        LaTeX source (limn.builds.artifacts.SRC_TEX_EXTS), so a new verdict word never marks the PDF stale."""
+        LaTeX source (limn.builds.source_list_queries.SRC_TEX_EXTS), so a new verdict word never marks the PDF stale."""
         state = self.doc.paths.state
         os.utime(self.src / "main.tex", (1_000_000, 1_000_000))
-        fingerprint = build_artifacts.source_fingerprint(self.doc, self.src, state)
-        newest = build_artifacts.src_mtime(self.doc, state, force=True)
+        fingerprint = source_scan_queries.source_fingerprint(self.doc, self.src, state)
+        newest = source_mtime_store.src_mtime(self.doc, state, force=True)
         self.file.write_bytes(raw(EXAMPLE))
         os.utime(self.file, (2_000_000, 2_000_000))
-        self.assertEqual(build_artifacts.source_fingerprint(self.doc, self.src, state), fingerprint)
-        self.assertEqual(build_artifacts.src_mtime(self.doc, state, force=True), newest)
+        self.assertEqual(source_scan_queries.source_fingerprint(self.doc, self.src, state), fingerprint)
+        self.assertEqual(source_mtime_store.src_mtime(self.doc, state, force=True), newest)
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads a file without read permission")
     def test_a_file_without_read_permission_is_unreadable(self):

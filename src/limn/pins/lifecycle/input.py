@@ -1,17 +1,17 @@
 """Input for closing and reopening a pin, including the close change path boundary."""
 
-import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 from limn.pins.lifecycle.rules import CloseId, CloseRequest, is_close_id
+from limn.pins.model import is_list, is_object
 from limn.platform.files import tree_part
 from limn.platform.values import is_int
 from limn.web.errors import InputRejected
 from limn.web.parse import parse_mention_hints
 
-Json = Mapping[str, Any]
+Json = Mapping[str, object]
 
 CLOSE_REPLY_MAX = 500  # what-was-fixed note left when closing (docs/handbook/api.md §닫을 때 사유 남기기)
 CLOSE_REF_MAX = 80  # reference (e.g. PR number) - matching values let the UI group closed pins together
@@ -116,7 +116,7 @@ class CloseChange(NamedTuple):
     lo: int
     hi: int
 
-    def record(self) -> dict[str, Any]:
+    def record(self) -> dict[str, object]:
         """The JSON shape stored on the pin record (api.md §핀 레코드 스키마): {file, lo, hi}."""
         return {"file": self.file, "lo": self.lo, "hi": self.hi}
 
@@ -130,14 +130,15 @@ def parse_close_changes(v: object, root: Path, state: Path) -> tuple[CloseChange
     offending item - the messages are part of the agent contract."""
     if v is None:
         return None
-    if not isinstance(v, list):
+    if not is_list(v):
         return InputRejected('changes 는 [{"file", "lo", "hi"}] 목록이어야 합니다.', "bad_changes")
     if len(v) > CLOSE_CHANGES_MAX:
         return InputRejected("changes 는 %d개 이하여야 합니다." % CLOSE_CHANGES_MAX, "too_many_changes")
-    out, base = [], root.resolve()
+    out: list[CloseChange] = []
+    base = root.resolve()
     for i, c in enumerate(v):
         what = "changes[%d]" % i
-        if not isinstance(c, dict) or set(c) != {"file", "lo", "hi"}:
+        if not is_object(c) or set(c) != {"file", "lo", "hi"}:
             return InputRejected("%s 는 file·lo·hi 세 필드만 가진 객체여야 합니다." % what, "bad_changes")
         f, lo, hi = c["file"], c["lo"], c["hi"]
         if not isinstance(f, str) or not f.strip() or len(f) > 1024 or "\x00" in f:
@@ -146,7 +147,7 @@ def parse_close_changes(v: object, root: Path, state: Path) -> tuple[CloseChange
             return InputRejected(
                 "%s 의 lo·hi 는 1 ≤ lo ≤ hi ≤ %d 인 정수여야 합니다." % (what, CHANGE_LINE_MAX), "bad_changes"
             )
-        rel = tree_part(Path(f) if os.path.isabs(f) else base / f, base, state)
+        rel = tree_part(base / f, base, state)
         if rel is None:
             return InputRejected(
                 "%s.file 은 원고 폴더(--manuscript) 안의 파일이어야 합니다." % what, "change_outside_manuscript"

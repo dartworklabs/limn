@@ -1,12 +1,15 @@
 """Source snippets and overlap reads for validated manuscript ranges."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeAlias
+from typing import TypeAlias
 
 from limn.pins.editing.values import SUGGEST_LINES_MAX
-from limn.pins.location.mapping import Level, MarkPiece, mark_wire, rung_ladder, snippet
+from limn.pins.location.mark_boxes import mark_wire
+from limn.pins.location.overlaps import RangeOverlap
+from limn.pins.location.pick_values import MarkPiece
+from limn.pins.location.tex_blocks import Level, rung_ladder, snippet
 from limn.pins.suggestion import lines_text
 from limn.platform.values import is_int
 
@@ -40,7 +43,7 @@ class SourceRange:
         object.__setattr__(self, "src_mtime", src_mtime)
 
 
-def overlaps_api(rng: SourceRange, overlaps: Callable[[str, int, int], list[dict[str, Any]]]) -> dict[str, Any]:
+def overlaps_api(rng: SourceRange, overlaps: Callable[[str, int, int], list[RangeOverlap]]) -> dict[str, object]:
     """GET /api/overlaps - asks about a not-yet-saved selection's overlap using only file/range (kept for
     agent/legacy-viewer compatibility): {"overlaps": [...]}, the stored open pins' relationships as overlaps finds
     them.
@@ -66,9 +69,9 @@ def snippet_api(
     text: bool = False,
     boxes: RangeBoxes = no_boxes,
     boxes_build: str | None = None,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """GET /api/snippet: the source lines lo..hi of a manuscript file (a range parsed by location.input.parse_snippet),
-    and with levels the range ladder around them - mapping.rung_ladder's for the float environments envs when the
+    and with levels the range ladder around them - tex_blocks.rung_ladder's for the float environments envs when the
     document's ladder comes from its text (source_ladder), else the raw rung alone. Every rung carries where its own
     lines print (`boxes`, the run's asker) when the caller asked for marks (?boxes=1, limn.pins.location.http.snippet):
     the composing box reads this route for every range it settles on, so the mark follows the range with no further
@@ -83,7 +86,7 @@ def snippet_api(
     ladder and before `text`, and never without one: with no levels there is no rung and so no mark to label. A
     caller that passes none - every caller that asked for no marks - gets the bytes this route has always given."""
     f, lines, lo, hi = rng.file, rng.lines, rng.lo, rng.hi
-    out: dict[str, Any] = {
+    out: dict[str, object] = {
         "file": str(f),
         "name": f.name,
         "lo": lo,
@@ -110,18 +113,15 @@ def snippet_api(
     return out
 
 
-def _rung_with_boxes(rung: Mapping[str, object], boxes: RangeBoxes) -> Mapping[str, object]:
+def _rung_with_boxes(rung: Level, boxes: RangeBoxes) -> Level:
     """One rung of the answered ladder: the rung as the ladder built it, carrying where its own lines print when there
     is an answer for them.
 
     A rung with no pieces is left as it was rather than given an empty list, so a client reads "no mark for this
     range" and not "a mark of no pieces" - the same rule as a pick's default rung
     (limn.pins.location.http._levels_with_boxes). Each rung is asked by its own range, and the asker owns the cost of
-    answering: a rung longer than mapping.FORWARD_LINES_MAX answers nothing without a single call. A rung is read as
-    the mapping it is (mapping.Level puts no type on its values), so its line numbers are checked and not assumed; a
-    rung that holds no integer range is answered without a mark rather than asked about."""
-    lo, hi = rung["lo"], rung["hi"]
-    pieces = boxes(lo, hi) if is_int(lo) and is_int(hi) else ()
+    answering: a rung longer than mark_boxes.FORWARD_LINES_MAX answers nothing without a single call."""
+    pieces = boxes(rung["lo"], rung["hi"])
     return {**rung, "boxes": mark_wire(pieces)} if pieces else rung
 
 
@@ -137,8 +137,3 @@ def raw_rung(lines: Sequence[str], lo: int, hi: int) -> Level:
         "n": hi - lo + 1,
         "snippet": snippet(lines, lo, hi),
     }
-
-
-def raw_ladder(lines: Sequence[str], lo: int, hi: int) -> dict[str, Any]:
-    """The ladder of such a document as an answer's fields: raw_rung alone, and it is the default."""
-    return {"levels": [raw_rung(lines, lo, hi)], "default_level": "raw"}

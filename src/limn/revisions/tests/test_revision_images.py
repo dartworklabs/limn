@@ -17,6 +17,7 @@ from limn.runtime.documents import Doc
 from helpers import ps, req, split_resp
 from helpers_access import AccessBase, talk_to, token_create, token_revoke
 from helpers_folder_names import another_name
+from helpers_old_git import old_git
 
 A = b'<svg xmlns="http://www.w3.org/2000/svg"><title>A</title></svg>'
 B = A.replace(b">A<", b">B<")
@@ -313,6 +314,26 @@ class RevisionImages(AccessBase):
         self.assertNotIn("images_limited", body)
         self.assertEqual(asked.call_count, 1)
 
+    def test_an_older_git_lists_the_same_picture_changes(self):
+        """git before 2.31 cannot be asked for the changes against a merge's first parent alone by their name. A merge of
+        a branch with a new picture is a row there too, and one that kept main's picture is none."""
+        for name, picture, how in (("taken", B, "theirs"), ("kept", A, "ours")):
+            self.git("checkout", "-qb", name)
+            self.pic.write_bytes(picture + name.encode())
+            self.commit("picture on " + name)
+            self.git("checkout", "-q", "main")
+            self.pic.write_bytes(A + b"main " + name.encode())
+            self.commit("picture on main before " + name)
+            self.git("merge", "-q", "--no-ff", "-X", how, "-m", "merge " + name, name)
+        head = self.git("rev-parse", "HEAD")
+        listed = self.read("revisions", extra="&limit=50")[1]
+        self.assertIn("merge taken", [row["subject"] for row in listed["revisions"] if row.get("images_only")])
+        self.assertNotIn("merge kept", [row["subject"] for row in listed["revisions"]])
+        self.git("commit", "-q", "--amend", "-m", "merge kept, said anew")  # the list is read again when HEAD moves
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), head)
+        with old_git():
+            self.assertEqual(self.read("revisions", extra="&limit=50")[1], listed)
+
     def test_a_message_past_every_bound_takes_no_picture_change_away(self):
         """Which commits changed a picture is read without a word of theirs. A message longer than all that is read of
         them - of a commit listed, or of one that has nothing to do with the document - leaves the list as it is, and
@@ -381,3 +402,31 @@ def test_a_reference_into_the_state_folder_is_none_under_either_name(tmp_path):
                 assert refs.items == [], (held, name)
     refs = references("![a](fig/page.png)", main, tree, in_state_folder(tree, state), tree)
     assert [item.path for item in refs.items] == ["fig/page.png"]
+
+
+def _pictures(text: str, main: str = "/tree/plan.md") -> tuple[list[tuple[int, str]], bool]:
+    """The line and the path of each picture text shows as a document of the folder /tree, and whether some were cut."""
+    tree = Path("/tree")
+    found = references(text, Path(main), tree, in_state_folder(tree, tree / "state"), tree)
+    return [(item.line, item.path) for item in found.items], found.limited
+
+
+def test_pictures_around_a_displayed_formula_are_shown_and_none_inside_it():
+    """A formula of one line ends on it, and one of several lines at the next pair of dollar signs."""
+    text = "$$x$$\n\n![a](a.png)\n\n$$\n\n![b](b.png)\n\n$$\n\n![c](c.png)\n"
+    assert _pictures(text) == ([(3, "a.png"), (11, "c.png")], False)
+
+
+def test_a_document_outside_the_manuscript_shows_no_picture():
+    """Its pictures would be read from outside the registered folder."""
+    assert _pictures("![a](a.png)\n", "/elsewhere/plan.md") == ([], False)
+
+
+def test_pictures_past_either_limit_are_left_out_and_said_to_be():
+    """64 different files, any number of times up to 1,024 in all."""
+    many = "".join("![a](p%d.png)\n\n" % at for at in range(65)) + "![a](p0.png)\n"
+    shown, limited = _pictures(many)
+    assert limited and [path for _line, path in shown] == ["p%d.png" % at for at in range(64)] + ["p0.png"]
+    shown, limited = _pictures("![a](a.png)" * 1025 + "\n")
+    assert limited and len(shown) == 1024
+    assert not _pictures("![a](a.png)" * 1024 + "\n")[1]

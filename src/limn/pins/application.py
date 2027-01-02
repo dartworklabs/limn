@@ -7,12 +7,12 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, TypeAlias
 
 from limn.pins.contracts import PinCountQueries, RevisionPinQuery
-from limn.pins.location import mapping
+from limn.pins.location import other_files, tex_blocks, tex_lines, tex_words
 from limn.pins.maintenance import PinMaintenance
-from limn.pins.model import Pin
+from limn.pins.model import Pin, Record, is_list, is_object
 from limn.pins.pairing.reading_service import LatexParser
 from limn.pins.revision import RevisionPin, revision_pin as project_revision_pin
 
@@ -31,8 +31,7 @@ if TYPE_CHECKING:
     from limn.security.audit import AuditAction
     from limn.web.routes import PinAction, RouteBundle
 
-Json: TypeAlias = dict[str, Any]
-Record: TypeAlias = Mapping[str, Any]
+Json: TypeAlias = dict[str, object]
 
 
 def _stored_path(stored: str, _record: Record) -> Path:
@@ -46,17 +45,19 @@ def people_facts(record: Record) -> tuple[Json, ...]:
 
     def actor(value: object) -> Json:
         """Copy only the identity facts needed to discover and exclude people."""
-        if not isinstance(value, Mapping):
+        if not is_object(value):
             return {}
         return {key: deepcopy(value[key]) for key in ("login", "name", "pic") if key in value}
 
     actors = [actor(value) for key, value in record.items() if key == "author" or key.endswith("_by")]
-    actors.extend(actor(post.get("by")) for post in record.get("thread") or [])
+    thread = record.get("thread")
+    actors.extend(actor(post.get("by")) for post in (thread if is_list(thread) else ()) if is_object(post))
     return tuple(actors)
 
 
-def change_token(path: Path) -> str:
-    """Return the live-file polling signature "<mtime_ns>:<size>:<inode>", or '0' before any pins were written.
+def change_token(path: Path, mark_rounds: int = 0) -> str:
+    """Return the live-file polling signature "<mtime_ns>:<size>:<inode>", or '0' before any pins were written, with
+    ":<mark_rounds>" behind it once there was such a round: the list then answers boxes it went without before.
 
     The pins file is only ever written by atomic replace, and the new file is created while the old one still holds
     its inode, so two consecutive writes always differ in the inode even when the second lands in the first one's
@@ -64,9 +65,10 @@ def change_token(path: Path) -> str:
     """
     try:
         st = path.stat()
-        return "%d:%d:%d" % (st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
         return "0"
+    token = "%d:%d:%d" % (st.st_mtime_ns, st.st_size, st.st_ino)
+    return "%s:%d" % (token, mark_rounds) if mark_rounds else token
 
 
 # The level of each sectioning command, as translation pair alignment numbers headings: \part 0 ... \subparagraph 6.
@@ -75,26 +77,26 @@ HEADING_LEVELS = {"part": 0, "chapter": 1, "section": 2, "subsection": 3, "subsu
 
 def heading_level(line: str) -> int | None:
     """The level of the heading a line of LaTeX code starts (HEADING_LEVELS; \\subparagraph 6), read by the pick
-    path's own patterns (mapping.SECTION_RE, mapping.RUN_IN_HEADING_RE), or None for a line that starts none."""
-    sectioning = mapping.SECTION_RE.match(line)
+    path's own patterns (tex_lines.SECTION_RE, tex_lines.RUN_IN_HEADING_RE), or None for a line that starts none."""
+    sectioning = tex_lines.SECTION_RE.match(line)
     if sectioning is not None:
         return HEADING_LEVELS[sectioning.group(1)]
-    if mapping.RUN_IN_HEADING_RE.match(line) is not None:
+    if tex_lines.RUN_IN_HEADING_RE.match(line) is not None:
         return 6 if line.lstrip().startswith("\\subparagraph") else 5
     return None
 
 
 def latex_parser() -> LatexParser:
-    """The existing LaTeX line parser (limn.pins.location.mapping) bound for the translation pair reader
+    """The existing LaTeX line parser (limn.pins.location's tex_blocks, tex_words and other_files) bound for the translation pair reader
     (limn.pins.pairing.reading_service), which may not import it itself."""
     return LatexParser(
-        env_spans=mapping.env_spans,
-        document_body=mapping.document_body,
-        candidate_lines=mapping.text_candidate_lines,
-        input_names_by_line=mapping.input_names_by_line,
+        env_spans=tex_blocks.env_spans,
+        document_body=tex_blocks.document_body,
+        candidate_lines=tex_words.text_candidate_lines,
+        input_names_by_line=other_files.input_names_by_line,
         heading_level=heading_level,
-        is_item=lambda line: mapping.ITEM_RE.match(line) is not None,
-        is_comment=mapping.is_comment,
+        is_item=lambda line: tex_lines.ITEM_RE.match(line) is not None,
+        is_comment=tex_lines.is_comment,
     )
 
 
@@ -203,7 +205,8 @@ def assemble_pins(
     ],
     docs: list[Doc],
     builds: BuildAnswers,
-    known_people: Callable[[Sequence[Json] | None], dict[str, Json]],
+    known_people: Callable[[Sequence[Json] | None], Mapping[str, Record]],
+    reachable_people: Callable[[Sequence[Json] | None], Mapping[str, Record]],
     notice_sink: Callable[[PinNotice], Json | None],
     emit_events: Callable[[list[Json | None]], None],
     recent_events: Callable[[], Sequence[Json]],
@@ -214,9 +217,12 @@ def assemble_pins(
     identity_source: Callable[[Principal], IdentitySource],
     verdict_keys: VerdictKeys,
     refresh_watched: Callable[[str], Mapping[str, object]] = lambda key: {},
-    document_boxes: DocumentBoxes = lambda doc: None,
+    document_boxes: DocumentBoxes = lambda doc, by: None,
+    mark_rounds: Callable[[], int] = lambda: 0,
 ) -> PinSubsystem:
-    """Assemble pin reads, transactions, routes and startup using explicit deferred collaborators. refresh_watched brings the
+    """Assemble pin reads, transactions, routes and startup using explicit deferred collaborators. known_people names the
+    people on pins; reachable_people are those of them who may see this run's papers, whom a pin can be handed to or a
+    note can mention. refresh_watched brings the
     files of a watched document (by key) up to date - the sync capability's pull and the builds' import, wired by the
     composition root - and reports a figure's local publication before an agent's close of one of its pins is written
     (docs/handbook/api.md §닫을 때 사유 남기기). verdict_keys answers the verdict words a document declares now - the
@@ -224,6 +230,7 @@ def assemble_pins(
     document_boxes answers where a document's line ranges print on the build it has on screen - the build capability's
     answer behind its own cache, wired the same way - which the pin listing carries as each line pin's `boxes`
     (docs/adr/0049-pin-marks-follow-the-range.md); without it the listing answers the pins it always answered.
+    mark_rounds counts how often the boxes some list went without were all measured since; the change token carries it.
     identity_source names where a request's identity came from (limn.security.access.identity_source bound to the
     instance's identity provider, wired by the composition root), for GET /pins.md's requester line."""
     from limn.pins.location.lookup import NO_RECORDED_FOLDERS, RecordedFolders, recorded_folders, recorded_place
@@ -235,6 +242,7 @@ def assemble_pins(
         docs,
         builds,
         known_people,
+        reachable_people,
         notice_sink,
         emit_events,
         recent_events,
@@ -287,17 +295,27 @@ def assemble_pins(
         with resources().pin_lock:
             commands.render_pins_md(commands.pin_store().read_pins()[0])
 
+    def before_lock() -> None:
+        """What an upkeep pass reads before it holds the pin lock: where files that are gone went, and the pairs."""
+        try:
+            commands.look_for_files()
+        finally:
+            commands.pairs.refresh()
+
     view = PinReadView(commands.read_pins, commands.snapshot_pins, commands.pin_doc_key, locate)
     maintenance = PinMaintenance(
         commands.pin_store,
         commands.retention_days,
         commands.maintenance_files,
-        before_lock=commands.pairs.refresh,
+        before_lock=before_lock,
         before_lock_files=commands.pairs.watched,
         due=commands.pairs.lag_due,
+        held_back=commands.led_astray,
     )
     startup = PinStartup(commands.init_seq, render, maintenance.run, maintenance.watch, learn_record_folders)
-    counts = PinCountQueries(view.counts_by_document, view.state_counts, lambda: change_token(settings().pins_jsonl))
+    counts = PinCountQueries(
+        view.counts_by_document, view.state_counts, lambda: change_token(settings().pins_jsonl, mark_rounds())
+    )
     return PinSubsystem(
         counts,
         lambda refresh: view.actors(refresh=refresh),
@@ -331,8 +349,17 @@ def pin_route_bundle(
                 raise ValueError("duplicate pin action route: %s" % name)
             actions[name] = action
 
+    # Named, not lambdas: the checker cannot type a lambda's request here.
+    def pick(request: PostDocRequest) -> tuple[dict[str, object], int]:
+        """POST /api/pick: the place a drag names, in the run's document."""
+        return location_post(request, app)
+
+    def new_pin(request: PostDocRequest) -> tuple[dict[str, object], int]:
+        """POST /api/pin through the run's editing requests."""
+        return editing_post(request, editing)
+
     def pair_link(request: PostDocRequest) -> tuple[dict[str, object], int]:
-        """POST /api/pair-link through the run's pair service (named: the checker cannot type it as a lambda here)."""
+        """POST /api/pair-link through the run's pair service."""
         return pairing_post(request, app.pairs)
 
     return RouteBundle(
@@ -342,8 +369,8 @@ def pin_route_bundle(
             lambda request: pairing_get(request, app.pairs, app.document_facts),
         ),
         post_documents=(
-            PostDocRoute(PICK_PATH, lambda request: location_post(request, app)),
-            PostDocRoute(POST_PATH, lambda request: editing_post(request, editing), new_pin=POST_NEW_PIN),
+            PostDocRoute(PICK_PATH, pick),
+            PostDocRoute(POST_PATH, new_pin, new_pin=POST_NEW_PIN),
             PostDocRoute(PAIR_LINK_PATH, pair_link),
         ),
         pin_actions=actions,

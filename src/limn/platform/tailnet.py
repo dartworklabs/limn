@@ -25,11 +25,14 @@ import http.client
 import json
 import os
 import re
-import socket
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TypeGuard, final
+from typing import final
+
+from limn.platform.json_parse import is_object
+from limn.platform.text import is_text
+from limn.platform.unix_connection import UnixConnection
 
 STATUS_PATH = "/localapi/v0/status"
 LOCAL_HOST = "local-tailscaled.sock"
@@ -92,14 +95,9 @@ def unavailable(reason: str) -> TailnetDirectory:
     return TailnetDirectory((), True, reason)
 
 
-def _is_object(value: object) -> TypeGuard[Json]:
-    """Is value a JSON object (a dict as json.loads makes it)?"""
-    return type(value) is dict
-
-
 def _text(value: object) -> str:
-    """A JSON string as is; anything else as the empty string."""
-    return value if type(value) is str else ""
+    """A JSON string an answer can hold as is (is_text); anything else as the empty string."""
+    return value if is_text(value) else ""
 
 
 def project_users(status: Json) -> tuple[TailnetUser, ...]:
@@ -107,14 +105,14 @@ def project_users(status: Json) -> tuple[TailnetUser, ...]:
     has a login, ordered by name without regard to case. Pure, and it knows nothing of who may be admitted: the caller
     decides which logins are people. A document of another shape yields ()."""
     table = status.get("User")
-    if not _is_object(table):
+    if not is_object(table):
         return ()
     found: list[TailnetUser] = []
     for entry in table.values():
-        if not _is_object(entry):
+        if not is_object(entry):
             continue
-        login = entry.get("LoginName")
-        if type(login) is not str or not login:
+        login = _text(entry.get("LoginName"))
+        if not login:
             continue
         pic = _text(entry.get("ProfilePicURL"))
         found.append(
@@ -139,26 +137,6 @@ class _Skip(Exception):
     def __init__(self, found: bool):
         super().__init__(found)
         self.found = found
-
-
-@final
-class _UnixConnection(http.client.HTTPConnection):
-    """HTTPConnection over a unix socket path."""
-
-    def __init__(self, path: str, timeout: float):
-        super().__init__(LOCAL_HOST, timeout=timeout)
-        self._path = path
-
-    def connect(self) -> None:
-        """Connect the unix socket instead of TCP."""
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            sock.settimeout(self.timeout)
-            sock.connect(self._path)
-        except BaseException:
-            sock.close()
-            raise
-        self.sock = sock
 
 
 def _remaining(deadline: float) -> float:
@@ -255,7 +233,7 @@ def _fetch(sources: Sources, deadline: float) -> bytes:
     """The status body from the first transport that answers; _Refused for the reason when none does."""
     found = False
     attempts: list[Callable[[], tuple[http.client.HTTPConnection, dict[str, str]]]] = [
-        (lambda path=path: (_UnixConnection(path, _remaining(deadline)), {"Host": LOCAL_HOST}))
+        (lambda path=path: (UnixConnection(path, _remaining(deadline)), {"Host": LOCAL_HOST}))
         for path in sources.socket_paths
     ]
     attempts.append(lambda: _mac_connection(sources.mac_dir, _remaining(deadline)))
@@ -279,7 +257,7 @@ def _read(sources: Sources, timeout: float) -> TailnetDirectory:
         return unavailable("tailscaled_bad_response")
     except (OSError, http.client.HTTPException):  # unreachable by construction; the read must never raise
         return unavailable("tailscaled_unreachable")
-    if not _is_object(status):
+    if not is_object(status):
         return unavailable("tailscaled_bad_response")
     if status.get("BackendState") != "Running":
         return unavailable("tailscaled_not_running")

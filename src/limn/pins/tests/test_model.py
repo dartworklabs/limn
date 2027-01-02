@@ -15,8 +15,11 @@ Run: uv run pytest -q src/limn/pins/tests/test_model.py
 
 import json
 import unittest
+from collections import Counter
 from pathlib import Path
+from unittest import mock
 
+from limn.pins import model
 from limn.pins.model import (
     Claim,
     Close,
@@ -443,6 +446,78 @@ class Core(unittest.TestCase):
         junk = parse_pin(LEGACY["thread with an entry that is not an object"])
         self.assertIsNone(junk.core.thread)
         self.assertIn("thread", junk.fields)
+
+
+class Counted(dict):
+    """A stored object that counts how often each of its fields is asked for."""
+
+    def __init__(self, fields):
+        super().__init__(fields)
+        self.reads = Counter()
+
+    def get(self, key, default=None):
+        self.reads[key] += 1
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        self.reads[key] += 1
+        return super().__getitem__(key)
+
+
+class ARecordIsPutTogetherOnce(unittest.TestCase):
+    """A pin's stored record is put together once however often it is read, and what is read is the caller's own."""
+
+    STATES = {
+        "open": {"id": 1, "note": "n", "thread": [{"id": 1, "text": "a"}, {"id": 2, "text": "b"}]},
+        "review": {"id": 1, "done": True, "review": True, "thread": [{"id": 1, "text": "a"}, {"id": 2, "text": "b"}]},
+        "done": {"id": 1, "done": True, "thread": [{"id": 1, "text": "a"}, {"id": 2, "text": "b"}]},
+    }
+
+    def test_reading_a_record_again_puts_nothing_together(self):
+        """The first read of a pin's record orders the fields of the pin and of its two thread entries; ten more
+        order none. A list, an overlap check and a rendering each read every pin's record."""
+        for state, stored in self.STATES.items():
+            with self.subTest(state), mock.patch.object(model, "_render", wraps=model._render) as render:
+                pin = parse_pin(stored)
+                first = line(pin.record)
+                self.assertEqual(render.call_count, 3)
+                for _ in range(10):
+                    self.assertEqual(line(pin.record), first)
+                self.assertEqual(render.call_count, 3)
+
+    def test_a_parse_takes_the_pin_and_its_entries_apart_once(self):
+        """Every write parses and writes back every pin there is, closed ones included. A field of a pin and of each of its
+        two entries is read from the record once, and back from the parts once: the core's and the close's of the state
+        for the pin, none for an entry, whose record is still there."""
+        for state, stored in self.STATES.items():
+            entries = [Counted(entry) for entry in stored["thread"]]
+            counted = Counted({**stored, "note": "n", "done_at": "t", "thread": entries})
+            with (
+                self.subTest(state),
+                mock.patch.object(PinCore, "stored", autospec=True, side_effect=PinCore.stored) as core,
+                mock.patch.object(model, "_close_stored", side_effect=model._close_stored) as close,
+                mock.patch.object(ThreadEntry, "_lifted", autospec=True, side_effect=ThreadEntry._lifted) as entry,
+            ):
+                self.assertEqual(line(parse_pin(counted).record), line(dict(counted)))
+                fields = {"id", "note", "thread"} | (set() if state == "open" else {"done_at"})
+                self.assertEqual({key: counted.reads[key] for key in fields}, dict.fromkeys(fields, 1))
+                self.assertEqual([(e.reads["id"], e.reads["text"]) for e in entries], [(1, 1), (1, 1)])
+                self.assertEqual((core.call_count, close.call_count), (1, 0 if state == "open" else 1))
+                self.assertEqual(entry.call_count, 0)
+
+    def test_what_a_caller_does_to_a_record_does_not_reach_the_pin(self):
+        """A step that sets a field of the record it read, takes one out, appends to its thread or changes an entry of
+        it changes its own copy: the pin and the next caller's record stay as stored."""
+        for state, stored in self.STATES.items():
+            with self.subTest(state):
+                pin = parse_pin(stored)
+                record = pin.record
+                record["note"] = "changed"
+                del record["id"]
+                record["thread"][0]["text"] = "changed"
+                record["thread"].append({"id": 3})
+                self.assertEqual(line(pin.record), line(stored))
+                self.assertEqual(line(pin.core.thread[0].record), line(stored["thread"][0]))
 
 
 class BuiltInCode(unittest.TestCase):

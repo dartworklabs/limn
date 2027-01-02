@@ -53,10 +53,10 @@ class Recorder:
         self.emitted = []
         self.audits = []
 
-    def make_event(self, typ, r, actor, to, msg=None, text=None):
+    def make_event(self, typ, pin, actor, to, msg=None, text=None):
         """A notice as (type, pin id, recipients without the actor), None when nobody is left - like events.make_event."""
         rcpt = [lg for lg in to or [] if lg and lg != actor.get("login") and lg != "local"]
-        return {"type": typ, "pin": r.get("id"), "to": rcpt} if rcpt else None
+        return {"type": typ, "pin": pin.core.id, "to": rcpt} if rcpt else None
 
     def emit(self, evs):
         """Record one emit call: the list as passed, Nones included."""
@@ -91,7 +91,6 @@ class ServiceBase(unittest.TestCase):
         )
         self.rec = Recorder(self.lock)
         self.people = {"alice@example.com": ALICE_ACTOR, "bob@example.com": BOB_ACTOR}
-        self.checked = [0.0]
         self.ctx = self.context()
         self.doc = Doc("main", "Main", paths=RunPaths(self.ms, self.tex, self.state), legacy=True)
 
@@ -119,7 +118,6 @@ class ServiceBase(unittest.TestCase):
             stamp=lambda r: None,
             thread_max=3,
             trash_days=30,
-            trash_checked=self.checked,
             builds=pin_build_queries(),
         )
         fields.update(over)
@@ -145,6 +143,11 @@ class ServiceBase(unittest.TestCase):
         """pins.jsonl as stored now (b'' when missing)."""
         f = self.store.files.pins_jsonl
         return f.read_bytes() if f.exists() else b""
+
+    def written(self):
+        """Which file each name in the state folder is now: a write puts a new file in place, one with the same bytes
+        too, so an equal answer before and after says that nothing was written."""
+        return {path.name: (path.stat().st_ino, path.stat().st_mtime_ns) for path in self.state.iterdir()}
 
     def pin(self, pid):
         """The stored record of pin pid."""

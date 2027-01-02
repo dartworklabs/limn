@@ -10,15 +10,15 @@ build history, marker file or word file crosses.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, TypeAlias, runtime_checkable
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Literal, Protocol, TypeAlias, runtime_checkable
 
 from limn.pins.element import ElementFrac
 from limn.runtime.documents import Doc
 
 if TYPE_CHECKING:
-    from limn.platform.text import PageNumber, SourceLine, SyncTeXInputName
+    from limn.platform.text import BibliographyText, FreeText, PageNumber, SourceLine, SyncTeXInputName
 
     # Named only in an annotation: importing it at run time would load the HTTP parser and the file module with every
     # pure pin module that names a build fact.
@@ -31,6 +31,54 @@ SourceSpan: TypeAlias = tuple[str, int, int]
 # just before a new pin's store transaction takes the pin lock, and what its verdict is checked against inside it. The
 # owner of documents reads and parses the word file (limn.documents.verdicts); pins sees only the keys.
 VerdictKeys: TypeAlias = Callable[[Doc], tuple[str, ...]]
+
+
+class PrintedReferences(Protocol):
+    """The bibliography a build printed, as that build kept it."""
+
+    @property
+    def text(self) -> BibliographyText:
+        """The .bbl, bounded; bytes that are not UTF-8 replaced."""
+        ...
+
+    @property
+    def bbl(self) -> Path:
+        """The name of that .bbl in the build copy, as SyncTeX names an entry's lines."""
+        ...
+
+    @property
+    def files(self) -> tuple[Path, ...]:
+        """The .bib files the build read, as checkout paths. Not yet checked against the manuscript tree."""
+        ...
+
+
+class LinesOfDrag(Protocol):
+    """The lines a drag is on, on a build with a line map."""
+
+    @property
+    def file(self) -> Path:
+        """The checkout path of the file."""
+        ...
+
+    @property
+    def lo(self) -> SourceLine:
+        """The first line, as that build read the file."""
+        ...
+
+    @property
+    def hi(self) -> SourceLine:
+        """The last line."""
+        ...
+
+    @property
+    def share(self) -> float:
+        """How much of the drag's letters come from the lines; 1.0 when no other line is known to have written any."""
+        ...
+
+    @property
+    def also(self) -> SourceLine | None:
+        """A line of the file that wrote some of the letters and is left out."""
+        ...
 
 
 class BuildOnScreen(Protocol):
@@ -50,7 +98,7 @@ class BuildOnScreen(Protocol):
 
     @property
     def stale(self) -> bool:
-        """Whether the manuscript is newer than that build by more than two seconds."""
+        """Whether the manuscript was saved after the version that build compiled."""
         ...
 
     @property
@@ -59,12 +107,17 @@ class BuildOnScreen(Protocol):
         ...
 
     @property
-    def typst_hit(self) -> Callable[[PageNumber, ElementFrac], tuple[Path, SourceLine, SourceLine] | None] | None:
+    def line_hit(self) -> Callable[[PageNumber, ElementFrac], LinesOfDrag | None] | None:
         """Project a drag onto one source file of this build."""
         ...
 
     @property
-    def typst_boxes(
+    def line_via(self) -> Literal["typst", "hwp", "word"]:
+        """Which compiler wrote the line map line_hit reads."""
+        ...
+
+    @property
+    def line_boxes(
         self,
     ) -> Callable[[Path, SourceLine, SourceLine], tuple[tuple[PageNumber, ElementFrac], ...]] | None:
         """Project a built line range back to this publication."""
@@ -87,9 +140,14 @@ class BuildOnScreen(Protocol):
         file (an older build, a file it did not read)."""
         ...
 
+    @property
+    def references(self) -> Callable[[], PrintedReferences | None]:
+        """The bibliography that build printed, read when asked; None when it kept none."""
+        ...
+
 
 class EstimationFacts(Protocol):
-    """What deciding `est` reads of one document's builds (limn.pins.location.position.EstContext), with source
+    """What deciding `est` reads of one document's builds (limn.pins.location.estimation.EstContext), with source
     equivalence already decided by the supplier."""
 
     @property
@@ -253,13 +311,13 @@ class FollowedElement(Protocol):
 FollowElement: TypeAlias = Callable[[str, int, ElementFrac], FollowedElement]
 
 # A pin's mark: the pieces its line range draws, each the page (1-based) and that piece's box as fractions of that
-# page, (x, y, w, h) from its top left. This is limn.pins.location.mapping.MarkPiece spelled out, because a
+# page, (x, y, w, h) from its top left. This is limn.pins.location.mark_boxes.MarkPiece spelled out, because a
 # declaration module of this slice imports no other module of it; the supplier declares the same shape on its side.
 MarkPieces: TypeAlias = tuple[tuple[int, tuple[float, float, float, float]], ...]
 
 # A check on one manuscript file's lines - the whole file as the supplier read it for this answer, today's text - that
 # says whether a range may be measured at all. A listing passes the check that a stored pin's anchor still stands on its
-# lines (limn.pins.location.mapping.anchor_stands), so the check and the measurement read one snapshot of the file.
+# lines (limn.pins.location.line_anchors.anchor_stands), so the check and the measurement read one snapshot of the file.
 LinesHold: TypeAlias = Callable[[Sequence[str]], bool]
 
 # Where lines lo..hi (1-based, inclusive) of one manuscript file print on the pages of the build a document has on
@@ -273,11 +331,28 @@ BoxesFor: TypeAlias = Callable[[str, int, int, LinesHold], MarkPieces]
 # document (its marks come from its element map), a Markdown or text document (no pages), a view-only PDF (no lines) -
 # and for a build that left no page to measure a mark against. The cost of answering, and the cache that makes a
 # listing of every open pin affordable, are the supplier's (docs/adr/0049-pin-marks-follow-the-range.md).
-DocumentBoxes: TypeAlias = Callable[[Doc], BoxesFor | None]
+# The second argument is the time.monotonic() after which the asker measures nothing more: a range it does not know by
+# then gets no pieces, is measured afterwards, and the supplier's count of such rounds goes up when all are known
+# (assemble_pins' mark_rounds). None measures whatever is asked, however long it takes.
+DocumentBoxes: TypeAlias = Callable[[Doc, float | None], BoxesFor | None]
+
+
+class VersionBuilt(Protocol):
+    """A version of a manuscript file that a build read."""
+
+    @property
+    def lines(self) -> Sequence[FreeText]:
+        """The file's lines then; of a document whose lines are paragraphs, its paragraphs."""
+        ...
+
+    @property
+    def src_mtime(self) -> float | None:
+        """The newest mtime of the manuscript when that build started, in epoch seconds; None when unknown."""
+        ...
 
 
 class BuildAnswers(Protocol):
-    """The seven questions pins asks the owner of builds. Each answers a completed fact; none hands out a map, a
+    """The nine questions pins asks the owner of builds. Each answers a completed fact; none hands out a map, a
     history entry or a marker path, and none writes."""
 
     @property
@@ -317,4 +392,16 @@ class BuildAnswers(Protocol):
         """Whether an element id is the root - the figure - of a page on a build's map, given the figure document,
         the build's name, the page (1-based) and the id; False when that build's map cannot say so (none, unreadable,
         no such page). What a whole-figure verdict pin is checked against."""
+        ...
+
+    @property
+    def built_versions(self) -> Callable[[Doc, Path], Sequence[VersionBuilt]]:
+        """A document's manuscript file (its checkout path) as the builds whose pages are kept read it, the one on
+        screen first; a build that kept no record of the file is left out."""
+        ...
+
+    @property
+    def built_documents(self) -> Callable[[Doc], Sequence[Mapping[PurePosixPath, Sequence[FreeText]]]]:
+        """A document's source files as the builds whose pages are kept read them, the one on screen first: the lines of
+        each by its path below the document's folder. A build that kept no record is left out."""
         ...

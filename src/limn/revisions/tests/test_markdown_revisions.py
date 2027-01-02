@@ -3,8 +3,8 @@ own file alone, the source diff of those commits with a pin's own hunks, and no 
 
 A LaTeX main and a Markdown document sit in one folder of a real temporary repository, with commits that touch one of
 the files or both, so each history answers exactly which commits touched its own files: the LaTeX document's suffix
-pathspec never names the .md, and the Markdown document's file list never names the .tex. The Markdown file has a form
-feed before the pinned line, so a pin numbered by str.splitlines() sits one line below git's number for the same text.
+pathspec never names the .md, and the Markdown document's file list never names the .tex. The Markdown file has a lone
+CR before the pinned line, so a pin, whose lines a lone CR ends too, sits one line below git's number for the same text.
 No --doc suffix chooses the Markdown kind yet, so the document is made directly.
 
 Run: uv run pytest -q src/limn/revisions/tests/test_markdown_revisions.py
@@ -14,16 +14,16 @@ import shutil
 from unittest import mock
 
 from limn.platform.git import run_git
-from limn.revisions import core as revisions
+from limn.revisions import window_service
 from limn.runtime.documents import Doc
 
 from helpers import ps
 from helpers_access import AccessBase
 
 FILLER = "".join("Filler %d.\n" % i for i in range(1, 11))
-# Line 3 holds a form feed: str.splitlines() makes it lines 3 and 4, git keeps one line, so from there on a pin's line
-# number is git's plus one ("Beta line." is pin line 7, git line 6).
-PLAN = "# Plan\n\nIntro.\x0cAfter a form feed.\n\nAlpha line.\nBeta line.\n\n" + FILLER + "\nOmega line.\n"
+# Line 3 holds a lone CR: Limn makes it lines 3 and 4, git keeps one line, so from there on a pin's line number is
+# git's plus one ("Beta line." is pin line 7, git line 6).
+PLAN = "# Plan\n\nIntro.\rAfter a lone CR.\n\nAlpha line.\nBeta line.\n\n" + FILLER + "\nOmega line.\n"
 
 
 class MarkdownHistory(AccessBase):
@@ -96,16 +96,18 @@ class MarkdownHistory(AccessBase):
         self.assertEqual(self.subjects("nt")[:3], ["before\x85after", "before\u2029after", "before\u2028after"])
 
     def test_the_rows_are_the_commits_git_lists_whatever_their_texts_hold(self):
-        """A row is one commit: a carriage return in a subject or an author's name neither ends nor starts one. The ids
-        of the answer are those git lists for the file, and each text is as written."""
-        self.git("config", "user.name", "Alice\rKim")
+        """A row is one commit: a carriage return in a subject or an author's name neither ends nor starts one, and a
+        separator character in either moves no text into another field. The ids of the answer are those git lists for
+        the file, and each text is as written."""
+        self.git("config", "user.name", "Alice\r\x1fKim")
         self.md.write_text("carriage return\n", encoding="utf-8")
         self.commit("before\rafter\r\x1fmore", ".")
         code, body = self.call("GET", "/api/revisions?doc=nt")
         self.assertEqual(code, 200, body)
         self.assertEqual([r["id"] for r in body["revisions"]], self.git("rev-list", "HEAD", "--", "plan.md").split())
         newest = body["revisions"][0]
-        self.assertEqual((newest["subject"], newest["author"]), ("before\rafter\r\x1fmore", "Alice\rKim"))
+        self.assertEqual((newest["subject"], newest["author"]), ("before\rafter\r\x1fmore", "Alice\r\x1fKim"))
+        self.assertEqual(newest["time"], self.git("log", "-1", "--format=%cI").strip())
 
     def test_a_commit_whose_texts_are_not_utf_8_is_listed(self):
         """A commit in an old encoding git cannot turn into UTF-8 does not close the history: its bytes that are not
@@ -135,7 +137,7 @@ class MarkdownHistory(AccessBase):
         self.git("commit", "--quiet", "-F", str(message))
         self.md.write_text("after\n", encoding="utf-8")
         self.commit("after", ".")
-        with mock.patch.object(revisions, "HISTORY_ROWS_MAX", 6000):
+        with mock.patch.object(window_service, "HISTORY_ROWS_MAX", 6000):
             self.assertEqual(self.subjects("nt"), ["after", "가" * 180, *expected])
 
     def test_a_message_git_does_not_cut_costs_the_texts_and_no_row(self):
@@ -146,7 +148,7 @@ class MarkdownHistory(AccessBase):
             self.git("config", "i18n.commitEncoding", "unknown-8bit")  # git keeps the bytes it is given
             self.md.write_text("%d\n" % len(message), encoding="utf-8")
             self.commit(message, ".")
-            with self.subTest(length=len(message)), mock.patch.object(revisions, "HISTORY_ROWS_MAX", 6000):
+            with self.subTest(length=len(message)), mock.patch.object(window_service, "HISTORY_ROWS_MAX", 6000):
                 code, body = self.call("GET", "/api/revisions?doc=nt")
                 self.assertEqual(code, 200, body)
                 listed = self.git("log", "--format=%H %cI", "--", "plan.md").splitlines()
@@ -167,7 +169,7 @@ class MarkdownHistory(AccessBase):
                 self.assertEqual((code, body["reason"]), (404, "commit_not_recent"))
 
     def test_a_pin_on_markdown_lines_sees_only_its_own_hunk(self):
-        """A pin on "Beta line, reworded." - pin line 7, git line 6 after the form feed - gets that hunk alone; the Omega
+        """A pin on "Beta line, reworded." - pin line 7, git line 6 after the lone CR - gets that hunk alone; the Omega
         hunk of the same commit is the rest (other_diff), and the whole-commit diff is unchanged."""
         code, made = self.call(
             "POST", "/api/pin", {"doc": "nt", "file": str(self.md), "lo": 7, "hi": 7, "note": "beta"}

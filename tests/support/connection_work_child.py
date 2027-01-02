@@ -9,8 +9,9 @@ from pathlib import Path
 from unittest import mock
 
 from limn import server as composition
-from limn.builds import artifacts, engine
+from limn.builds import document_store, latex_build, page_drawing_service, page_publication_service
 from limn.pins import store
+from limn.platform.process import run_logged
 from limn.runtime.resources import RuntimeResources
 from limn.web.connections import BoundedServer, FatalConnectionStart
 
@@ -48,21 +49,21 @@ def serve_interrupted_work(directory, scenario, gate_address):
     observed = {}
     listeners = []
     real_atomic_write = store.atomic_write
-    real_runner = engine.run_logged
-    real_render = engine.draw_pages
+    real_runner = run_logged
+    real_render = page_drawing_service.draw_pages
     real_stop = RuntimeResources.stop
 
-    def pin_write(path, text):
+    def pin_write(path, text, **how):
         """Hold immediately before or after the actual JSONL replacement, leaving Markdown outside the barrier."""
         if path == directory / "state" / "pins.jsonl":
             if scenario == "pin-after":
-                real_atomic_write(path, text)
+                real_atomic_write(path, text, **how)
             observation("work-held", replacement=text)
             hold_work.wait()
         else:
-            real_atomic_write(path, text)
+            real_atomic_write(path, text, **how)
 
-    def build_runner(command, cwd, timeout, env=None):
+    def build_runner(command, cwd, timeout, **how):
         """Hold the actual compile workflow on a supervisor-owned subprocess before TeX or render execution."""
         with socket.create_connection(gate_address, timeout=5) as client:
             client.settimeout(None)
@@ -70,7 +71,7 @@ def serve_interrupted_work(directory, scenario, gate_address):
             observation("work-held", command=command, cwd=str(cwd), before_render_executor=not render_entered.is_set())
             assert client.recv(2) == b"go", "Build input gate closed unexpectedly"
             hold_work.set()
-        return real_runner(command, cwd, timeout, env=env)
+        return real_runner(command, cwd, timeout, **how)
 
     def observe_render(*args, **kwargs):
         """Observe actual entry to the owned rendering adapter before it creates an executor."""
@@ -87,7 +88,7 @@ def serve_interrupted_work(directory, scenario, gate_address):
             super().__init__((address[0], 0), handler, max_connections=max_connections)
             listeners.append(self)
             doc = handler.app.selector.select("main", None)
-            observation("ready", address=self.server_address[:2], pdf=str(artifacts.cur_pdf(doc)))
+            observation("ready", address=self.server_address[:2], pdf=str(document_store.cur_pdf(doc)))
 
         def _start_worker(self, worker):
             """The second native Thread.start succeeds before the owned adapter raises its original error."""
@@ -134,8 +135,8 @@ def serve_interrupted_work(directory, scenario, gate_address):
         if scenario.startswith("pin-"):
             seams.enter_context(mock.patch.object(store, "atomic_write", pin_write))
         else:
-            seams.enter_context(mock.patch.object(engine, "run_logged", build_runner))
-            seams.enter_context(mock.patch.object(engine, "draw_pages", observe_render))
+            seams.enter_context(mock.patch.object(latex_build, "run_logged", build_runner))
+            seams.enter_context(mock.patch.object(page_publication_service, "draw_pages", observe_render))
         sys.argv = [
             "limn",
             "--manuscript",

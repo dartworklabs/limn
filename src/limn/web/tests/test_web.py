@@ -32,12 +32,12 @@ from limn.pins.editing.rules import StaleEdit
 from limn.pins.lifecycle import http as lifecycle_http
 from limn.pins.lifecycle.rules import AgentCannotConfirm, PinStillOpen, ThreadFull
 from limn.pins.listing import http as listing_http
-from limn.pins.location import http as location_http, mapping, resolve as pick_resolve
-from limn.pins.model import DonePin, OpenPin, PinNotFound, ReviewPin, TrashedPin
+from limn.pins.location import http as location_http, range_choice, resolve as pick_resolve
+from limn.pins.model import Claim, DonePin, OpenPin, PinNotFound, ReviewPin, TrashedPin
 from limn.pins.trash import http as trash_http
 from limn.pins.trash.rules import NotInTrash
 from limn.revisions import answer as revision_answer
-from limn.revisions.core import DocumentBusy
+from limn.revisions.refusal_values import DocumentBusy
 from limn.runtime.documents import DocNotFound
 from limn.security.access import MEMBER_OPERATIONS, UPDATE_OPERATIONS
 from limn.viewer.assemble import ServedViewer
@@ -152,6 +152,7 @@ class Binding(Base):
             first, second = load_copy("limn_server_first"), load_copy("limn_server_second")
         for mod, label in ((first, "First"), (second, "Second")):
             config = run_config(self.src, self.main, self.src.parent / label, label=label)
+            config.state.mkdir()  # as a start does before anything reads it
             mod.APP = ApplicationFixture(config, mod.new_runtime(ServedViewer(f"<p>{label}</p>", "", {})), mod)
             mod.Handler.app = mod.APP.web
             mod.APP.set_docs([mod.Doc(label.lower(), label, legacy=True, paths=config.paths)])
@@ -180,6 +181,7 @@ class Binding(Base):
         self.assertIsNot(first.APP.RT.pin_lock, second.APP.RT.pin_lock)
 
         config = run_config(self.src, self.main, self.src.parent / "Restarted", label="Restarted")
+        config.state.mkdir()
         first.APP = ApplicationFixture(config, first.new_runtime(ServedViewer("<p>Restarted</p>", "", {})), first)
         first.Handler.app = first.APP.web
         first.APP.set_docs([first.Doc("restarted", "Restarted", legacy=True, paths=config.paths)])
@@ -466,7 +468,7 @@ class Answers(unittest.TestCase):
     def test_a_build_pdf_that_cannot_be_served(self):
         """A named build is pdf_build_gone, no name is pdf_missing; the body names the build on screen."""
         self.assert_refused(
-            lambda: builds_http.pdf_gone("pages-1", "pages-2", str),
+            lambda: builds_http.pdf_gone("pages-1", "pages-2"),
             404,
             {
                 "error": "그 빌드의 PDF 가 없습니다: pages-1",
@@ -476,7 +478,7 @@ class Answers(unittest.TestCase):
             },
         )
         self.assert_refused(
-            lambda: builds_http.pdf_gone("", "pages-2", str),
+            lambda: builds_http.pdf_gone("", "pages-2"),
             404,
             {
                 "error": "그 빌드의 PDF 가 없습니다: ",
@@ -522,9 +524,15 @@ class Answers(unittest.TestCase):
         )
         self.assertEqual(claims_http.claim_answer(pin, 30, 240, show)["eta_min_applied"], 240)
         self.assert_refused(
-            lambda: claims_http.claim_answer(ClaimedByOther("bob", 1.0, None), 30, None, show),
+            lambda: claims_http.claim_answer(ClaimedByOther(Claim({"login": "bob"}, until=1.0)), 30, None, show),
             409,
-            {"error": "claimed", "reason": "claimed", "claimed_by": "bob", "claim_until": 1.0, "eta_ts": None},
+            {
+                "error": "claimed",
+                "reason": "claimed",
+                "claimed_by": {"login": "bob"},
+                "claim_until": 1.0,
+                "eta_ts": None,
+            },
         )
 
     def test_reply_says_whether_it_reopened_and_refuses_a_full_thread(self):
@@ -549,6 +557,7 @@ class Answers(unittest.TestCase):
                     pick_resolve.GeneratedFile(".bbl"),
                     pick_resolve.SynctexOutside(Path("/elsewhere/x.tex")),
                     pick_resolve.SourceUnreadable(Path("/ms/bin.tex")),
+                    pick_resolve.SourceNotNamed(Path("/ms/r\udce9sum\udce9.tex")),
                     pick_resolve.NoSourceHere(),
                 )
             ],
@@ -563,6 +572,11 @@ class Answers(unittest.TestCase):
                 },
                 {"error": "원문 파일을 읽지 못했습니다: /ms/bin.tex", "reason": "source_unreadable"},
                 {
+                    "error": "원문 파일의 이름이 UTF-8 이 아니라 핀이 가리킬 수 없습니다(/ms/r\ufffdsum\ufffd.tex). "
+                    "이름을 바꾸고 다시 빌드한 뒤 고르세요.",
+                    "reason": "source_unreadable",
+                },
+                {
                     "error": "그 자리에서 원문을 되짚지 못했습니다. 글자가 있는 쪽으로 조금 넓게 잡아 보세요.",
                     "reason": "no_source_here",
                 },
@@ -571,7 +585,7 @@ class Answers(unittest.TestCase):
 
     def test_pick_warning_joins_its_sentences_in_order(self):
         """stale first, then weak (or else split), then building, one space apart; a region: blank, then redrawing."""
-        traced = mapping.Traced("synctex", 8, 8, 0.23, 8, 9, "paragraph", [], "para", True, None)
+        traced = range_choice.Traced("synctex", 8, 8, 0.23, 8, 9, "paragraph", [], "para", True, None)
         picked = pick_resolve.Picked(
             Path("/ms/main.tex"), 1, traced, 20, "", None, "", [], "pages", True, True, src_mtime=1.0
         )

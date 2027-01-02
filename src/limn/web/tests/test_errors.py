@@ -11,6 +11,7 @@ Run: uv run pytest -q src/limn/web/tests/test_errors.py
 
 import ast
 import contextlib
+import functools
 import io
 import json
 import re
@@ -19,28 +20,31 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts as build
 from limn.builds.answer import BUILD_FAILURES
+from limn.builds.values import AbortKind, BuildFailureKind, OutputFailureKind, RenderFailureKind
 from limn.pins.editing.values import NOTE_MAX
 from limn.pins.location import resolve as pick_resolve
 from limn.pins.location.http import PICK_REFUSALS, pick_answer
 from limn.pins.location.service import PinLocationService
 from limn.platform.diagnostics import BoundedDiagnostics
-from limn.revisions import core as revisions
+from limn.revisions import refusal_values
 from limn.revisions.answer import RANGE_REJECTIONS, REVISION_FAILURES, SCOPE_REJECTIONS, scope_http_error
+from limn.revisions.jobs import UNEXPECTED_FAILURE
 from limn.security.access import Principal
 from limn.security.application import SecurityApplication
 from limn.security.guidance import UNAUTHENTICATED
 from limn.web import handler as web_handler
-from limn.web.errors import HTTPError, InputRejected
+from limn.web.errors import HTTPError, InputRejected, error_page_html
 
-from helpers import UI_EN, extract_js_fn, ps, req, run_node, set_config, split_resp
+from helpers import UI_EN, extract_js_fn, js_const, ps, req, run_node, set_config, split_resp
 from helpers_access import A_LOGIN, ALICE, B_LOGIN, BOB, CAROL, AccessBase, talk_to, token_create
 
-# The modules that build error bodies or statuses: server.py, the services moved out of it (limn/revisions/core.py: the
-# comparison worker's own "build_failed" status; limn/revisions/scope.py, limn/runtime/documents.py: the refusal values), the access boundary (limn/security/access.py: identify,
+# The modules that build error bodies or statuses: server.py, the services moved out of it (limn/revisions/jobs.py: the
+# comparison worker's own "build_failed" status; limn/revisions/refusal_values.py, limn/revisions/scope.py, limn/runtime/documents.py: the refusal values), the access boundary (limn/security/access.py: identify,
 # admit, check_role and bearer_of raise their refusals) and the HTTP layer (limn/web: the handler, the parsers, the
-# answers, the refusal tables), plus feature-owned production modules, excluding colocated tests.
+# answers, the refusal tables), plus feature-owned production modules, excluding colocated tests. limn/home answers with
+# its own page and its own English, so its reasons are held to those in limn/home/tests/test_page_answer.py; limn/connect
+# runs on an agent's computer and answers no browser.
 # Every static guard below reads all of them;
 # the two tables
 # (SCOPE_REJECTIONS, REVISION_FAILURES) are read as data.
@@ -49,7 +53,7 @@ SOURCES = {
     p.relative_to(PKG).as_posix(): p.read_text(encoding="utf-8")
     for p in [
         Path(ps.__file__),
-        PKG / "revisions/core.py",
+        PKG / "revisions/refusal_values.py",
         PKG / "revisions/execution.py",
         PKG / "revisions/jobs.py",
         PKG / "revisions/scope.py",
@@ -59,13 +63,14 @@ SOURCES = {
     ]
     + sorted((PKG / "web").glob("*.py"))
     + sorted((PKG).rglob("*.py"))
-    if not p.match("test_*.py")
+    if not p.match("test_*.py") and p.relative_to(PKG).parts[0] not in ("home", "connect")
 }
 
 
+@functools.cache
 def parsed():
-    """(file name, module tree) for every module in SOURCES."""
-    return [(name, ast.parse(text)) for name, text in SOURCES.items()]
+    """(file name, module tree) for every module in SOURCES, read once: no guard changes a tree."""
+    return tuple((name, ast.parse(text)) for name, text in SOURCES.items())
 
 
 HANGUL = re.compile(r"[가-힣]")
@@ -127,15 +132,17 @@ def input_rejections(tree):
     return out
 
 
+@functools.cache
 def emitted_reasons():
     """Every reason code the server can put in an error body or error status: HTTPError reason= literals, the
-    InputRejected reasons, the SCOPE_REJECTIONS, RANGE_REJECTIONS, REVISION_FAILURES and PICK_REFUSALS tables and error
-    dict literals."""
+    InputRejected reasons, the SCOPE_REJECTIONS, RANGE_REJECTIONS, REVISION_FAILURES and PICK_REFUSALS tables, a
+    comparison's UNEXPECTED_FAILURE and error dict literals."""
     codes = (
         {reason for _, _, reason in SCOPE_REJECTIONS.values()}
         | {reason for _, _, reason in RANGE_REJECTIONS.values()}
         | {reason for _, reason in REVISION_FAILURES.values()}
         | {reason for _, reason in PICK_REFUSALS.values()}
+        | {UNEXPECTED_FAILURE.reason}
     )
     for _, tree in parsed():
         codes |= {c for _, r in http_error_calls(tree) + input_rejections(tree) for c in _codes(r)}
@@ -143,7 +150,7 @@ def emitted_reasons():
             code = _const(_dict_get(d, "reason") or ast.Constant(None))
             if code:
                 codes.add(code)
-    return codes
+    return frozenset(codes)
 
 
 class EveryErrorHasAReason(unittest.TestCase):
@@ -151,15 +158,15 @@ class EveryErrorHasAReason(unittest.TestCase):
 
     def test_every_http_error_names_a_reason_code(self):
         """Each HTTPError(...) passes reason=, a snake_case literal (or a conditional of two) - except where it passes
-        on a reason carried by a value: scope_http_error (SCOPE_REJECTIONS), range_http_error (RANGE_REJECTIONS) and
-        the answers to an InputRejected."""
+        on a reason carried by a value: scope_http_error (SCOPE_REJECTIONS), range_http_error (RANGE_REJECTIONS),
+        revision_refused for a history git did not list (UNREAD_REASONS) and the answers to an InputRejected."""
         missing = []
         for name, tree in parsed():
             for line, reason in http_error_calls(tree):
                 if (isinstance(reason, ast.Name) and reason.id == "reason") or (
                     isinstance(reason, ast.Attribute) and reason.attr == "reason"
                 ):
-                    continue  # carried: SCOPE_REJECTIONS, RANGE_REJECTIONS or InputRejected.reason
+                    continue  # carried: SCOPE_REJECTIONS, RANGE_REJECTIONS, UNREAD_REASONS or InputRejected.reason
                 codes = _codes(reason)
                 if not codes or not all(CODE.fullmatch(c) for c in codes):
                     missing.append("%s:%d" % (name, line))
@@ -196,9 +203,9 @@ class EveryErrorHasAReason(unittest.TestCase):
                 self.assertEqual((e.code, e.body), (status, {"error": msg, "reason": reason}))
 
     def test_the_build_failure_table_names_a_reason_for_every_kind(self):
-        """REVISION_FAILURES gives every kind of a failed comparison step (limn.revisions.core.FailureKind) its Korean text
+        """REVISION_FAILURES gives every kind of a failed comparison step (limn.revisions.refusal_values.FailureKind) its Korean text
         and a snake_case reason."""
-        self.assertEqual(set(REVISION_FAILURES), set(typing.get_args(revisions.FailureKind)))
+        self.assertEqual(set(REVISION_FAILURES), set(typing.get_args(refusal_values.FailureKind)))
         for kind, (msg, reason) in REVISION_FAILURES.items():
             with self.subTest(kind=kind):
                 self.assertTrue(HANGUL.search(msg))
@@ -215,15 +222,13 @@ class EveryErrorHasAReason(unittest.TestCase):
                 self.assertEqual(msg.count("%s"), len(kind.__dataclass_fields__))
 
     def test_the_document_build_failure_table_has_a_text_for_every_kind(self):
-        """BUILD_FAILURES gives every kind of a failed document build (limn.builds.artifacts.BuildFailureKind) its Korean text, and
+        """BUILD_FAILURES gives every kind of a failed document build (limn.builds.values.BuildFailureKind) its Korean text, and
         the kinds each failure type may carry are exactly those kinds (with "copy", CopyFailed's own)."""
-        kinds = set(typing.get_args(build.BuildFailureKind))
+        kinds = set(typing.get_args(BuildFailureKind))
         self.assertEqual(set(BUILD_FAILURES), kinds)
-        carried = {"copy"} | set(typing.get_args(build.OutputFailureKind)) | set(typing.get_args(build.AbortKind))
+        carried = {"copy"} | set(typing.get_args(OutputFailureKind)) | set(typing.get_args(AbortKind))
         self.assertEqual(carried, kinds)
-        self.assertLessEqual(
-            set(typing.get_args(build.RenderFailureKind)), set(typing.get_args(build.OutputFailureKind))
-        )
+        self.assertLessEqual(set(typing.get_args(RenderFailureKind)), set(typing.get_args(OutputFailureKind)))
         for kind, text in BUILD_FAILURES.items():
             with self.subTest(kind=kind):
                 self.assertTrue(HANGUL.search(text))
@@ -266,6 +271,12 @@ class EnglishTable(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertTrue(UI_EN.get("reason:" + code), code)
                 self.assertIn("`%s`" % code, api)
+
+    def test_the_reason_table_of_the_api_page_has_every_code(self):
+        """An agent looks a code it met up in the table of api.md §오류 응답, so no code the server emits is absent."""
+        api = (Path(__file__).resolve().parents[4] / "docs/handbook/api.md").read_text(encoding="utf-8")
+        table = api.split("\n### 오류 응답\n", 1)[1].split("\n## ", 1)[0]
+        self.assertEqual(sorted(c for c in emitted_reasons() if "`%s`" % c not in table), [])
 
     def test_no_english_message_for_a_reason_the_server_never_emits(self):
         """A reason:<code> key the server no longer emits is stale."""
@@ -341,7 +352,7 @@ class RefusalBodies(AccessBase):
         with (
             mock.patch.object(PinLocationService, "overlaps", side_effect=RuntimeError(text)),
             mock.patch(
-                "limn.web.handler.diagnostics",
+                "limn.web.guarded.diagnostics",
                 BoundedDiagnostics(),
             ),
             contextlib.redirect_stderr(err),
@@ -451,14 +462,13 @@ class ErrText(unittest.TestCase):
     """errText(): the viewer's one way to show an API error body (node runs the real function from the viewer script)."""
 
     def run_js(self, lang, body):
-        """Run the viewer's real translate/translateTemplate/translateMessage/errText under node in lang and return the JSON of body."""
+        """Run the viewer's real errText(), with the functions it calls, under node in lang and return the JSON of body."""
         js = "\n".join(
             [
                 "var LANG=%s,I18N_EN=%s;" % (json.dumps(lang), json.dumps(UI_EN, ensure_ascii=False)),
-                extract_js_fn("translate"),
-                extract_js_fn("translateTemplate"),
-                extract_js_fn("translateMessage"),
-                extract_js_fn("errText"),
+                js_const("SERVER_LINES"),
+                *map(extract_js_fn, ("translate", "translateTemplate", "translateMessage", "templatePattern")),
+                *map(extract_js_fn, ("serverLines", "errText")),
                 "console.log(JSON.stringify(%s));" % body,
             ]
         )
@@ -535,8 +545,9 @@ class ErrorPage(AccessBase):
             self.assertIn(want, text)
             self.assertIn("carol@example.com", text)
             self.assertNotIn('{"error"', text)
-        code, hdrs, _ = split_resp(talk_to(ps, req("GET", "/api/pins", b"", CAROL)))
-        self.assertEqual((code, hdrs["content-type"].split(";")[0]), (403, "application/json"))  # the API stays JSON
+        for path, headers in (("/api/pins", dict(CAROL, Accept="text/html")), ("/", CAROL)):  # the rest stays JSON
+            code, hdrs, _ = split_resp(talk_to(ps, req("GET", path, b"", headers)))
+            self.assertEqual((code, hdrs["content-type"].split(";")[0]), (403, "application/json"), path)
 
     def test_the_instance_default_language_beats_the_browser_language(self):
         """--ui-lang ko: an English browser refused at GET / reads the Korean page (the viewer's own order)."""
@@ -545,6 +556,22 @@ class ErrorPage(AccessBase):
             talk_to(ps, req("GET", "/", b"", dict(CAROL, **{"Accept": "text/html", "Accept-Language": "en-US"})))
         )
         self.assertIn("이 뷰어의 멤버가 아닙니다", body.decode("utf-8"))
+
+    def test_a_page_says_each_thing_once_and_offers_the_other_language(self):
+        """A refusal with a page of its own has a heading and a hint; any other has its status and the error text.
+        Neither leaves an empty paragraph, and both link to the page in the other language, named in that language."""
+        named = HTTPError(403, "raw", page=("not-allowed", {"login": "bob@example.com"}), reason="not_allowed")
+        plain = HTTPError(400, "a < b", reason="bad_query")
+        silent = HTTPError(400, "", reason="bad_query")
+        for lang, link in (("ko", '<a href="/?lang=en">English</a>'), ("en", '<a href="/?lang=ko">한국어</a>')):
+            for error, details, paragraphs in ((named, [], 2), (plain, ["a &lt; b"], 2), (silent, [], 1)):
+                with self.subTest(lang=lang, error=error):
+                    page = error_page_html(error, lang, {})
+                    self.assertEqual(re.findall(r'<p class="d">(.*?)</p>', page), details)
+                    self.assertEqual(len(re.findall(r"<p[ >]", page)), paragraphs)
+                    self.assertNotRegex(page, r"<p[^>]*></p>|None")
+                    self.assertIn("<p>%s</p></body>" % link, page)
+                    self.assertNotIn("raw", page)
 
     def test_page_escapes_the_login(self):
         set_config(members_only=True)

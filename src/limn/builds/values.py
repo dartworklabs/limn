@@ -2,16 +2,25 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, TypeAlias, get_args
+from typing import Literal, TypeAlias, TypedDict, get_args
 
 # The build state's "state" (GET /api/build, builds.json `last.state`): no build yet, a build running, or how the last
 # one finished. The viewer's chip and error panel read the same names.
 BuildState: TypeAlias = Literal["idle", "running", "ok", "ok_errors", "fail"]
 BUILD_STATES: tuple[BuildState, ...] = get_args(BuildState)
 FinishedState: TypeAlias = Literal["ok", "ok_errors", "fail"]
-# One LaTeX error of the error panel: {"line": <int or None>, "msg": <text>} (latex_errors).
-LatexError: TypeAlias = dict[str, Any]
-Json: TypeAlias = dict[str, Any]
+Json: TypeAlias = dict[str, object]
+
+INCH_M = 0.0254  # metres in an inch: a PNG's pHYs chunk says how many of its pixels lie in a metre
+
+
+class LatexError(TypedDict):
+    """One error of a LaTeX or Typst manuscript: the line to change and the tool's words, which begin with "<file>: "
+    when the line is not the main file's (limn.builds.mistake_parse)."""
+
+    line: int | None
+    msg: str
+
 
 # ---------------------------------------------------------------- Build outcomes
 #
@@ -33,15 +42,19 @@ BuildFailureKind: TypeAlias = Literal[
     "pdf_missing",
     "figure_unready",
     "typst",
+    "hwp",
+    "word",
     "figure_build",
     "crashed",
     "worker_crashed",
 ]
+# The compilers that write a line map name their build phase and their failure alike.
+LineMapPhase: TypeAlias = Literal["typst", "hwp", "word"]
 RenderFailureKind: TypeAlias = Literal["render", "pdf_copy"]
 # figure_unready is also an AbortKind: a figure document's build command can run and still leave a map and a PDF that
 # do not agree, a failure that carries the command's output; an import asked for outside the watch aborts with it.
 OutputFailureKind: TypeAlias = Literal[
-    "timeout", "no_pdf", "no_synctex", "render", "pdf_copy", "typst", "figure_build", "figure_unready"
+    "timeout", "no_pdf", "no_synctex", "render", "pdf_copy", "typst", "hwp", "word", "figure_build", "figure_unready"
 ]
 AbortKind: TypeAlias = Literal["pdf_missing", "figure_unready", "crashed", "worker_crashed"]
 
@@ -67,7 +80,7 @@ class BuildOk:
 
 @dataclass(frozen=True)
 class BuildOkWithErrors:
-    """A LaTeX build that made new page images although the log has errors ('! ' lines, at most five in errors).
+    """A LaTeX build that made new page images although TeX or the bibliography's tool found errors (at most five).
     The other fields are BuildOk's."""
 
     errors: list[LatexError]
@@ -85,9 +98,10 @@ class BuildOkWithErrors:
 class BuildUnchanged:
     """A LaTeX rebuild whose manuscript copy has the fingerprint and recipe of the build on screen, after an ok build:
     it ran neither latexmk nor a render, made no page directory and is not counted (no new seq). Its state is "ok".
+    A rebuild whose latexmk found nothing to do for this document, though a file beside it changed, ends the same way.
     A figure document's build command that left the map and PDF of the build on screen ends the same way (no render).
-    pull and src_mtime as in BuildOk (src_mtime becomes the kept build's baseline); src_hash the fingerprint the copy
-    and the kept build share; head the commit now checked out; build the page directory kept on screen; pages its
+    pull and src_mtime as in BuildOk (src_mtime becomes the kept build's baseline); src_hash the copy's
+    fingerprint, which the kept build shares unless only files it does not read changed; head the commit now checked out; build the page directory kept on screen; pages its
     page images."""
 
     elapsed_s: float
@@ -99,10 +113,13 @@ class BuildUnchanged:
     pages: int
 
 
+STRAYS = "원고 폴더가 다른 곳을 가리키는 링크로 바뀌어 빌드하지 않았습니다."
+
+
 @dataclass(frozen=True)
 class CopyFailed:
-    """The manuscript copy could not be trusted (limn.builds.artifacts.ManuscriptCopyError, its text in error), so nothing was
-    compiled. pull and src_mtime as in BuildOk; no fingerprint was taken."""
+    """The manuscript copy could not be trusted (limn.builds.manuscript_copy_service.ManuscriptCopyError, its text in
+    error), so nothing was compiled. pull and src_mtime as in BuildOk; no fingerprint was taken."""
 
     error: str
     elapsed_s: float
@@ -158,13 +175,18 @@ class BuildStarted:
     """A background build of the document was started; its state is running."""
 
 
+# The kinds of document a rebuild request can be refused for: what the viewer shows of them follows their files by itself.
+FollowsItsFiles: TypeAlias = Literal["pdf", "figure", "markdown", "text"]
+
+
 @dataclass(frozen=True)
 class ViewOnlyNoRebuild:
-    """A rebuild asked of a document that is not rebuildable (request_rebuild) - a view-only PDF, or a figure document
-    without a build command: there is nothing to run - its pages are redrawn by themselves when its files change. key
-    names the document for the refusal."""
+    """A rebuild asked of a document that is not rebuildable (request_rebuild) - a view-only PDF, a figure document
+    without a build command, or a document the browser draws from its source: there is nothing to run, and what the
+    viewer shows follows the document's files by itself. key and kind name the document for the refusal."""
 
     key: str
+    kind: FollowsItsFiles
 
 
 @dataclass(frozen=True)

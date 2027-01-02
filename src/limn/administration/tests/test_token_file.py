@@ -13,8 +13,10 @@ Pinned here:
 Run: uv run pytest -q src/limn/administration/tests/test_token_file.py
 """
 
+import errno
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -27,12 +29,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from limn.administration import token_files
 from limn.pins.listing import render as md_render
 from limn.security import access
 from limn.security.guidance import UNAUTHENTICATED, shell_path
 
 from helpers import ps, set_config
 from helpers_access import AccessBase, get, token_create, token_revoke
+from helpers_crash import Disk
 
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
@@ -164,11 +168,83 @@ class SaveTokenFile(SandboxTest):
         self.assertEqual([t["hash"] for t in self.box.tokens()], [access.token_hash(token.strip())])
         self.assertFalse((self.box.cfg / "paper.token").exists())  # never next to the source copy
 
+    def test_the_printed_curl_line_reads_the_file_when_the_config_folder_has_a_space(self):
+        """The `$(cat …)` of the message, pasted into a shell, gives the saved token whatever the folder is called."""
+        folder = self.box.root / "my conf & co"
+        self.box.cfg.rename(folder)
+        env = dict(self.box.env, LIMN_CONFIG_DIR=str(folder))
+        r = run_limn("token", "create", "paper", "--save", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        command = r.stderr.split("Bearer $(", 1)[1].split(')" <base>', 1)[0]
+        read = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(read.stdout, (folder / "paper.token").read_text(encoding="utf-8"), command + read.stderr)
+
     def test_print_also_prints_the_saved_token(self):
         """--print is the only way --save shows the token, and it is the same one the file holds."""
         r = self.limn("token", "create", "paper", "--save", "--print")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), self.box.token_file.read_text(encoding="utf-8").strip())
+
+    def lose_the_output(self, *args: str) -> subprocess.CompletedProcess:
+        """Run limn with a stdout whose reader is gone."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            return subprocess.run(
+                [sys.executable, "-m", "limn", *args],
+                env=dict(self.box.env, PYTHONPATH=str(SRC)),
+                stdin=subprocess.DEVNULL,
+                stdout=writer,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        finally:
+            os.close(writer)
+
+    def test_a_token_that_could_not_be_printed_is_revoked_again(self):
+        """Nobody holds it, and it would be valid for good. With --save the file holds it, so it stays."""
+        r = self.lose_the_output("token", "create", "paper")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("was revoked again", r.stderr)
+        self.assertNotIn("Exception ignored", r.stderr)
+        self.assertEqual(self.box.tokens(), [])
+        r = self.lose_the_output("token", "create", "paper", "--save", "--print")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("could not be printed", r.stderr)
+        saved = self.box.token_file.read_text(encoding="utf-8").strip()
+        self.assertEqual([t["hash"] for t in self.box.tokens()], [access.token_hash(saved)])
+
+    def test_with_a_closed_stderr_the_token_is_alone_on_stdout(self):
+        """`TOKEN=$(limn token create paper 2>&-)` holds the token, not the explanation too."""
+        command = 'exec "$0" -m limn token create paper 2>&-'
+        env = dict(self.box.env, PYTHONPATH=str(SRC))
+        r = subprocess.run(
+            ["bash", "-c", command, sys.executable], env=env, capture_output=True, text=True, timeout=60, check=False
+        )
+        self.assertRegex(r.stdout, r"\Alimn_[A-Za-z0-9_-]+\n\Z")
+
+    def test_the_curl_line_of_an_instance_names_its_address(self):
+        """`<base>` in a line to copy is a redirection to a shell; where the port is known the line works as it stands."""
+        with (self.box.cfg / "paper.env").open("a", encoding="utf-8") as config:
+            config.write("PORT=18123\n")
+        r = self.limn("token", "create", "paper", "--save")
+        self.assertIn(" http://127.0.0.1:18123/pins.md\n", r.stderr)
+        self.assertNotIn("<base>", r.stderr)
+
+    def test_the_list_says_when_the_file_is_not_used(self):
+        """The other commands refuse a file others can read, or one with a stray space, so its holder must hear of it."""
+        self.assertEqual(self.limn("token", "create", "paper", "--save").returncode, 0)
+        self.assertNotIn("not used", self.limn("token", "list", "paper").stdout)
+        self.box.token_file.chmod(0o644)
+        self.assertIn("it is not used", self.limn("token", "list", "paper").stdout)
+        self.box.token_file.chmod(0o600)
+        self.box.token_file.write_text(
+            self.box.token_file.read_text(encoding="utf-8").strip() + " \n", encoding="utf-8"
+        )
+        listed = self.limn("token", "list", "paper").stdout
+        self.assertIn("limn token create paper --save --force", listed)
 
     def test_existing_file_is_refused_and_no_token_is_created(self):
         """Without --force an existing file stays untouched, and the refusal comes before any token exists."""
@@ -256,6 +332,35 @@ class SaveTokenFile(SandboxTest):
         self.assertNotIn(self.box.token_file.read_text(encoding="utf-8").strip(), r.stdout)
 
 
+class MissingStateFolder(SandboxTest):
+    """An instance that was never started, or whose drive is not mounted, has no state folder."""
+
+    def test_a_list_says_that_the_folder_is_not_there(self):
+        """There is nothing to list, which is no failure, and the answer says why."""
+        folder = self.box.root.resolve() / "never" / "started"
+        for command, answer in (("token", "no tokens in"), ("member", "no members in")):
+            with self.subTest(command):
+                r = self.limn(command, "list", "--state-dir", str(folder))
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertIn(f"{answer} {folder} - that folder is not there", r.stdout)
+                self.assertFalse(folder.exists())
+
+    def test_nothing_is_said_to_be_gone_without_naming_the_missing_folder(self):
+        """A token or a person that comes back with the drive must not be taken for one that was never there."""
+        folder = self.box.root / "drive" / "state"
+        for command in (
+            ("token", "revoke", "ci"),
+            ("member", "remove", "alice@example.com"),
+            ("member", "role", "alice@example.com", "viewer"),
+        ):
+            with self.subTest(command):
+                r = self.limn(*command, "--state-dir", str(folder))
+                self.assertEqual((r.returncode, r.stdout), (1, ""))
+                self.assertIn("that folder is not there", r.stderr)
+                self.assertNotIn("Errno", r.stderr)
+                self.assertFalse(folder.exists())
+
+
 class SaveTokenFileReview(SandboxTest):
     """Review findings on --save (PR #26): the repository check, symlinks, and failures that must not leave a live token
     nobody holds or a stray copy of it."""
@@ -336,6 +441,71 @@ class SaveTokenFileReview(SandboxTest):
             token_files.write_token_file(self.box.token_file, "limn_new", replace=True)
         self.assertEqual(sorted(p.name for p in self.box.cfg.iterdir()), ["paper.env", "paper.token"])
         self.assertEqual(self.box.token_file.read_text(encoding="utf-8"), "limn_old\n")
+
+
+class TokenFileOutlivesFailures(SandboxTest):
+    """The token in the file is the only copy there is: it is there whole and to stay, or the file is not there."""
+
+    def save(self, replace=False):
+        """Write a token as `limn token create --save` does."""
+        token_files.write_token_file(self.box.token_file, "limn_" + "n" * 43, replace)
+
+    def test_the_name_is_there_only_with_the_whole_token_and_lasts_when_the_command_ends(self):
+        """At every flush the file is not there or whole; after the last one no loss of power takes it."""
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                self.box.token_file.unlink(missing_ok=True)
+                disk = Disk(self.box.cfg)
+                with disk.watching():
+                    self.save(replace)
+                for told, tree in disk.states():
+                    there = tree.get("paper.token", b"")
+                    self.assertIn(
+                        there, (b"limn_" + b"n" * 43 + b"\n",) if told else (b"", b"limn_" + b"n" * 43 + b"\n")
+                    )
+                self.assertEqual(stat.S_IMODE(self.box.token_file.stat().st_mode), 0o600)
+
+    def test_a_command_that_ends_while_it_writes_leaves_no_file_that_refuses_the_next_one(self):
+        """Killed before the token was on the disk: the next --save is not told that a file exists."""
+
+        def killed(descriptor):
+            """The process ends at its first flush."""
+            raise KeyboardInterrupt
+
+        with mock.patch.object(os, "fsync", killed), self.assertRaises(KeyboardInterrupt):
+            self.save()
+        self.assertFalse(self.box.token_file.exists())
+        self.save()
+
+    def test_a_write_that_takes_half_is_finished(self):
+        """A file system without hard links gets the file written in place, whole also when the system takes less than
+        it was given."""
+        real = os.write
+        half = lambda descriptor, data: real(descriptor, bytes(data)[: max(1, len(data) // 2)])  # noqa: E731
+        refused = OSError(errno.EPERM, "Operation not permitted")
+        with mock.patch.object(os, "write", half), mock.patch.object(os, "link", side_effect=refused):
+            self.save()
+        self.assertEqual(self.box.token_file.read_text(encoding="utf-8"), "limn_" + "n" * 43 + "\n")
+
+    def test_what_a_killed_command_left_is_removed_by_the_next_and_a_running_ones_is_not(self):
+        """A temporary file holds a token, so it does not stay."""
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        left = self.box.cfg / (".paper.token.tmp%d.1" % ended.pid)
+        running = self.box.cfg / (".paper.token.tmp%d.1" % os.getpid())
+        for file in (left, running):
+            file.write_text("limn_x\n", encoding="utf-8")
+        self.save()
+        self.assertEqual((left.exists(), running.exists()), (False, True))
+
+    def test_a_name_that_the_disk_cannot_keep_leaves_no_file(self):
+        """The command withdraws the token of a file it could not save, so the file goes too."""
+        with (
+            mock.patch.object(token_files, "settle_folder", side_effect=OSError(errno.EIO, "Input/output error")),
+            self.assertRaises(OSError),
+        ):
+            self.save()
+        self.assertFalse(self.box.token_file.exists())
 
 
 class RevokeTokenFile(SandboxTest):
@@ -679,6 +849,23 @@ entry()
         self.assertNotIn(token, log)
         self.assertEqual(set(self.sent_tokens().splitlines()), {"Authorization: Bearer " + token})
 
+    def test_a_proxy_in_the_environment_is_not_asked_about_the_local_server(self):
+        """http_proxy without no_proxy: the server itself answers, and the proxy hears neither the question nor the token."""
+        self.serve(loopback_agent=False)
+        self.assertEqual(self.limn("token", "create", "paper", "--save").returncode, 0)
+        with socket.socket() as proxy:
+            proxy.bind(("127.0.0.1", 0))
+            proxy.listen()
+            address = "http://127.0.0.1:%d" % proxy.getsockname()[1]
+            for name in ("no_proxy", "NO_PROXY"):
+                self.box.env.pop(name, None)
+            self.box.env.update(http_proxy=address, all_proxy=address)
+            line, r = self.status_local_line()
+            self.assertTrue(line.endswith("→ 200"), (line, r.stderr))
+            proxy.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                proxy.accept()
+
     def test_status_explains_a_401_without_a_token_file(self):
         """AGENT_LOOPBACK=0 and no token file: the 401 is reported with the command that fixes it."""
         self.serve(loopback_agent=False)
@@ -793,12 +980,67 @@ entry()
                 )
                 self.assertEqual(read.stdout, "limn_abc\n", shown)
 
+    def test_the_snippet_names_a_file_that_every_shell_reads_in_any_locale(self):
+        """Bash's own quoting writes Hangul as $'\\355…' under LC_ALL=C, which sh does not read."""
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        folder = self.box.home / "내 설정 it's"
+        self.box.cfg.rename(folder)
+        (folder / "paper.token").write_text("limn_abc\n", encoding="utf-8")
+        for locale in ("C.UTF-8", "C"):
+            env = dict(self.box.env, LIMN_CONFIG_DIR=str(folder), LC_ALL=locale)
+            shown = run_limn("snippet", "paper", env=env).stdout.split("Bearer $(cat ", 1)[1].split(')"', 1)[0]
+            for shell in ("sh", "bash"):
+                with self.subTest(locale=locale, shell=shell):
+                    read = subprocess.run([shell, "-c", "cat %s" % shown], capture_output=True, text=True, check=False)
+                    self.assertEqual(read.stdout, "limn_abc\n", shown)
+
+    def test_the_snippet_gives_no_address_that_leads_nowhere(self):
+        """limn publishes no --auth local instance, so its tailnet address would lead an agent nowhere; and a folder that
+        is not there now is not a folder without a repository."""
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        with (self.box.cfg / "paper.env").open("a", encoding="utf-8") as config:
+            config.write("AUTH=local\n")
+        out = self.limn("snippet", "paper").stdout
+        self.assertIn("Viewer: http://127.0.0.1:%d/ on the machine that serves it" % self.port, out)
+        self.assertNotIn("ts.net", out)
+        self.assertNotIn("LIMN_TOKEN", out)
+        self.assertIn("is not a git repo", out)
+        shutil.rmtree(self.box.ms)
+        r = self.limn("snippet", "paper")
+        self.assertIn("the manuscript folder is not there", r.stderr)
+        self.assertNotIn("is not a git repo", r.stdout)
+
+    def test_the_printed_lines_for_this_machine_give_no_proxy_the_token(self):
+        """An agent copies them into a shell whose http_proxy names a company's proxy: curl would send it the request with
+        the token in it, also one to 127.0.0.1."""
+        if not shutil.which("git") or not shutil.which("curl"):
+            self.skipTest("git or curl is not installed")
+        saved = self.limn("token", "create", "paper", "--save").stderr
+        snippet = self.limn("snippet", "paper").stdout
+        lines = [line for text in (saved, snippet) for line in re.findall(r"curl [^`\n]*pins\.md", text)]
+        local = [line.replace("<base>", "http://127.0.0.1:9") for line in lines if "Bearer $(cat " in line]
+        self.assertEqual(len(local), 2, lines)
+        for line in local:
+            with self.subTest(line=line), socket.create_server(("127.0.0.1", 0)) as proxy:
+                env = dict(os.environ, http_proxy="http://127.0.0.1:%d" % proxy.getsockname()[1], no_proxy="")
+                env.pop("NO_PROXY", None)
+                command = line.replace("curl ", "curl -m 2 ", 1)
+                subprocess.run(
+                    ["bash", "-c", command], env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False
+                )
+                proxy.setblocking(False)
+                with self.assertRaises(BlockingIOError):
+                    proxy.accept()
+
     def test_start_stops_waiting_at_a_401(self):
-        """`limn start` with AGENT_LOOPBACK=0 and no token: warns at once instead of waiting out LIMN_WAIT."""
+        """`limn start` with AGENT_LOOPBACK=0 and no token: warns at the 401 instead of waiting out LIMN_WAIT, which asks the
+        server once for each of its seconds. The questions are counted: how long the command takes is the machine's load."""
         self.serve(loopback_agent=False)
-        t0 = time.monotonic()
         r = self.limn("start", "paper", "--no-serve")
-        self.assertLess(time.monotonic() - t0, 15)
+        asked = self.curl_log.read_text(encoding="utf-8").splitlines()
+        self.assertLess(len(asked), int(self.box.env["LIMN_WAIT"]), asked)
         self.assertIn("answers 401", r.stderr)
         self.assertIn("limn token create paper --save", r.stderr)
         self.assertEqual(self.limn("token", "create", "paper", "--save").returncode, 0)

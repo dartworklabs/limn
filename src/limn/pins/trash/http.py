@@ -1,7 +1,7 @@
 """HTTP entry points and responses for the Trash feature."""
 
 from collections.abc import Callable, Mapping
-from typing import Any, Protocol, TypeAlias
+from typing import Protocol, TypeAlias
 
 from limn.pins.model import DonePin, OpenPin, PinNotFound, Record, ReviewPin, TrashedPin
 from limn.pins.trash import input as trash_input
@@ -24,7 +24,7 @@ class TrashApp(Protocol):
 
     pin_trash: PinTrash
 
-    def public(self, record: Record) -> dict[str, Any]:
+    def public(self, record: Record, /) -> dict[str, object]:
         """Render one pin record for the API."""
         ...
 
@@ -44,13 +44,13 @@ def purge(app: TrashApp, pid: int, actor: PostAuthority) -> Body:
     return purge_answer(app.pin_trash.purge_pin(pid, actor), pid)
 
 
-def clear(app: TrashApp, actor: PostAuthority, body: Mapping[str, Any]) -> Body:
+def clear(app: TrashApp, actor: PostAuthority, body: Mapping[str, object]) -> Body:
     """Check the confirmation phrase and answer owner-only POST /api/clear."""
     accepted(trash_input.parse_clear(body))
     return clear_answer(app.pin_trash.clear_pins(actor))
 
 
-def clear_answer(result: Mapping[str, Any]) -> Body:
+def clear_answer(result: Mapping[str, object]) -> Body:
     """POST /api/clear: the archive and number of cleared pins, with ok true."""
     return dict(result, ok=True)
 

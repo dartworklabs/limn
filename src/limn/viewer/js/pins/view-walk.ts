@@ -3,7 +3,7 @@
 import { findAll, findMaybe } from '../platform/dom.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translateTemplate } from '../platform/i18n.ts';
-import { listScroller } from './view-list-scroll.ts';
+import { listScroller, measureAround } from './view-list-scroll.ts';
 
 let readingPin: number | null = null;
 
@@ -68,6 +68,7 @@ function syncPinWalk(id = readingPin) {
 // Only scroll the list. A sticky toolbar and section heading obscure the top of its scrollport.
 // If the thread is taller than the room, lead with its number and the first comment.
 function revealListRow(row: HTMLElement) {
+  measureAround(row);
   const list = listScroller(),
     bounds = list.getBoundingClientRect(),
     rect = row.getBoundingClientRect();

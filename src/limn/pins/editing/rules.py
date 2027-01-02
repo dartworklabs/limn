@@ -3,13 +3,15 @@
 All external facts arrive as values; records preserve their field insertion order.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from posixpath import isabs
-from typing import Any, Literal, TypeAlias
+from typing import Literal, TypeAlias, TypeGuard
 
 from limn.pins.editing.values import (
     ASSIGNEE_AGENT,
+    KIND_MAX,
+    NOTE_APPEND_MAX,
     NOTE_MAX,
     PDF_QUOTE_MAX,
     SUGGEST_LINES_MAX,
@@ -19,12 +21,25 @@ from limn.pins.editing.values import (
 )
 from limn.pins.element import element_of
 from limn.pins.idem import IDEM_FIELD, is_idem
-from limn.pins.location.mapping import VIAS
-from limn.pins.model import Actor, DonePin, KindReq, LineSpan, OpenPin, Pin, Record, ReviewPin, is_kind_req
+from limn.pins.location.range_choice import VIAS
+from limn.pins.model import (
+    Actor,
+    DonePin,
+    KindReq,
+    LineSpan,
+    OpenPin,
+    Pin,
+    Record,
+    ReviewPin,
+    is_kind_req,
+    is_list,
+    is_object,
+)
 from limn.pins.pages import PAGE_FIELDS, page_fields_kept
-from limn.pins.suggestion import Suggestion, lines_text
+from limn.pins.suggestion import Suggestion, lines_text, reads_as
 from limn.pins.thread import PinT, author, rev_after, signature, thread_message, with_entry
 from limn.pins.verdict import verdict_of
+from limn.platform.text import is_text
 from limn.platform.values import is_finite_num, is_int
 
 # A line re-placement replaces these fields as a whole; unnamed fields are dropped (a figure pin's el too).
@@ -59,24 +74,41 @@ class _Object:
     members: tuple[tuple[str, object], ...]
 
 
+@dataclass(frozen=True)
+class _List:
+    """A JSON list frozen inside a place."""
+
+    members: tuple[object, ...]
+
+
 def _freeze(v: object) -> object:
     """A JSON value as an immutable one that gives back exactly what it was given: an object as an _Object (members
-    in order), a list as a tuple, a scalar as it is. Nothing is normalised - not the key order, not an integer, not a
+    in order), a list as a _List, a scalar as it is. Nothing is normalised - not the key order, not an integer, not a
     key the contract does not know - so a place never rewrites an el it carries."""
-    if isinstance(v, dict):
-        return _Object(tuple((key, _freeze(member)) for key, member in v.items()))
-    if isinstance(v, list):
-        return tuple(_freeze(member) for member in v)
+    if is_object(v):
+        return _Object(_place_items(v))
+    if is_list(v):
+        return _List(tuple(_freeze(member) for member in v))
     return v
 
 
 def _thaw(v: object) -> object:
-    """_freeze's inverse: a new dict for an _Object, a new list for a tuple, a scalar as it is."""
+    """_freeze's inverse: a new dict for an _Object, a new list for a _List, a scalar as it is."""
     if isinstance(v, _Object):
-        return {key: _thaw(member) for key, member in v.members}
-    if isinstance(v, tuple):
-        return [_thaw(member) for member in v]
+        return _place_record(v.members)
+    if isinstance(v, _List):
+        return [_thaw(member) for member in v.members]
     return v
+
+
+def _place_record(items: tuple[tuple[str, object], ...]) -> Record:
+    """Rebuild the ordered JSON fields frozen by _place_items: every list and object in them a new one."""
+    return {key: _thaw(value) for key, value in items}
+
+
+def _place_items(fields: Record) -> tuple[tuple[str, object], ...]:
+    """Freeze JSON fields in their order, each as an immutable copy of itself."""
+    return tuple((key, _freeze(value)) for key, value in fields.items())
 
 
 def _is_placeable_el(v: object) -> bool:
@@ -84,36 +116,76 @@ def _is_placeable_el(v: object) -> bool:
     has one, is four finite numbers - a place is written as JSON, where NaN and Infinity are not valid and an integer
     too large for a float cannot be read back."""
     el = element_of(v)
-    return el is not None and (not isinstance(v, dict) or v.get("frac") is None or el.frac is not None)
+    return el is not None and (el.frac is not None or not is_object(v) or v.get("frac") is None)
 
 
-def _place_record(items: tuple[tuple[str, object], ...]) -> Record:
-    """Rebuild ordered JSON fields from a frozen place: a new list for its fractional coordinates, a new copy of the
-    el exactly as it was frozen."""
-    return {key: _thawed(key, value) for key, value in items}
+def _is_finite_frac(v: object) -> TypeGuard[Sequence[float]]:
+    """Four finite numbers in a list: the coordinates a place may carry."""
+    return is_list(v) and len(v) == 4 and all(is_finite_num(n) for n in v)
 
 
-def _thawed(key: str, value: object) -> object:
-    """A frozen place value back as JSON: a list for frac, the el as it was given."""
-    if key == "frac" and isinstance(value, tuple):
-        return list(value)
-    if key == "el":
-        return _thaw(value)
-    return value
+@dataclass(frozen=True)
+class _FieldRule:
+    """What one optional field of a place must be when the place has it: holds tells, must is how a refusal says it."""
+
+    key: str
+    holds: Callable[[object], bool]
+    must: str
 
 
-def _place_items(fields: Record) -> tuple[tuple[str, object], ...]:
-    """Freeze a place's fields in their order: frac as a tuple, el as an immutable copy of itself."""
-    return tuple((key, _frozen(key, value)) for key, value in fields.items())
+def _is_text_up_to(most: int) -> Callable[[object], bool]:
+    """Whether a value is a string of at most `most` characters."""
+    return lambda v: isinstance(v, str) and len(v) <= most
 
 
-def _frozen(key: str, value: object) -> object:
-    """A place value frozen for its snapshot: a tuple for frac, an exact immutable copy for el."""
-    if key == "frac" and isinstance(value, list):
-        return tuple(value)
-    if key == "el":
-        return _freeze(value)
-    return value
+# The optional fields a line and a region both may have, and then those of a line, each in the order they are checked.
+_SHARED_FIELD_RULES = (
+    _FieldRule("quote", _is_text_up_to(PDF_QUOTE_MAX), "must be a short string"),
+    _FieldRule("pdf_build", lambda v: isinstance(v, str) and bool(v), "must be a nonempty string"),
+    _FieldRule("el", _is_placeable_el, "must be a figure element"),
+)
+_LINE_FIELD_RULES = (
+    _FieldRule("raw_lo", is_int, "must be an integer"),
+    _FieldRule("raw_hi", is_int, "must be an integer"),
+    _FieldRule("kind", _is_text_up_to(KIND_MAX), "must be a short string"),
+    _FieldRule("via", lambda v: v in VIAS, "must name a location method"),
+    _FieldRule("score", is_finite_num, "must be a finite number"),
+    _FieldRule("fill", is_finite_num, "must be a finite number"),
+    _FieldRule("rival", lambda v: isinstance(v, bool), "must be true or false"),
+    _FieldRule("frac", _is_finite_frac, "must contain four finite numbers"),
+    _FieldRule("scope", is_scope, "must name a range level"),
+    *_SHARED_FIELD_RULES,
+)
+
+
+def _check_sent(fields: Record, place: str, rules: Sequence[_FieldRule]) -> None:
+    """Raise ValueError for the first of rules that a field of the place breaks; a field that is not there breaks none.
+    place is what the refusal calls it."""
+    for rule in rules:
+        if rule.key in fields and not rule.holds(fields[rule.key]):
+            raise ValueError(f"{place} {rule.key} {rule.must}")
+
+
+@dataclass(frozen=True)
+class _NamedLines:
+    """The lines a line place is about: an absolute file and 1 <= lo <= hi."""
+
+    file: str
+    lo: int
+    hi: int
+
+
+def _named_lines(fields: Record, *, paged: bool) -> _NamedLines | None:
+    """The lines the fields every line place must have name, or None when one is missing or wrong: the file and its
+    name, lo and hi, and - in a document with pages (paged) - a page from 1 on."""
+    file, name, lo, hi, page = (fields.get(key) for key in ("file", "name", "lo", "hi", "page"))
+    if not (isinstance(file, str) and isabs(file) and isinstance(name, str) and name):
+        return None
+    if not (is_int(lo) and is_int(hi) and 1 <= lo <= hi):
+        return None
+    if paged and not (is_int(page) and page >= 1):
+        return None
+    return _NamedLines(file, lo, hi)
 
 
 @dataclass(frozen=True, init=False)
@@ -144,61 +216,26 @@ class LinePlace:
         self, fields: Record, named: frozenset[str], pages: bool = True, *, counted_in: float | None = None
     ) -> None:
         """Keep the field order and reject a place that would fail the service's required field reads (a via outside
-        mapping.VIAS or a scope outside edit.SCOPES included), or a page field on a document without pages."""
+        range_choice.VIAS or a scope outside edit.SCOPES included), or a page field on a document without pages."""
         if not isinstance(fields, dict):
             raise ValueError("line place fields must be a record")
         if not fields.keys() <= set(LOC_FIELDS + ("pdf_build",)):
             raise ValueError("line place contains fields outside its location")
         if "frac" in named and "frac" not in fields:
             raise ValueError("a named frac requires replacement coordinates")
-        if not isinstance(pages, bool):
-            raise ValueError("line place pages must be true or false")
         if counted_in is not None and not is_finite_num(counted_in):
             raise ValueError("line place counted_in must be a finite number")
         if not pages and fields.keys() & set(PAGE_FIELDS):
             raise ValueError("a line place on a document without pages has no page, frac or pdf_build")
-        file, name, lo, hi, page = (fields.get(key) for key in ("file", "name", "lo", "hi", "page"))
-        if not (
-            isinstance(file, str)
-            and isabs(file)
-            and isinstance(name, str)
-            and bool(name)
-            and is_int(lo)
-            and is_int(hi)
-            and 1 <= lo <= hi
-            and (not pages or (is_int(page) and page >= 1))
-        ):
+        lines = _named_lines(fields, paged=pages)
+        if lines is None:
             raise ValueError("line place requires an absolute file, name, ordered positive lines and page")
-        for key in ("raw_lo", "raw_hi"):
-            if key in fields and not is_int(fields[key]):
-                raise ValueError(f"line place {key} must be an integer")
-        if "kind" in fields and (not isinstance(fields["kind"], str) or len(fields["kind"]) > 80):
-            raise ValueError("line place kind must be a short string")
-        if "via" in fields and fields["via"] not in VIAS:
-            raise ValueError("line place via must name a location method")
-        if "score" in fields and not is_finite_num(fields["score"]):
-            raise ValueError("line place score must be a finite number")
-        if "fill" in fields and not is_finite_num(fields["fill"]):
-            raise ValueError("line place fill must be a finite number")
-        if "rival" in fields and not isinstance(fields["rival"], bool):
-            raise ValueError("line place rival must be true or false")
-        if "frac" in fields:
-            frac = fields["frac"]
-            if not (isinstance(frac, list) and len(frac) == 4 and all(is_finite_num(x) for x in frac)):
-                raise ValueError("line place frac must contain four finite numbers")
-        if "scope" in fields and not is_scope(fields["scope"]):
-            raise ValueError("line place scope must name a range level")
-        if "quote" in fields and (not isinstance(fields["quote"], str) or len(fields["quote"]) > PDF_QUOTE_MAX):
-            raise ValueError("line place quote must be a short string")
-        if "pdf_build" in fields and (not isinstance(fields["pdf_build"], str) or not fields["pdf_build"]):
-            raise ValueError("line place pdf_build must be a nonempty string")
-        if "el" in fields and not _is_placeable_el(fields["el"]):
-            raise ValueError("line place el must be a figure element")
+        _check_sent(fields, "line place", _LINE_FIELD_RULES)
         object.__setattr__(self, "_items", _place_items(fields))
         object.__setattr__(self, "named", frozenset(named))
-        object.__setattr__(self, "file", file)
-        object.__setattr__(self, "lo", lo)
-        object.__setattr__(self, "hi", hi)
+        object.__setattr__(self, "file", lines.file)
+        object.__setattr__(self, "lo", lines.lo)
+        object.__setattr__(self, "hi", lines.hi)
         object.__setattr__(self, "pages", pages)
         object.__setattr__(self, "counted_in", counted_in)
 
@@ -230,9 +267,7 @@ class RegionPlace:
             and is_int(page)
             and page >= 1
             and fields.get("kind") == "region"
-            and isinstance(frac, list)
-            and len(frac) == 4
-            and all(is_finite_num(value) for value in frac)
+            and _is_finite_frac(frac)
         ):
             raise ValueError("region place requires an absolute PDF, name, page and four finite coordinates")
         x, y, w, h = frac
@@ -246,12 +281,7 @@ class RegionPlace:
             and y + h <= 1 + eps
         ):
             raise ValueError("region place must have positive area inside the page")
-        if "quote" in fields and (not isinstance(fields["quote"], str) or len(fields["quote"]) > PDF_QUOTE_MAX):
-            raise ValueError("region place quote must be a short string")
-        if "pdf_build" in fields and (not isinstance(fields["pdf_build"], str) or not fields["pdf_build"]):
-            raise ValueError("region place pdf_build must be a nonempty string")
-        if "el" in fields and not _is_placeable_el(fields["el"]):
-            raise ValueError("region place el must be a figure element")
+        _check_sent(fields, "region place", _SHARED_FIELD_RULES)
         object.__setattr__(self, "_items", _place_items(fields))
 
     @property
@@ -315,11 +345,7 @@ class EditRequest:
 
     def __post_init__(self) -> None:
         """Reject locally invalid edit fields even when a caller bypasses the HTTP parser."""
-        if self.suggest is not None and not isinstance(self.suggest, (Suggestion, RemoveSuggestion)):
-            raise ValueError("suggest must set or remove a suggested edit")
-        if not isinstance(self.verdict_sent, bool):
-            raise ValueError("verdict_sent must be a boolean")
-        if not isinstance(self.sent_null, frozenset) or not self.sent_null <= NULLABLE_TARGETS:
+        if not self.sent_null <= NULLABLE_TARGETS:
             raise ValueError("sent_null names target fields")
         values: dict[str, object] = {
             "loc": self.place,
@@ -333,25 +359,23 @@ class EditRequest:
             raise ValueError("a field sent as null carries no value")
         if self.base_rev is not None and not is_int(self.base_rev):
             raise ValueError("base_rev must be an integer")
-        if self.note is not None and (not isinstance(self.note, str) or len(self.note) > NOTE_MAX):
+        if self.note is not None and (not is_text(self.note) or len(self.note) > NOTE_MAX):
             raise ValueError("note must be a short string")
         if self.note_append is not None and (
-            not isinstance(self.note_append, str) or not self.note_append.strip() or len(self.note_append) > 2000
+            not is_text(self.note_append) or not self.note_append.strip() or len(self.note_append) > NOTE_APPEND_MAX
         ):
             raise ValueError("note_append must be a short nonblank string")
-        if self.place is not None and not isinstance(self.place, (LinePlace, RegionPlace, UnreadLoc)):
-            raise ValueError("place must be a pin location or an unread loc")
         if any(value is not None and not is_int(value) for value in (self.lo, self.hi)):
             raise ValueError("lo and hi must be integers")
         if self.scope is not None and not is_scope(self.scope):
             raise ValueError("scope must name a range level")
-        if self.kind is not None and (not isinstance(self.kind, str) or len(self.kind) > 80):
+        if self.kind is not None and (not is_text(self.kind) or len(self.kind) > KIND_MAX):
             raise ValueError("kind must be a short string")
         if self.kind_req is not None and not is_kind_req(self.kind_req):
             raise ValueError("kind_req must name a pin kind")
-        if self.assignee is not None and (not isinstance(self.assignee, str) or not self.assignee):
+        if self.assignee is not None and (not is_text(self.assignee) or not self.assignee):
             raise ValueError("assignee must be a nonempty string")
-        if not isinstance(self.hints, tuple) or not all(isinstance(hint, str) for hint in self.hints):
+        if not all(is_text(hint) for hint in self.hints):
             raise ValueError("hints must be login strings")
 
     def reshapes(self) -> bool:
@@ -433,7 +457,7 @@ class RangeOutsideFile:
 
 @dataclass(frozen=True)
 class SuggestUnsupported:
-    """Only a line pin of a document that takes suggestions (Doc.takes_suggestions: LaTeX, Markdown and text)
+    """Only a line pin of a document that takes suggestions (Doc.takes_suggestions)
     takes a suggested edit: a view-only PDF's or a figure document's pin, and a region pin, do not
     (docs/adr/0020-suggested-edit-pins.md D1, docs/adr/0025-html-document-surface.md D8)."""
 
@@ -565,7 +589,7 @@ EditRefusal: TypeAlias = (
 @dataclass(frozen=True)
 class SuggestFacts:
     """What the shell read for an edit that sets a suggestion: whether the pin's document takes suggested edits
-    (limn.runtime.documents.Doc.takes_suggestions: LaTeX, Markdown and text), and the current lines of the file the pin will
+    (limn.runtime.documents.Doc.takes_suggestions), and the current lines of the file the pin will
     point at after the edit - None when that file is outside the manuscript tree (a region pin's has no file at all)."""
 
     takes_suggestions: bool
@@ -707,7 +731,7 @@ def decide_edit(
         if suggest_facts.lines is None:
             return PinOutsideTree()
         current = lines_text(suggest_facts.lines, *after)
-        if current != request.suggest.base:
+        if not reads_as(request.suggest, current):
             return EditBaseChanged(pin, current or "")
     return PinEdited(
         by,
@@ -742,8 +766,8 @@ def check_suggestion(
     suggestion: Suggestion, span: tuple[int, int] | None, takes_suggestions: bool
 ) -> SuggestRefusal | None:
     """A suggestion's own rules on the lines it replaces, span (lo, hi), or None when they hold - in this order: only a
-    line pin (span not None) of a document that takes suggestions (takes_suggestions, Doc.takes_suggestions: LaTeX,
-    Markdown and text) takes one; the range spans at most SUGGEST_LINES_MAX lines; base, then text, holds at most SUGGEST_MAX
+    line pin (span not None) of a document that takes suggestions (takes_suggestions, from Doc.takes_suggestions)
+    takes one; the range spans at most SUGGEST_LINES_MAX lines; base, then text, holds at most SUGGEST_MAX
     characters; text differs from base. Whether base is what the lines read now is the caller's next step, since it
     needs the file (docs/adr/0020-suggested-edit-pins.md D1, D2; docs/adr/0025-html-document-surface.md D8)."""
     if not takes_suggestions or span is None:
@@ -773,7 +797,7 @@ def decide_new_suggestion(
         return refused
     assert span is not None  # check_suggestion refuses a place without lines
     current = lines_text(lines, *span)
-    if current != suggestion.base:
+    if not reads_as(suggestion, current):
         return SuggestBaseChanged(current or "")
     return suggestion
 
@@ -897,19 +921,13 @@ class AddRequest:
         """Keep an internally constructed add's place and local fields in the same shapes as parsed input."""
         if self.idem is not None and not is_idem(self.idem):
             raise ValueError("idem must be an idempotency key")
-        if self.suggest is not None and not isinstance(self.suggest, Suggestion):
-            raise ValueError("suggest must be a suggested edit")
-        if self.verdict is not None and not isinstance(self.verdict, (str, NonStringVerdict)):
-            raise ValueError("verdict must be the string sent or NonStringVerdict")
-        if not isinstance(self.place, (LinePlace, RegionPlace)):
-            raise ValueError("place must be a pin location")
-        if not isinstance(self.note, str) or len(self.note) > NOTE_MAX:
+        if not is_text(self.note) or len(self.note) > NOTE_MAX:
             raise ValueError("note must be a short string")
         if self.kind_req is not None and not is_kind_req(self.kind_req):
             raise ValueError("kind_req must name a pin kind")
-        if self.assignee is not None and (not isinstance(self.assignee, str) or not self.assignee):
+        if self.assignee is not None and (not is_text(self.assignee) or not self.assignee):
             raise ValueError("assignee must be a nonempty string")
-        if not isinstance(self.hints, tuple) or not all(isinstance(hint, str) for hint in self.hints):
+        if not all(is_text(hint) for hint in self.hints):
             raise ValueError("hints must be login strings")
 
 
@@ -1027,14 +1045,14 @@ def new_region_pin(
     return OpenPin.from_record(record)
 
 
-def _set_idem(record: dict[str, Any], request: AddRequest) -> None:
+def _set_idem(record: dict[str, object], request: AddRequest) -> None:
     """Store the request's idempotency key last, when it sent one; a request without one writes the record it always
     has, byte for byte."""
     if request.idem is not None:
         record[IDEM_FIELD] = request.idem
 
 
-def _set_mentions(record: dict[str, Any], mentions: Sequence[str]) -> None:
+def _set_mentions(record: dict[str, object], mentions: Sequence[str]) -> None:
     """Store the note's resolved @-tags as mentions, or drop the field when there are none."""
     if mentions:
         record["mentions"] = list(mentions)

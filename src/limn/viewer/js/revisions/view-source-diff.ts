@@ -3,19 +3,27 @@
 // break between two places of a file.
 import { html, type Html } from '../platform/markup.ts';
 import { markHiddenHtml } from '../platform/hidden-chars.ts';
+import { unquotedPath } from '../platform/git-patch.ts';
 import { translateTemplate } from '../platform/i18n.ts';
-import { commonSubsequence } from './view-rendered-compare.ts';
+import { commonSubsequence } from './rules-sequence.ts';
+import type { CompareBudget } from './rules-sequence.ts';
 
 /** A stretch of a line's text, [from, to). */
 type Stretch = [number, number];
+/** A word (or a space, or a sign) of a passage: the patch line it stands in and where in that line's text. */
+type DiffWord = { word: string; line: number; at: number };
 const DIFF_WORD_STEPS = 400000; // comparison steps one patch may spend on its words (commonSubsequence)
 
-/** The file a `diff --git` line names, or null when its path is not written plainly. */
+/** The file a `diff --git` line names (git quotes a name that is not plain ASCII), or null when it names none. */
 function patchFileName(head: string): string | null {
+  const quoted = / "b\/((?:[^"\\]|\\.)*)"$/.exec(head);
+  if (quoted) return unquotedPath(quoted[1]);
+  const same = /^diff --git a\/(.+) b\/\1$/.exec(head); // a folder may itself end in ` b`: `part b/intro.tex`
+  if (same) return same[1];
   const at = head.lastIndexOf(' b/');
   return at < 0 ? null : head.slice(at + 3);
 }
-/** Cut a patch into its files: each one's name (its number when the header does not say it plainly) and its own text. */
+/** Cut a patch into its files: each one's name (its number when the header does not say it) and its own text. */
 function revisionFiles(patch: string) {
   const starts: { at: number; head: string }[] = [];
   const fileHeader = /^diff --git .+$/gm;
@@ -26,15 +34,91 @@ function revisionFiles(patch: string) {
     text: patch.slice(start.at, index + 1 < starts.length ? starts[index + 1].at : undefined),
   }));
 }
+/** The words each side has exactly once, as pairs of their places: the most of them that stand in the same order on
+ * both sides. Pure. */
+function wordsSharedOnce(before: { word: string }[], after: { word: string }[]): [number, number][] {
+  type Pair = { beforeAt: number; afterAt: number; previous: Pair | null };
+  const placesOnce = (words: { word: string }[]) => {
+    const places = new Map<string, number>();
+    words.forEach(({ word }, index) => places.set(word, places.has(word) ? -1 : index));
+    return places;
+  };
+  const beforeOnce = placesOnce(before),
+    afterOnce = placesOnce(after),
+    chains: Pair[] = []; // chains[n]: of the chains of n + 1 pairs, the end of the one that ends first in after
+  for (const [word, beforeAt] of beforeOnce) {
+    const afterAt = afterOnce.get(word) ?? -1;
+    if (beforeAt < 0 || afterAt < 0) continue;
+    let low = 0,
+      high = chains.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (chains[middle].afterAt < afterAt) low = middle + 1;
+      else high = middle;
+    }
+    chains[low] = { beforeAt, afterAt, previous: low ? chains[low - 1] : null };
+  }
+  const pairs: [number, number][] = [];
+  for (let pair = chains.at(-1) ?? null; pair; pair = pair.previous) pairs.push([pair.beforeAt, pair.afterAt]);
+  return pairs.reverse();
+}
+/** The words of a rewritten passage that the other side does not have (alone, each side's in its order), and whether the
+ * sides share any word at all. Sides too long for what the budget has left are compared stretch by stretch, between the
+ * words both have once (wordsSharedOnce); a stretch still too long is all alone. Pure but for the budget. */
+function wordsAlone<Entry extends { word: string }>(
+  before: Entry[],
+  after: Entry[],
+  budget: { left: number },
+): { alone: Entry[]; shared: boolean } {
+  const alone: Entry[] = [],
+    same = (one: Entry, other: Entry) => one.word === other.word;
+  let shared = false;
+  const compare = (left: Entry[], right: Entry[]) => {
+    let start = 0,
+      leftEnd = left.length,
+      rightEnd = right.length;
+    while (start < leftEnd && start < rightEnd && same(left[start], right[start])) start++;
+    while (leftEnd > start && rightEnd > start && same(left[leftEnd - 1], right[rightEnd - 1])) {
+      leftEnd--;
+      rightEnd--;
+    }
+    // what commonSubsequence spends: a walk along both sides and a cell for each pair of words between their common ends
+    if ((leftEnd - start) * (rightEnd - start) + left.length + right.length <= budget.left) {
+      for (const step of commonSubsequence(left, right, same, budget)) {
+        if (step.a < 0) alone.push(right[step.b]);
+        else if (step.b < 0) alone.push(left[step.a]);
+        else if (left[step.a].word.trim()) shared = true;
+      }
+      return;
+    }
+    shared ||= left.some(({ word }, index) => (index < start || index >= leftEnd) && !!word.trim());
+    const leftRest = left.slice(start, leftEnd),
+      rightRest = right.slice(start, rightEnd),
+      pairs = wordsSharedOnce(leftRest, rightRest);
+    if (!pairs.length) {
+      for (const entry of [...leftRest, ...rightRest]) alone.push(entry);
+      return;
+    }
+    shared = true;
+    let leftAt = 0,
+      rightAt = 0;
+    for (const [nextLeft, nextRight] of [...pairs, [leftRest.length, rightRest.length]]) {
+      compare(leftRest.slice(leftAt, nextLeft), rightRest.slice(rightAt, nextRight));
+      leftAt = nextLeft + 1;
+      rightAt = nextRight + 1;
+    }
+  };
+  compare(before, after);
+  return { alone, shared };
+}
 /** What a rewritten passage changed: each run of removed lines is compared, word by word, with the added lines right
  * under it. Returns, per line of the patch, the stretches of its text (after the sign) that the other side does not
- * have. A run with no counterpart, or with no word in common, has none: all of it is the change. Pure. */
-function changedWords(lines: string[]): Map<number, Stretch[]> {
-  type Word = { word: string; line: number; at: number };
-  const marks = new Map<number, Stretch[]>(),
-    budget = { left: DIFF_WORD_STEPS };
+ * have. A run with no counterpart, or with no word in common, has none: all of it is the change. The comparison steps
+ * are spent from budget. Pure but for the budget. */
+function changedWords(lines: string[], budget: CompareBudget = { left: DIFF_WORD_STEPS }): Map<number, Stretch[]> {
+  const marks = new Map<number, Stretch[]>();
   const words = (from: number, to: number) => {
-    const out: Word[] = [];
+    const out: DiffWord[] = [];
     for (let index = from; index < to; index++) {
       const text = lines[index].slice(1).replace(/\r$/, '');
       for (const match of text.matchAll(/[\p{L}\p{N}\p{M}]+|[ \t]+|./gsu))
@@ -43,7 +127,7 @@ function changedWords(lines: string[]): Map<number, Stretch[]> {
     }
     return out;
   };
-  const mark = (entry: Word) => {
+  const mark = (entry: DiffWord) => {
     const runs = marks.get(entry.line) || [],
       last = runs[runs.length - 1],
       end = entry.at + entry.word.length;
@@ -63,16 +147,14 @@ function changedWords(lines: string[]): Map<number, Stretch[]> {
     }
     let gone = start;
     while (gone < lines.length && lines[gone].startsWith('-')) gone++;
-    let added = gone;
+    // `\ No newline at end of file` under a file's last line stands between the two sides, not in either.
+    const from = lines[gone]?.startsWith('\\') ? gone + 1 : gone;
+    let added = from;
     while (added < lines.length && lines[added].startsWith('+')) added++;
-    const before = words(start, gone),
-      after = words(gone, added),
-      steps = added > gone ? commonSubsequence(before, after, (left, right) => left.word === right.word, budget) : [];
-    if (steps.some((step) => step.a >= 0 && step.b >= 0 && before[step.a].word.trim()))
-      for (const step of steps) {
-        if (step.a < 0) mark(after[step.b]);
-        if (step.b < 0) mark(before[step.a]);
-      }
+    if (added > from) {
+      const { alone, shared } = wordsAlone(words(start, gone), words(from, added), budget);
+      if (shared) alone.forEach(mark);
+    }
     start = added;
   }
   return marks;
@@ -133,7 +215,8 @@ function renderRevisionDiff(patch: string): Html {
       if (oldLine !== null) oldLine++;
       return diffLine('context', number, ' ', code());
     }
-    return diffLine('meta', '', '', markHiddenHtml(text));
+    const quoted = /^((?:rename|copy) (?:from|to) )"(.*)"$/.exec(text);
+    return diffLine('meta', '', '', markHiddenHtml(quoted ? quoted[1] + unquotedPath(quoted[2]) : text));
   })}`;
 }
-export { changedWords, renderRevisionDiff, revisionFiles };
+export { changedWords, markedDiffLine, renderRevisionDiff, revisionFiles, wordsAlone };

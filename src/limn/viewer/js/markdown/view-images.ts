@@ -3,7 +3,7 @@ import type { MarkdownToken } from './flow-parse.ts';
 import { renderContextOf } from './state.ts';
 import type { RenderContext } from './state.ts';
 import { tokenAttribute, countedElement, drawText, drawTextLate } from './view-elements.ts';
-import { imageSource } from './rules-tree.ts';
+import { imageSource, shownAddress } from './rules-tree.ts';
 import { documentTreePath, isMarkdownDoc } from '../documents/state.ts';
 import { imageUrl, noteShownTag } from './flow-image-refresh.ts';
 import { DOC } from '../app/state.ts';
@@ -44,11 +44,12 @@ function* drawImage(
     return box;
   }
   const fallback = countedElement('span', context),
-    shownSource = markHiddenPlain(raw);
+    address = shownAddress(raw),
+    shownSource = markHiddenPlain(address);
   fallback.className = 'md-img';
   fallback.append(translate('그림') + ': ');
   // the alt text is drawn text, as the paragraph's, its marked characters in their boxes, pausing as it does
-  yield* drawText(fallback, alt || raw, work, context);
+  yield* drawText(fallback, alt || address, work, context);
   fallback.dataset.tip =
     place.why === 'remote'
       ? translateTemplate('원격 그림은 불러오지 않습니다 · {src}', { src: shownSource })
@@ -140,6 +141,8 @@ function onImageError(event: Event) {
   const plainPath = markHiddenPlain(path);
   fallback.dataset.tip = translateTemplate('그림을 불러오지 못했습니다 · {src}', { src: plainPath });
   fallback.dataset.tipUrl = plainPath;
+  // the lines of a description over line ends (drawInline) stay with it
+  for (const key of ['lo', 'hi', 'kind']) if (box.dataset[key]) fallback.dataset[key] = box.dataset[key];
   const here = isMarkdownDoc() && !!box.closest('#md'); // the side pane keeps no spot of the main pane's
   if (here) refreshMovedSpot(); // the spot where the pane stands, before the alt text takes the box's place
   box.replaceWith(fallback);

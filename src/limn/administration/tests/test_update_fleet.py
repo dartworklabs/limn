@@ -4,9 +4,11 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import given, strategies as st
@@ -229,8 +231,8 @@ def test_recovery_targets_only_configured_instance_names(account: Path, name: st
     [
         (200, True, b'{"name":"limn","version":"1.1.0"}'),
         (401, True, b""),
-        (302, True, b""),
-        (500, True, b""),
+        (302, True, b'{"name":"limn","version":"1.1.0"}'),
+        (500, True, b'{"name":"limn","version":"1.1.0"}'),
         (200, False, b""),
         (200, True, b'{"name":"limn","version":"1.0.0"}'),
         (200, True, b'{"name":"other","version":"1.1.0"}'),
@@ -239,9 +241,17 @@ def test_recovery_targets_only_configured_instance_names(account: Path, name: st
         (200, True, b'{"name":"limn","version":"1.1.0"}' + b" " * 512),
     ],
 )
-def test_restart_certifies_loopback_http(account: Path, response: int, same_process: bool, body: bytes) -> None:
-    """Only the replacement's version endpoint may receive a proof, even when another address shares its port."""
+def test_restart_certifies_loopback_http(
+    account: Path, monkeypatch: pytest.MonkeyPatch, response: int, same_process: bool, body: bytes
+) -> None:
+    """Only the replacement's version endpoint may receive a proof, even when another address shares its port. The time
+    to certify is over once a proof has come: a check that gave up before this process took its connection is made
+    again, as it is after a real restart."""
     requests: list[tuple[str, bool, str | None]] = []
+    if same_process:
+        monkeypatch.setenv("LIMN_WAIT", "60")
+        clock = SimpleNamespace(monotonic=lambda: time.monotonic() + 60 * len(requests), sleep=time.sleep)
+        monkeypatch.setattr(update_fleet_service, "time", clock)
 
     class Probe(BaseHTTPRequestHandler):
         """Record the local HTTP effect without logging credentials."""
@@ -285,6 +295,15 @@ def test_restart_certifies_loopback_http(account: Path, response: int, same_proc
             readiness.close()
     assert requests == ([("/api/version", True, None)] if same_process else [])
     assert (account / "restarts").read_text() == "try-restart paper\n"
+
+
+def test_a_server_that_would_not_start_again_is_not_restarted(account: Path) -> None:
+    """A server goes on without its manuscript folder and does not start without it. An update restarted it, went back and
+    could not start it on the old version either, so the recovery failed for good."""
+    unit(account, "paper", pid=os.getpid())
+    (account / "paper.env").write_text(f"PORT=18999\nMANUSCRIPT={account}/moved-away\n")
+    with pytest.raises(RuntimeError, match="paper: its manuscript folder is gone"):
+        update_fleet_service.preflight_fleet({"paper": os.getpid()}, "1.0.0", binary=account / "limn")
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux systemd readiness checks use /proc")

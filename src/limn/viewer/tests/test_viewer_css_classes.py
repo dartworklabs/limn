@@ -12,6 +12,7 @@ This is a lower bound: a name that also occurs as a plain word in a script (`chi
 carries it. It catches what the issue's audit found by hand - a class whose name is nowhere outside the CSS.
 """
 
+import functools
 import re
 import unittest
 from pathlib import Path
@@ -33,7 +34,7 @@ BUILT = {
     "dot-": ("platform/notices.ts (the red dot on the control a message leads to)", {"rv", "side"}),
     "nk-": ("platform/notices.ts, documents/view-status.ts (a message's kind)", {"err", "info", "ok", "warn"}),
     "ev-": ("pins/view-card-parts.ts (a thread's state record)", {"assign", "close", "confirm", "reopen"}),
-    "rd-": ("revisions/flow.ts, composer/flow-suggest.ts (a diff line's kind)", {"file", "meta"}),
+    "rd-": ("revisions/flow.ts, composer/flow-suggest.ts (a diff line's kind)", {"meta"}),
     "md-al-": ("markdown/view-blocks.ts (a Markdown table cell's alignment)", {"center", "left", "right"}),
     "mdc-chip-": ("revisions/view-rendered-compare.ts (a change chip's kind)", {"pin"}),
     "mdc-": ("revisions/view-rendered-compare.ts (a compared block's change)", {"del", "ins", "mod", "move"}),
@@ -88,9 +89,16 @@ def writers() -> str:
     return "\n".join(parts)
 
 
+@functools.lru_cache(maxsize=4)
+def whole_names(text: str) -> frozenset[str]:
+    """Every run of the characters a class name has in text, as long as it goes. The texts hold 9 MB and the CSS selects
+    hundreds of classes, so they are read once and not once a class."""
+    return frozenset(re.findall(r"[\w-]+", text))
+
+
 def named(name: str, text: str) -> bool:
     """Does name stand in text as a whole class name (not part of a longer one)?"""
-    return re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", text) is not None
+    return name in whole_names(text)
 
 
 def unwritten(classes, text: str) -> list[str]:

@@ -13,7 +13,6 @@ Run: uv run pytest -q src/limn/viewer/tests/test_viewer_cross_browser_panel.py
 """
 
 import json
-import unittest
 from unittest import mock
 from urllib.parse import urlparse
 
@@ -411,14 +410,6 @@ class FirefoxPanel(PanelFlows, OutlineFlows, EngineBase):
     """The panel and the outline's follow in Playwright's bundled desktop Firefox."""
 
     BROWSER_ENGINE = "firefox"
-
-    @unittest.skip(
-        "Firefox scrolls by keyboard the focused element's scroller or the selection's, else the window: a press on text "
-        "that cannot be selected (the panel, a page line, the pages) leaves neither, so PageDown moves nothing in any "
-        "scroller - Chromium and WebKit take the pressed node's"
-    )
-    def test_page_down_after_a_press_on_the_panels_text_moves_the_pages(self):
-        """Skipped in Firefox (the reason above)."""
 
 
 class WebKitPanel(PanelFlows, OutlineFlows, EngineBase):

@@ -46,6 +46,13 @@
       "reason": "The step of round(4.8em, 1px): the field's least height on a whole pixel (14px: 67, not 67.2), so what follows it starts on one."
     },
     {
+      "file": "components.css",
+      "selector": ".pv>.vd-btns.wrapped>.armed .vd-arm",
+      "property": "margin-inline",
+      "value": "-20em",
+      "reason": "The waiting confirm word asks for no width of its own, so its button keeps the width of the word it is at rest: a margin wider than any label, in the label's own text size - not a spacing step."
+    },
+    {
       "file": "responsive.css",
       "selector": "#more .m-why",
       "property": "padding",

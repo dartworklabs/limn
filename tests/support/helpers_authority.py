@@ -2,7 +2,7 @@
 
 from limn.pins.store import PinStore
 from limn.runtime.documents import Doc, document_authority_target
-from limn.security.access import AuthorityScope, Principal, _authorize_post, is_agent_actor
+from limn.security.access import AuthorityScope, Principal, is_agent_actor, issue_post_authority
 
 
 def post_authority(scope, actor, operation, target=None, *, role=None):
@@ -27,4 +27,4 @@ def post_authority(scope, actor, operation, target=None, *, role=None):
         "pair-link": "/api/pair-link",
     }
     path = paths.get(operation, "/api/clear" if operation == "clear" else f"/api/pins/{target}/{operation}")
-    return _authorize_post(principal, path, scope, target if operation in paths else None, 30)
+    return issue_post_authority(principal, path, scope, target if operation in paths else None, 30)

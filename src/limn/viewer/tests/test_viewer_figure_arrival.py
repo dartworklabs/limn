@@ -405,12 +405,26 @@ class MotionSetLive(FigurePages):
         )
         self.assertEqual((got["jump"], got["glide"], got["auto"]), (None, False, False), got)
         self.assertLessEqual(got["off"], 1, got)
+        # The browser may stop the glide a frame or more after the jump and carry the pages on until then; the jump's
+        # settling brings them back, and that rest is where a person presses.
+        page.wait_for_function("()=>!jumpOnItsWay()")
         page.evaluate("()=>document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'2',bubbles:true}))")
         page.wait_for_function("()=>OPEN_ALL.length===1")
         settle(page)
         self.assertFalse(page.evaluate("()=>LINE.some(n=>n.title.includes('쪽으로 가는 중'))"))
         (made,) = self.call("GET", "/api/pins?all=1")[1]
         self.assertEqual((made["page"], made["verdict"]), (3, "보류"), made)
+
+    def test_an_instant_jump_ends_a_glide_whose_target_has_lapsed(self):
+        """On a slow machine a glide's target lapses while its scroll still counts as gliding. An instant jump then has no
+        target to let go of, and lets go of the glide all the same: the keys are taken where it lands. Mutation: letting
+        go in armGlide only when there is a target -> the guard stays up after the jump, fails."""
+        page = self.on(dict(SIZES["desktop 1440x900"], reduced_motion="reduce"))
+        got = page.evaluate(
+            "()=>{setJumpTarget(null); setGliding(true); setLastScrollAt(performance.now()); const before = isAutoScrolling();"
+            " arrivePage(3); return {before, after: isAutoScrolling()};}"
+        )
+        self.assertEqual(got, {"before": True, "after": False})
 
 
 class FigureArrival(FigurePages):

@@ -9,14 +9,20 @@ import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, NamedTuple, Protocol, TypeAlias, final
+from typing import NamedTuple, Protocol, TypeAlias, final
 
-from limn.pins.location import position
+from limn.pins.location import overlaps
+from limn.pins.location.anchor_resync import lose_file, resync, settle
 from limn.pins.location.copies_store import SyncedCopies
-from limn.pins.location.mapping import TokenWeights, norm, pin_rel_path
-from limn.pins.location.position import EstContext, Previous, follow_by_diff, line_diff, resync
+from limn.pins.location.estimation import EstContext
+from limn.pins.location.followed_lines import follow_by_diff
+from limn.pins.location.line_anchors import pin_rel_path
+from limn.pins.location.line_diff import EarlierCount, NormedLines, Previous, line_diff
+from limn.pins.location.moved_rules import MovedText, written
+from limn.pins.location.overlaps import PinOverlap, RangeOverlap
 from limn.pins.location.source import TokenCache
-from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin
+from limn.pins.location.tex_words import TokenWeights
+from limn.pins.model import DonePin, LineSpan, OpenPin, Pin, PinCore, Record, Region, ReviewPin, is_list, is_object
 from limn.pins.needs import BuildAnswers
 from limn.pins.pages import keep_pages
 from limn.platform.files import (
@@ -28,13 +34,15 @@ from limn.platform.files import (
     TreeBounds,
     file_within,
     in_state_folder,
+    listed_path,
     part_within,
+    resolve_below,
     tree_bounds,
 )
 from limn.runtime.documents import Doc
 
 # One stored pin as the store reads it: a JSON object (limn.pins.store.Row).
-Row: TypeAlias = dict[str, Any]
+Row: TypeAlias = dict[str, object]
 
 # Folders through which stored pin records were written, each with the folder it is in the coordinates the run
 # registered (recorded_folders): learned once at startup, read-only for the run.
@@ -50,7 +58,7 @@ RECORDED_FOLDERS_MAX = 512
 
 def followed_from(counted: Sequence[str], now: Sequence[str]) -> Callable[[LineSpan], LineSpan | None]:
     """How a range counted in counted, the lines a file had in one version, goes to now, the lines it has: by the line
-    diff a stored pin is followed by (limn.pins.location.position.follow_by_diff), counted once for all ranges asked.
+    diff a stored pin is followed by (limn.pins.location.followed_lines.follow_by_diff), counted once for all ranges asked.
 
     The diff pairs lines one by one, so an edit beside the range can cost it a blank edge or give it a neighbour's
     copy of one. An answer that does not read as the range did is therefore held against the file: when the range's
@@ -106,9 +114,32 @@ class PinLocation(NamedTuple):
 Locator: TypeAlias = Callable[[Pin], PinLocation | None]
 
 
+class LostFile(NamedTuple):
+    """What the upkeep found out about the file of a pin that no Locator finds (limn.pins.runtime.PinPlaces.lost_file)."""
+
+    was: Path  # where the file would be
+    now: PinLocation | None  # the file it became for certain, None when nothing tells
+
+
+LostFiles: TypeAlias = Callable[[Pin], LostFile | None]
+
+
+class TextElsewhere(NamedTuple):
+    """Another file of the document that holds the text of a pin now, as the upkeep found it (PinPlaces.elsewhere).
+    left_behind: the document is that file alone, and the pin's own is no part of it."""
+
+    location: PinLocation
+    text: MovedText
+    left_behind: bool
+
+
+Elsewhere: TypeAlias = Callable[[Pin], TextElsewhere | None]
+
+
 class BuildRoot(Protocol):
     """A document as doc_scope reads it: only its build root. limn.runtime.documents.Doc is one, and so is the revision
-    services' document (limn.revisions.core.RevisionDoc), whose recorded paths the composition root locates too."""
+    services' document (limn.revisions.pathspec_service.RevisionDoc), whose recorded paths the composition root locates
+    too."""
 
     @property
     def src(self) -> Path:
@@ -176,8 +207,8 @@ class Locations:
     def __init__(self, root: Path, state: Path) -> None:
         """Bind the manuscript root and the state folder as the run names them. Nothing is resolved or read until
         the first path is asked about."""
-        self._root: Path = root
-        self._state: Path = state
+        self.root: Path = root
+        self.state: Path = state
         self._bounds: TreeBounds | None = None
         self._bounded: bool = False
         self._found: dict[tuple[str, str | None, Path | None], PinLocation | None] = {}
@@ -187,7 +218,7 @@ class Locations:
         """The tree's bounds, taken at the first judgment and kept for this value's life; None when the root or the
         state folder cannot be resolved, and then nothing is located."""
         if not self._bounded:
-            self._bounds = tree_bounds(self._root, self._state)
+            self._bounds = tree_bounds(self.root, self.state)
             self._bounded = True
         return self._bounds
 
@@ -215,25 +246,49 @@ class Locations:
         bounds = self._tree()
         if bounds is None:
             return None
+        rel = self._rel(file, file_rel, doc, bounds)
+        if rel is None:
+            return None
+        match file_within(str(bounds.root / rel), bounds):
+            case ManuscriptFile() as source:
+                return PinLocation(rel, source)
+            case BadPath() | OutsideTree() | NotAFile():
+                return None
+
+    def _rel(self, file: str, file_rel: object, doc: BuildRoot | None, bounds: TreeBounds) -> str | None:
+        """Where the one rule of ADR-0006 puts a stored path below the root of bounds, whether a file is there or not
+        (pin_rel_path), or None. Reads file metadata only."""
         root = bounds.root
         try:
-            under: str | None = Path(file).resolve().relative_to(bounds.base).as_posix()
+            under: str | None = resolve_below(Path(file), bounds.base).relative_to(bounds.base).as_posix()
         except (ValueError, OSError, RuntimeError):
             under = None
         scope = self._scope(doc, bounds) if under is None else ""  # only a moved record needs its document folder
+
+        def listed(rel: str) -> Path:
+            """rel under the names the tree's folders list, so that every pin of a file names it alike."""
+            return listed_path(bounds.base, Path(rel))
+
         rel = pin_rel_path(
             file,
             file_rel,
             under,
-            lambda t: (root / t).is_file() and part_within(root / t, bounds) is not None,
+            lambda t: (root / listed(t)).is_file() and part_within(root / t, bounds) is not None,
             scope,
         )
-        if rel is None:
-            return None
-        match file_within(str(root / rel), bounds):
-            case ManuscriptFile() as source:
-                return PinLocation(rel, source)
-            case BadPath() | OutsideTree() | NotAFile():
+        return None if rel is None else listed(rel).as_posix()
+
+    def missing(self, pin: Pin, doc: BuildRoot | None) -> Path | None:
+        """Where a stored line pin's file would be under the manuscript root when nothing is there: the path the rule of
+        file() puts it at, inside the tree. None for a pin whose file is there, one the rule cannot place or places
+        outside the tree - it was never this manuscript's - and one without lines."""
+        bounds = self._tree()
+        match pin.core.place:
+            case LineSpan(file=file) if bounds is not None and file and self.pin(pin, doc) is None:
+                rel = self._rel(file, pin.core.file_rel, doc, bounds)
+                path = None if rel is None else bounds.root / rel
+                return path if path is not None and part_within(path, bounds) and not path.exists() else None
+            case LineSpan() | Region() | None:
                 return None
 
     def record(self, r: Record, doc: BuildRoot | None) -> PinLocation | None:
@@ -271,7 +326,7 @@ def locate_file(file: object, file_rel: object, root: Path, state: Path, doc: Bu
 def recorded_root(file: object, file_rel: object) -> Path | None:
     """The manuscript root a pin record was written under, as the record itself says: its absolute `file` with its
     file_rel taken off the end - when file_rel is a non-empty relative path without '..' parts that `file` ends with
-    and is shorter than, the check of rule 2 of ADR-0006 (limn.pins.location.mapping.pin_rel_path) - else None (a
+    and is shorter than, the check of rule 2 of ADR-0006 (limn.pins.location.line_anchors.pin_rel_path) - else None (a
     record written before 0.3.2 has no file_rel, and 0.3.1 relocating a pin left a stale one). Lexical ('..' parts of
     `file` folded): asks the filesystem nothing. Pure."""
     if not isinstance(file, str) or not isinstance(file_rel, str) or "\x00" in file or not os.path.isabs(file):
@@ -286,7 +341,7 @@ def recorded_root(file: object, file_rel: object) -> Path | None:
 
 
 def recorded_place(
-    file: object, record: Mapping[str, Any], root: Path, state: Path, folders: RecordedFolders = NO_RECORDED_FOLDERS
+    file: object, record: Record, root: Path, state: Path, folders: RecordedFolders = NO_RECORDED_FOLDERS
 ) -> Path | None:
     """Where a path pin record `record` stores - its own `file`, or a path in its `changes` - is in the coordinates the
     run registered, for the changes view: root is the manuscript root as startup resolved it (limn.server). The first
@@ -303,7 +358,7 @@ def recorded_place(
       `state` (the tree rule, limn.platform.files.tree_part, judged on the path's own parts).
 
     The manuscript tree is asked nothing about the file (only `state` is resolved, and a path below a state folder in
-    the tree is told by whether that folder stands on its way): the changes view's pin scope reads its files from Git (limn.revisions.core.revision_pin_scope), never from this path, so a folder replaced by a symlink
+    the tree is told by whether that folder stands on its way): the changes view's pin scope reads its files from Git (limn.revisions.commit_scope.revision_pin_scope), never from this path, so a folder replaced by a symlink
     after startup moves neither the pin nor its recorded ranges to another file, and a path is placed even when its
     file is gone, as the commit the pin was closed on still names it. folders is the startup's answer, never asked
     again. The tail guesses of locate_file, which read the tree as it is now, place a pin everywhere else (its
@@ -321,7 +376,7 @@ def recorded_place(
     return None if _in_state(placed, root, state) else placed
 
 
-def recorded_folders(records: Iterable[Mapping[str, Any]], root: Path, state: Path) -> RecordedFolders:
+def recorded_folders(records: Iterable[Record], root: Path, state: Path) -> RecordedFolders:
     """The folders the stored records were written through that lead into the manuscript under another path, each
     with its folder in the coordinates the run registered - the third rule of recorded_place, learned once at startup
     (limn.pins.application binds it) and immutable for the run.
@@ -363,11 +418,12 @@ def recorded_folders(records: Iterable[Mapping[str, Any]], root: Path, state: Pa
     return MappingProxyType(known)
 
 
-def _stored_files(record: Mapping[str, Any]) -> list[object]:
+def _stored_files(record: Record) -> list[object]:
     """The paths record stores: its `file` and each `changes[].file`, unchecked. Pure."""
     changes = record.get("changes")
-    listed = changes if isinstance(changes, list) else []
-    return [record.get("file"), *(change.get("file") for change in listed if isinstance(change, Mapping))]
+    if not is_list(changes):
+        return [record.get("file")]
+    return [record.get("file"), *(change.get("file") for change in changes if is_object(change))]
 
 
 def _stored(file: object) -> Path | None:
@@ -378,7 +434,7 @@ def _stored(file: object) -> Path | None:
     return Path(os.path.normpath(file)) if os.path.isabs(file) else None
 
 
-def _recorded_rel(stored: Path, record: Mapping[str, Any], root: Path) -> Path | None:
+def _recorded_rel(stored: Path, record: Record, root: Path) -> Path | None:
     """stored's part below root by rules 1 and 2 of recorded_place - lexically below root, else below the root the
     record says it was written under (recorded_root) - or None. Pure."""
     rel = _below(stored, root)
@@ -405,7 +461,7 @@ def _below(path: Path, folder: Path) -> Path | None:
         return None
 
 
-def pin_location(r: Mapping[str, Any], root: Path, state: Path, doc: Doc | None) -> PinLocation | None:
+def pin_location(r: Record, root: Path, state: Path, doc: Doc | None) -> PinLocation | None:
     """Where the file of r - a record, or the location fields of one (file, file_rel) - is under the manuscript root
     on this machine now (locate_file, the tail guess limited to the folder of doc - the pin's own document, None when
     it is no longer configured), or None: no file (a view-only PDF pin), or a file the rule cannot place inside the
@@ -436,21 +492,21 @@ def located_file(pin: Pin, locate: Locator) -> str:
 
 # ---------------------------------------------------------------- Overlap - a computed field, never stored
 #
-# The rule is limn.pins.location.position's (overlaps_by_id, selection_rel, overlaps_for_range); here each pin is counted in
+# The rule is limn.pins.location.overlaps's (overlaps_by_id, selection_rel, overlaps_for_range); here each pin is counted in
 # the file locate finds for it now (located_file), so a moved checkout's old and new pins overlap as one file.
 
 
-def overlaps_by_id(pins: Sequence[Pin], locate: Locator) -> dict[int, list[dict[str, Any]]]:
+def overlaps_by_id(pins: Sequence[Pin], locate: Locator) -> dict[int, list[PinOverlap]]:
     """The relationship of every pair of open line pins on the same file, as locate places each pin's file now
-    (limn.pins.location.position.overlaps_by_id): {id: [{"id", "rel"}, ...]} with an entry for every open pin. Never stored."""
-    return position.overlaps_by_id(pins, lambda pin: located_file(pin, locate))
+    (limn.pins.location.overlaps.overlaps_by_id): {id: [{"id", "rel"}, ...]} with an entry for every open pin. Never stored."""
+    return overlaps.overlaps_by_id(pins, lambda pin: located_file(pin, locate))
 
 
-def overlaps_for_range(file: str, lo: int, hi: int, pins: Sequence[Pin], locate: Locator) -> list[dict[str, Any]]:
+def overlaps_for_range(file: str, lo: int, hi: int, pins: Sequence[Pin], locate: Locator) -> list[RangeOverlap]:
     """The overlap relationships between a not-yet-saved range lo..hi of file and the open line pins that locate
-    places in that file now (limn.pins.location.position.overlaps_for_range): [{"id", "lo", "hi", "rel"}] in the pins' order.
+    places in that file now (limn.pins.location.overlaps.overlaps_for_range): [{"id", "lo", "hi", "rel"}] in the pins' order.
     Nothing is saved."""
-    return position.overlaps_for_range(file, lo, hi, pins, lambda pin: located_file(pin, locate))
+    return overlaps.overlaps_for_range(file, lo, hi, pins, lambda pin: located_file(pin, locate))
 
 
 # ---------------------------------------------------------------- Anchors and re-syncing
@@ -468,52 +524,118 @@ def sync_all(
     locate: Locator,
     has_pages: Callable[[Record], bool] = lambda record: True,
     copies: SyncedCopies | None = None,
+    lost: LostFiles = lambda pin: None,
+    elsewhere: Elsewhere = lambda pin: None,
 ) -> bool:
-    """If the manuscript is newer than a pin, re-match its line numbers (limn.pins.location.position.resync).
+    """If the manuscript has another time than a pin, re-match its line numbers (limn.pins.location.anchor_resync.resync).
     A re-matched pin replaces its old state in pins - written like any pin, so without the page fields of a line pin
     whose document has none (has_pages, limn.pins.pages.keep_pages); returns whether any pin changed. The pin store
     calls this under its lock before every transaction (limn.pins.store.PinStore.sync).
 
     Open line pins only (a view-only PDF's pin has no lines). The pin's file is the one locate finds (ADR-0006: a moved
     checkout is followed; outside the tree is never read); a pin whose file cannot be located or is not a file now is
-    left alone. Each file is read once per call. A located file read failure raises ManuscriptReadError;
-    the store must discard this batch rather than persist anchors inferred from empty text.
+    left alone, unless lost says what became of the file (ADR-0096): the pin goes on to the file it became when its text
+    is there, and is marked lost where it was when it is not, or when no file is certain. A pin that would be lost, or is,
+    goes where elsewhere says its text is in another file (ADR-0154), once that file as read now has it there. Each file
+    is read once per call. A located file read failure raises ManuscriptReadError; the store must discard this batch rather than persist
+    anchors inferred from empty text.
 
     copies is the run's (ADR-0064 D1): each pin gets the version of its file it was synced at, if kept, to follow
     its lines by a line diff, counted once per version (Previous); once every pin is re-matched each file read is kept as its version at its mtime -
-    after every read succeeded, so a failed call keeps nothing. A quote is weighed by the words of the file read
+    after every read succeeded, so a failed call keeps nothing. A pin lost in this call leaves the version it stood on there, and
+    a lost pin is given that version to come back by when its text does (SyncedCopies.leave). A quote is weighed by the words of the file read
     now, counted once per file per call (TokenCache keyed by the path alone: the run's shared cache is keyed by a
-    stat taken apart from this read, which could describe a newer file)."""
+    stat taken apart from this read, which could describe a newer file). A pin that a release through 0.6.0 numbered
+    past a form feed or U+2028 gets today's numbers (EarlierCount), also when its file has not changed since."""
     changed = False
-    cache: dict[Path, tuple[list[str], list[str], float, Callable[[str], TokenWeights]]] = {}
-    kept: dict[tuple[Path, float], Previous | None] = {}  # each file version a pin was synced at, diffed once
+    cache: dict[Path, tuple[list[str], NormedLines, float, Callable[[str], TokenWeights], EarlierCount]] = {}
+    kept: dict[tuple[Path, Path, float], Previous | None] = {}  # each file version a pin was synced at, diffed once
+    stood_on: dict[tuple[Path, float], Previous] = {}  # each file version lost pins stood on last, the same way
+    lost_from: dict[tuple[Path, float], tuple[Previous, set[int]]] = {}  # the versions pins are lost from in this call
+
+    def read(at: PinLocation) -> tuple[list[str], NormedLines, float, Callable[[str], TokenWeights], EarlierCount]:
+        """The file at a location, read once."""
+        if at.path not in cache:
+            ls, mtime = at.source.snapshot_checked()
+            cache[at.path] = (ls, NormedLines(ls), mtime, _weigher(ls, str(at.path)), EarlierCount(ls))
+        return cache[at.path]
+
+    def settled(pin: OpenPin, span: LineSpan, *, unasked: bool = False) -> OpenPin | None:
+        """pin where its text is in another file, None when that is not known or not so any more. unasked: only when the
+        document has left the pin's file behind."""
+        there = elsewhere(pin)
+        if there is None or (unasked and not there.left_behind):
+            return None
+        lines, _, mtime, _, _ = read(there.location)
+        lo, hi = there.text.lo, there.text.hi
+        if written(lines[lo - 1 : hi]) != there.text.text:
+            return None
+        return settle(pin, span, str(there.location.path), there.location.rel, lo, hi, lines, mtime)
+
     for i, pin in enumerate(pins):
         match pin:
             case OpenPin(core=PinCore(place=LineSpan() as span)):
                 pass
             case OpenPin() | ReviewPin() | DonePin():  # closed, or a view-only PDF's pin: no lines to re-match
                 continue
+        ahead = settled(pin, span, unasked=True)
+        if ahead is not None:
+            pins[i], changed = keep_pages(ahead, has_pages(ahead.record)), True
+            continue
         loc = locate(pin)
+        gone = lost(pin) if loc is None else None
+        if gone is not None:
+            loc = gone.now
         if loc is None:
+            unfollowed = None if gone is None else settled(pin, span) or lose_file(pin)
+            if unfollowed is not None:
+                pins[i], changed = keep_pages(unfollowed, has_pages(unfollowed.record)), True
+            if gone is not None and unfollowed is not None and unfollowed.core.stale and copies is not None:
+                text = copies.get(str(gone.was), pin.core.synced_at)
+                if text is not None and pin.core.id is not None and pin.core.synced_at is not None:
+                    copies.leave(str(gone.was), pin.core.synced_at, text, {pin.core.id})
             continue
         f = loc.path
-        if f not in cache:
-            ls, mtime = loc.source.snapshot_checked()
-            cache[f] = (ls, [norm(t) for t in ls], mtime, _weigher(ls, str(f)))
-        lines, nlines, mtime, weigh = cache[f]
+        lines, nlines, mtime, weigh, earlier = read(loc)
         prev = None
         if copies is not None and pin.core.synced_at is not None:
-            at = (f, pin.core.synced_at)
+            was = f if gone is None else gone.was
+            at = (f, was, pin.core.synced_at)
             if at not in kept:
-                copy = copies.get(str(f), pin.core.synced_at)
+                copy = copies.get(str(was), pin.core.synced_at)
                 kept[at] = None if copy is None else Previous(copy, lines)
             prev = kept[at]
-        new = resync(pin, span, lines, nlines, mtime, str(f), prev, weigh)
+        left = None
+        if copies is not None and gone is None and pin.core.stale and pin.core.id is not None:
+            left = copies.left(str(f), pin.core.id)
+        stood = None if left is None else stood_on.setdefault((f, left.mtime), Previous(left.lines, lines))
+        new = resync(
+            pin,
+            span,
+            lines,
+            nlines,
+            mtime,
+            str(f),
+            prev,
+            weigh,
+            earlier,
+            rel=loc.rel,
+            renamed=gone is not None,
+            stood=stood,
+        )
+        astray = pin.core.stale or gone is not None if new is None else new.core.stale
+        if astray:
+            new = settled(pin, span) or (new if gone is None else lose_file(pin))  # its text did not go with the file
         if new is not None:
+            now_lost = new.core.stale and not pin.core.stale and gone is None
+            if now_lost and prev is not None and pin.core.id is not None and pin.core.synced_at is not None:
+                lost_from.setdefault((f, pin.core.synced_at), (prev, set()))[1].add(pin.core.id)
             pins[i] = keep_pages(new, has_pages(new.record))
             changed = True
     if copies is not None:
-        for f, (lines, _, mtime, _) in cache.items():
+        for (f, at_mtime), (was_on, ids) in lost_from.items():
+            copies.leave(str(f), at_mtime, was_on.lines, ids)
+        for f, (lines, _, mtime, _, _) in cache.items():
             copies.put(str(f), mtime, lines)
     return changed
 

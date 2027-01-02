@@ -1,5 +1,6 @@
 """The `limn` command surface: version, serve pass-through, help, and isolated token/member commands."""
 
+import inspect
 import json
 import os
 import subprocess
@@ -8,6 +9,9 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 import pytest
+
+from limn.runtime.args import serve_parser
+from limn.runtime.startup import free_port
 
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
@@ -48,6 +52,95 @@ def test_serve_help_lists_server_options():
     for opt in ("--manuscript", "--doc", "--port", "--state-dir", "--label", "--pdfjs-dir", "--version"):
         assert opt in r.stdout
     assert r.stdout.startswith("usage: limn serve")
+
+
+def test_serve_help_says_what_every_option_does():
+    """An option printed without a word of explanation leaves its unit and its default to a guess."""
+    parser = serve_parser("Limn", "0", "figure,table")
+    assert [a.option_strings for a in parser._actions if not a.help] == []
+
+
+def test_serve_help_names_the_ports_and_the_defaults_the_server_uses():
+    """The searched ports end where free_port stops, and the three build options say the value an omitted one has."""
+    ports = inspect.signature(free_port).parameters
+    parser = serve_parser("Limn", "0", "figure,table")
+    texts = {option: a.help or "" for a in parser._actions for option in a.option_strings}
+    assert f"{ports['start'].default}-{ports['end'].default - 1}" in texts["--port"]
+    for option in ("--dpi", "--float-envs", "--build-timeout"):
+        assert f"default {parser.get_default(option[2:].replace('-', '_'))}" in texts[option]
+
+
+def test_serve_help_does_not_promise_agents_a_way_in_that_can_be_off():
+    """`curl` with no header is refused under --no-agent-loopback, --auth trusted-proxy and a non-loopback --bind."""
+    parser = serve_parser("Limn", "0", "figure,table")
+    text = next(a.help or "" for a in parser._actions if "--allow" in a.option_strings)
+    assert "always allowed" not in text
+    assert "--no-agent-loopback" in text
+
+
+def test_an_unknown_command_is_named_and_sent_to_the_overview():
+    """A mistyped command says which word was wrong and where all commands are listed, not a part of the list."""
+    r = limn("sevre", "--manuscript", ".")
+    assert (r.returncode, r.stdout) == (2, "")
+    assert r.stderr == "limn: unknown command: sevre (limn --help lists the commands)\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "said"),
+    [
+        ("version extra", "limn: unknown argument: extra"),
+        ("auto-update enabel", "limn: unknown auto-update command: enabel"),
+        ("auto-update status paper", "limn: unknown argument: paper"),
+        ("auto-update allow-viewer paper", "limn: allow-viewer needs INSTANCE, PROVIDER and LOGIN"),
+        ("token mint paper", "limn: unknown token command: mint (create, path, list or revoke)"),
+        ("token", "limn: token needs a command (create, path, list or revoke)"),
+        ("member ad paper", "limn: unknown member command: ad (add, list, remove or role)"),
+        ("doc ad paper", "limn: unknown doc command: ad (list, add, remove, build, pair, unpair or suggest)"),
+        ("doc", "limn: doc needs a command (list, add, remove, build, pair, unpair or suggest)"),
+        ("doc build paper", "limn: usage: limn doc build <name> <key> <path>"),
+        ("list extra", "limn: unknown argument: extra"),
+        ("add paper --port", "limn: --port needs a value"),
+        ("add paper --mian x", "limn: unknown argument: --mian"),
+        ("stop", "limn: a name is required"),
+        ("tailnet-setup now", "limn: usage: limn tailnet-setup"),
+    ],
+)
+def test_a_command_written_wrongly_says_what_it_takes_and_ends_with_2(tmp_path, line, said):
+    """A script tells a wrong command line (2) from a command that could not be done (1), and a person reads on stderr
+    which word was wrong. Nothing is written."""
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "PYTHONPATH": str(SRC), "LC_ALL": "C.UTF-8"}
+    r = subprocess.run(
+        [sys.executable, "-m", "limn", *line.split()], capture_output=True, text=True, timeout=60, env=env, check=False
+    )
+    assert (r.returncode, r.stdout) == (2, ""), r.stderr
+    assert r.stderr.startswith(said)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write to any folder")
+@pytest.mark.parametrize(
+    "line", ["token create --state-dir state --name a", "member add --state-dir state bob@example.com"]
+)
+def test_a_folder_that_cannot_be_written_is_named_without_a_number_of_the_system(tmp_path, line):
+    """The person reads the path and the reason, not `[Errno 13]`."""
+    (tmp_path / "state").mkdir(mode=0o500)
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "PYTHONPATH": str(SRC), "LC_ALL": "C.UTF-8"}
+    r = subprocess.run(
+        [sys.executable, "-m", "limn", *line.split()],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+        check=False,
+        cwd=tmp_path,
+    )
+    assert (r.returncode, r.stdout) == (1, "")
+    assert r.stderr.startswith("limn: ") and r.stderr.endswith(": Permission denied\n") and "Errno" not in r.stderr
+
+
+def test_the_overview_says_a_build_root_is_for_typst_too():
+    """`<build root>::<main.typ>` is accepted, so the text beside it does not say LaTeX only."""
+    assert "LaTeX only" not in limn("--help").stdout
 
 
 def test_help_shows_serve_and_instance_commands():

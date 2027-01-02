@@ -5,10 +5,10 @@ change belonged to which pin. The commit's -U0 hunks ("blocks") are attributed t
 `changes` (new-side line ranges) pick them, or - for a pin without it - the pin's own range mapped through the commit
 does. The source diff then shows only those blocks, and the comparison PDF compiles old + only those blocks.
 
-Everything here is pure (coding rule R1): bytes and records in, values out - no file, clock, git or HTTP. The git
-edge that reads a commit into FileChange values, and the comparison build, are in limn/revisions/core.py. An expected
-refusal is a returned value of the ScopeRefusal set; limn.web.errors.SCOPE_REJECTIONS is the one table that turns
-each into a status, a Korean message and an API reason.
+Everything here is pure (coding rule R1): bytes and records in, values out - no file, clock, git or HTTP. The git edge
+that reads a commit into FileChange values is limn/revisions/commit_scope.py, and the comparison build is
+limn/revisions/execution.py. An expected refusal is a returned value of the ScopeRefusal set;
+limn.web.errors.SCOPE_REJECTIONS is the one table that turns each into a status, a Korean message and an API reason.
 """
 
 import re
@@ -16,7 +16,9 @@ from collections.abc import Callable, Sequence, Set as AbstractSet
 from dataclasses import dataclass
 from typing import Literal, NamedTuple, TypeAlias, TypedDict
 
+from limn.platform.text import manuscript_text, name_among, split_lines, split_lines_with_ends, without_mark
 from limn.revisions.needs import LocatedPin
+from limn.revisions.refusal_values import PinNotInDoc
 
 SCOPE_CONTEXT = 3  # context lines around a scoped hunk, git's default
 REVISION_DIFF_MAX = 256 * 1024  # response/memory cap of a source diff. Review large changes in the repo instead.
@@ -24,14 +26,16 @@ _U0_HUNK_RE = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 
 
 def _norm(line: str) -> str:
-    """Collapse whitespace exactly as stored pin anchors do."""
-    return " ".join(line.split())
+    """Collapse whitespace and leave out a byte order mark exactly as stored pin anchors do."""
+    return " ".join(without_mark(line).split())
 
 
-def _find_line(lines: Sequence[str], needle: object, near: int) -> int | None:
-    """Return the nearest one-based exact or stable-prefix anchor match."""
-    if not isinstance(needle, str) or not needle:
+def _find_line(lines: Sequence[str], needle: str, near: int) -> int | None:
+    """Return the nearest one-based exact or stable-prefix anchor match, the needle read without the byte order mark
+    that releases through 0.8.3 stored with a file's first line."""
+    if not needle:
         return None
+    needle = without_mark(needle)
     candidates = [index for index, text in enumerate(lines) if text == needle]
     key = needle[:40] if len(needle) >= 12 else None
     if not candidates and key is not None:
@@ -39,11 +43,6 @@ def _find_line(lines: Sequence[str], needle: object, near: int) -> int | None:
     if not candidates:
         return None
     return min(candidates, key=lambda index: abs(index + 1 - near)) + 1
-
-
-@dataclass(frozen=True)
-class PinNotInDoc:
-    """The request names a pin that does not exist, or one that belongs to another document than the one asked about."""
 
 
 @dataclass(frozen=True)
@@ -196,7 +195,7 @@ def git_lines(data: bytes) -> tuple[bytes, ...]:
 def parse_u0_blocks(patch: bytes) -> list[Block]:
     """The blocks of one file's `git diff -U0` output. Only the @@ headers are read: the lines themselves come from
     the two blobs, so a missing final newline or odd bytes never have to be reconstructed from the patch."""
-    out = []
+    out: list[Block] = []
     for m in _U0_HUNK_RE.finditer(patch):
         a, c = int(m[1]), int(m[3])
         b = 1 if m[2] is None else int(m[2])
@@ -250,15 +249,18 @@ def pin_range_candidates(f: FileChange, pin: LocatedPin) -> list[Placement]:
 
 
 def _pin_lines(lines: tuple[bytes, ...]) -> tuple[list[str], Callable[[int], int]]:
-    """(texts, to_git) for one side. A pin's lines are numbered by str.splitlines() (tex_lines), git's by "\\n" only; they
-    differ after a form feed, a lone CR, U+2028 and the like. texts are the splitlines lines (what anchors match) and
-    to_git maps a 1-based splitlines line number to git's line number (identity when the two agree)."""
-    text = b"".join(lines).decode("utf-8", "replace")
-    texts = text.splitlines()
+    """(texts, to_git) for one side. A pin's lines are numbered by split_lines (tex_lines), git's by "\\n" only; they
+    differ after a lone CR. texts are the pin's lines (what anchors match) and to_git maps a 1-based line number of
+    theirs to git's line number (identity when the two agree). A manuscript of before UTF-8 is read in its own encoding,
+    as its pins were (manuscript_text)."""
+    raw = b"".join(lines)
+    text = manuscript_text(raw) or raw.decode("utf-8", "replace")
+    texts = split_lines(text)
     if len(texts) == len(lines):
         return texts, lambda n: n
-    starts, line = [], 1
-    for piece in text.splitlines(keepends=True):
+    starts: list[int] = []
+    line = 1
+    for piece in split_lines_with_ends(text):
         starts.append(line)
         line += piece.count("\n")
     return texts, lambda n: starts[min(max(n, 1), len(starts)) - 1] if starts else n
@@ -271,20 +273,24 @@ def attribute_blocks(
 
     changes are the pin's recorded new-side ranges that count on this commit (core.matching_pin_changes). If none of
     them hits a block (a wrong path, lines the commit did not touch) the pin's own range decides (pin_range_candidates;
-    pin.relative_path is its repo-relative file), and if that hits nothing either the answer is ("none", set()) and
-    the caller shows the whole commit as before."""
-    chosen = set()
+    pin.relative_path is its repo-relative file; git may spell a name composed that the disk has taken apart, and a name
+    means the commit's file limn.platform.text.name_among gives), and if that hits nothing either the answer is
+    ("none", set()) and the caller shows the whole commit as before."""
+    chosen: set[BlockId] = set()
+    named = {path for f in files for path in (f.old_path, f.new_path) if path is not None}
+    ranges = [(name_among(rel, named), lo, hi) for rel, lo, hi in changes if rel is not None]
     for fi, f in enumerate(files):
         if f.new_path is None:
             continue
-        for rel, lo, hi in changes:
+        for rel, lo, hi in ranges:
             if rel == f.new_path:
                 chosen |= {(fi, bi) for bi, b in enumerate(f.blocks) if _hits(touch_range(b.new_lo, b.new_n), lo, hi)}
     if chosen:
         return "changes", chosen
-    if pin.relative_path and pin.lo is not None and pin.hi is not None:
+    own = name_among(pin.relative_path, named) if pin.relative_path else None
+    if own is not None and pin.lo is not None and pin.hi is not None:
         for fi, f in enumerate(files):
-            if pin.relative_path not in (f.old_path, f.new_path):
+            if own not in (f.old_path, f.new_path):
                 continue
             for side, lo, hi in pin_range_candidates(f, pin):  # the first placement that meets a change wins
                 hit = {
@@ -343,8 +349,9 @@ def _hunk(f: FileChange, i: int, j: int) -> list[str]:
     end = min(
         bl[j + 1].old_lo if j + 1 < len(bl) else len(f.old), bl[j].old_lo + bl[j].old_n + SCOPE_CONTEXT, len(f.old)
     )
-    shift = sum(b.new_n - b.old_n for b in bl[:i])
-    body, oc, nc, pos = [], 0, 0, start
+    shift = bl[i].new_lo - bl[i].old_lo
+    body: list[str] = []
+    oc, nc, pos = 0, 0, start
     for b in bl[i : j + 1]:
         for ln in f.old[pos : b.old_lo]:
             body += _patch_line(" ", ln)
@@ -370,7 +377,8 @@ def scoped_patch(files: Sequence[FileChange], chosen: AbstractSet[BlockId], want
     """(unified patch text, number of places) for the blocks whose membership in chosen equals want. A place is one
     changed spot (a block); blocks of the same side within 2 x context of each other with nothing between them share
     one hunk, like git. Files without blocks (pure rename, mode change, binary) are one place on the "other" side."""
-    out, places = [], 0
+    out: list[str] = []
+    places = 0
     for fi, f in enumerate(files):
         if not f.blocks:
             if not want:
@@ -507,10 +515,12 @@ _TEXT_MODES = ("100644", "100755")
 
 
 def parse_raw_entries(raw: bytes) -> list[RawEntry]:
-    """The entries of `git diff --raw -z --abbrev=40` output. A side whose mode is not a regular file (symlink
+    """The entries of `git diff --raw -z --no-abbrev` output. A side whose mode is not a regular file (symlink
     120000, submodule 160000) makes the entry non-text. Raises ValueError or UnicodeError on output it cannot read
     (a non-UTF-8 path included); revision_changes() then shows the whole commit."""
-    tokens, out, i = raw.split(b"\0"), [], 0
+    tokens = raw.split(b"\0")
+    out: list[RawEntry] = []
+    i = 0
     while i < len(tokens):
         meta = tokens[i]
         if not meta.startswith(b":"):

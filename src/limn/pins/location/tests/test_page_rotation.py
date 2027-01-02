@@ -1,4 +1,7 @@
-"""Page rotation preserves rectangles between the physical and displayed top-left coordinate systems."""
+"""Page rotation and a page's crop box preserve rectangles between the physical and displayed top-left coordinate
+systems."""
+
+from dataclasses import replace
 
 import pytest
 from hypothesis import given, strategies as st
@@ -52,3 +55,40 @@ def test_rendered_page_is_the_pivot_for_marks_and_inverse_picks(angle, tmp_path)
     original = rendered.source_rect(x * width, y * height, (x + w) * width, (y + h) * height)
     left, top, span, depth = upright
     assert original == pytest.approx((left * size[0], top * size[1], (left + span) * size[0], (top + depth) * size[1]))
+
+
+@pytest.mark.parametrize(("angle", "cut"), [(0, (30, 80)), (90, (15, 30)), (180, (20, 15)), (270, (80, 20))])
+def test_a_crop_box_moves_the_displayed_page_and_not_the_manuscript_under_it(angle, cut, tmp_path, monkeypatch):
+    """The same drag on the page cropped by another width on every side, and on the whole page, has one source. That
+    holds in the paper and in a body pdflscape turned, and what is cut off is counted from the displayed left and top."""
+    pdf = tmp_path / "page.pdf"
+    pdf.write_bytes(b"%PDF-1.5")
+    monkeypatch.setattr(source, "synctex_edit", lambda *_: None)
+    cache = source.PageGeometryCache()
+    report = f"Page    1 rot:   {angle}\nPage    1 MediaBox: 10 20 410 520\nPage    1 CropBox: 40 35 390 440\n"
+    cache.remember(pdf, report.encode())
+    geometry = cache.read(pdf)
+    assert geometry is not None
+    cropped, whole = geometry(1), TurnedPage(PageFrame(400, 500, angle))
+    assert cropped is not None
+    assert cropped.cut == cut
+    left, top = cut
+    drags = [(x, y, x + 40, y + 12) for x in range(0, 330, 30) for y in range(0, 330, 30)]
+    body = (100.0, 120.0, 300.0, 200.0)
+    for turned in (None, body) if angle == 90 else (None,):
+        cropped, whole = replace(cropped, body=turned), replace(whole, body=turned)
+        sources = [cropped.source_rect(*drag) for drag in drags]
+        assert sources == [whole.source_rect(x0 + left, y0 + top, x1 + left, y1 + top) for x0, y0, x1, y1 in drags]
+        # A line of the turned body is level again; one of the paper stands upright on the displayed page.
+        level = [x1 - x0 > y1 - y0 for x0, y0, x1, y1 in sources]
+        assert any(level) == (turned is not None or angle in (0, 180))
+        assert not all(level) or angle in (0, 180)
+
+
+def test_a_page_whose_crop_box_is_its_whole_paper_needs_no_geometry(tmp_path):
+    """An ordinary upright PDF starts no further tool: pdfinfo prints the CropBox of every page, cropped or not."""
+    pdf = tmp_path / "page.pdf"
+    pdf.write_bytes(b"%PDF-1.5")
+    cache = source.PageGeometryCache()
+    cache.remember(pdf, b"Page    1 rot:   0\nPage    1 MediaBox: 0 0 400 500\nPage    1 CropBox: 0 0 400 500\n")
+    assert cache.read(pdf) is None

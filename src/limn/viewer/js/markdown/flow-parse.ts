@@ -1,7 +1,9 @@
 /** Manage the document parse worker, validate its replies and expire superseded jobs. */
+import { at } from '../platform/base.ts';
 import { isRecord } from '../platform/tables.ts';
 import { MARKDOWN_LIMIT } from '../app/rules-tables.ts';
 import { MARKDOWN_LIMITS } from './state.ts';
+import { API_WAIT } from '../platform/api.ts';
 
 let MARKDOWN_WORKER: Worker | null = null;
 let MARKDOWN_JOB: MarkdownParseJob | null = null;
@@ -9,7 +11,9 @@ let MARKDOWN_SEQUENCE = 0;
 // ---------------- The parse worker
 // A markdown-it token as the parse worker sends it (md-parse.mjs plain: a Token's own fields, as plain data - its
 // prototype does not survive postMessage), its inline children alike. An attribute's value is a string, but an ordered
-// list's start, which markdown-it keeps as the number its first marker has.
+// list's start, which markdown-it keeps as the number its first marker has. ends: how many line ends of the source an
+// inline child took in that no softbreak stands for; cuts: where in its content they were, for a code span and a raw HTML
+// tag (-1: before its first character) - both absent when there is none.
 interface MarkdownToken {
   type: string;
   tag: string;
@@ -21,6 +25,8 @@ interface MarkdownToken {
   level: number;
   markup: string;
   attrs: [string, string | number][] | null;
+  ends?: number;
+  cuts?: number[];
   children: MarkdownToken[] | null;
 }
 // What the page asks the worker (md-parse.mjs onmessage): the source and the limits it parses within.
@@ -47,7 +53,7 @@ interface MarkdownParseJob {
 // Whether a value is a token as the worker sends it (plain), its children too. Pure.
 function isMarkdownToken(value: unknown): value is MarkdownToken {
   if (!isRecord(value)) return false;
-  const { map, attrs, children } = value;
+  const { map, attrs, children, ends, cuts } = value;
   return (
     typeof value.type === 'string' &&
     typeof value.tag === 'string' &&
@@ -67,7 +73,9 @@ function isMarkdownToken(value: unknown): value is MarkdownToken {
             typeof attribute[0] === 'string' &&
             (typeof attribute[1] === 'string' || typeof attribute[1] === 'number'),
         ))) &&
-    (children === null || (Array.isArray(children) && children.every(isMarkdownToken)))
+    (children === null || (Array.isArray(children) && children.every(isMarkdownToken))) &&
+    (ends === undefined || typeof ends === 'number') &&
+    (cuts === undefined || (Array.isArray(cuts) && cuts.every((cut) => typeof cut === 'number')))
   );
 }
 // The worker's message as its answer (md-parse.mjs postMessage), or null for a message of no known form. Pure.
@@ -86,20 +94,47 @@ function jobAnswer(job: MarkdownParseJob, value: unknown): MarkdownParse | null 
   if (!isRecord(value) || value.id !== job.id) return null;
   return markdownParseAnswer(value) || { ok: false, limit: MARKDOWN_LIMIT.ERROR };
 }
+// The parse workers whose code has arrived (md-parse.mjs, {ready:true}).
+const READY_WORKERS = new WeakSet<Worker>();
+// The timer that ends a parse on worker, through stop: MARKDOWN_LIMITS.ms once the worker can parse. One that was just
+// started fetches its code first, and until that is here the parse waits as any read of this server does
+// (API_WAIT.READ): a slow connection, or a busy machine, is no document too hard to parse.
+function parseTimer(worker: Worker, stop: (answer: { ok: false; limit: string }) => void) {
+  return READY_WORKERS.has(worker)
+    ? setTimeout(() => stop({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms)
+    : setTimeout(() => stop({ ok: false, limit: MARKDOWN_LIMIT.LOAD }), API_WAIT.READ);
+}
+// Takes the worker's word that it can parse now, and gives the job waiting on it, if any, its time from here. false for
+// any other message.
+function noteWorkerReady(
+  worker: Worker,
+  value: unknown,
+  job: MarkdownParseJob | null,
+  stop: (answer: { ok: false; limit: string }) => void,
+) {
+  if (!isRecord(value) || value.ready !== true) return false;
+  READY_WORKERS.add(worker);
+  if (job) {
+    clearTimeout(job.t);
+    job.t = parseTimer(worker, stop);
+  }
+  return true;
+}
 // Parses text in the worker within MARKDOWN_LIMITS -> {ok:true,tokens} or {ok:false,limit} (MARKDOWN_LIMIT), or null
-// when a newer parse took the worker over. The worker is started the first time and kept; one that runs past
-// MARKDOWN_LIMITS.ms, fails to load or is taken over is stopped (terminate) and a new one starts next time.
+// when a newer parse took the worker over. The worker is started the first time and kept; one that runs out of time
+// (parseTimer), fails to load or is taken over is stopped (terminate) and a new one starts next time.
 function parseMarkdown(text: string): Promise<MarkdownParse | null> {
   stopMarkdownParse(null);
   return new Promise((resolve) => {
     let worker = MARKDOWN_WORKER;
     try {
       if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        MARKDOWN_WORKER = worker;
+        const started = new Worker(at('/md-parse.mjs'), { type: 'module' });
+        worker = MARKDOWN_WORKER = started;
         worker.onmessage = (message: MessageEvent<unknown>) => {
-          const job = MARKDOWN_JOB,
-            answer = job && jobAnswer(job, message.data);
+          const job = MARKDOWN_JOB;
+          if (noteWorkerReady(started, message.data, job, stopMarkdownParse)) return;
+          const answer = job && jobAnswer(job, message.data);
           if (!job || !answer) return;
           clearTimeout(job.t);
           MARKDOWN_JOB = null;
@@ -118,7 +153,7 @@ function parseMarkdown(text: string): Promise<MarkdownParse | null> {
     MARKDOWN_JOB = {
       id,
       resolve,
-      t: setTimeout(() => stopMarkdownParse({ ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
+      t: parseTimer(worker, stopMarkdownParse),
     };
     const question: MarkdownParseQuestion = {
       id,
@@ -146,5 +181,5 @@ function advanceMarkdownSequence() {
   return ++MARKDOWN_SEQUENCE;
 }
 
-export { parseMarkdown, jobAnswer, advanceMarkdownSequence };
+export { MARKDOWN_JOB, parseMarkdown, jobAnswer, parseTimer, noteWorkerReady, advanceMarkdownSequence };
 export type { MarkdownParseJob, MarkdownToken, MarkdownParse, MarkdownParseQuestion };

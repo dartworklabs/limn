@@ -40,8 +40,8 @@ from limn.pins.editing import input as editing_input
 from limn.pins.location import http as location_http
 from limn.pins.model import parse_pin
 from limn.pins.record import Broken
-from limn.pins.store import KeptLines, PinLines, find_pin, line_value
-from limn.revisions import core as revisions
+from limn.pins.store import KeptLines, PinLines, line_value
+from limn.revisions import comparison_spec
 from limn.runtime import config
 from limn.runtime.config import AccessOptions, RunConfig
 from limn.security.access import LOCAL_ACTOR
@@ -104,6 +104,7 @@ VIEWER_CLOSED_SETS = {
 }
 
 
+@functools.cache
 def extract_js_fn(name: str) -> str:
     """The served page's top-level 'function NAME(...){...}' (with its 'async', if any), exactly as written, preceded by
     the closed-set tables it names (PIN_STATE, LOCAL_LOGIN, ... from CLOSED_SET_MODULES) as `var` declarations.
@@ -112,9 +113,37 @@ def extract_js_fn(name: str) -> str:
     test pasted. The declaration is found by tokens (helpers_js), so braces, quotes and '//' inside strings, regexes
     and comments never cut it short; a name that no script declares at the top level, or declares twice, raises. The
     tables come along because a pulled function reads them from the page's shared scope, which a node harness lacks.
+    So do the questions about HWP and Word documents it asks (_paragraph_prelude) and the addresses and storage names of
+    the base path (_base_prelude).
     """
-    fn = helpers_js.function_source(HTML, name)
-    return helpers_js.closed_set_prelude(VIEWER_CLOSED_SETS, fn) + helpers_js.setter_prelude(HTML, fn) + fn
+    fn = _paragraph_prelude(name, helpers_js.function_source(HTML, name))
+    prelude = helpers_js.closed_set_prelude(VIEWER_CLOSED_SETS, fn) + helpers_js.setter_prelude(HTML, fn)
+    return prelude + _base_prelude(name, fn) + fn
+
+
+# What the viewer asks about its base path: js/platform/base.ts, the preferences every paper shares (prefs.ts) and a
+# card's button that is there with a base alone (pins/view-cards.ts).
+BASE_FUNCTIONS = ("at", "own", "sharedPrefs", "agentButton")
+
+
+def _base_prelude(name: str, source: str) -> str:
+    """The page's own BASE_FUNCTIONS that a pulled function asks, on a viewer at its origin's root: a harness has no page
+    whose <html> could name another base path."""
+    asked = [x for x in BASE_FUNCTIONS if x != name and re.search(r"(?<![.\w])%s\(" % x, source)]
+    base = "var BASE='';\n" if asked or re.search(r"\bBASE\b", source) else ""
+    return base + "".join(helpers_js.function_source(HTML, x) + "\n" for x in asked)
+
+
+def _paragraph_prelude(name: str, source: str) -> str:
+    """The source of the pulled function `name`, after the page's own hasChangesView and numbersParagraphs
+    (js/app/state.ts) when it asks them. paragraphWords stands in as on a document with line numbers: the words of the
+    others are read in the browser (test_paragraph_documents_browser.py)."""
+    for asked in ("hasChangesView", "numbersParagraphs"):
+        if asked != name and re.search(r"\b%s\(" % asked, source):
+            source = helpers_js.function_source(HTML, asked) + "\n" + source
+    if name != "paragraphWords" and re.search(r"\bparagraphWords\(", source):
+        source = "function paragraphWords(text){return text;}\n" + source
+    return source
 
 
 # Stand-ins for the hooks of the viewer's update messages (js/documents/flow-updates.ts; platform/notices.ts groupNote and the gathering) for a node
@@ -129,11 +158,12 @@ JS_API_WAIT = "var API_WAIT={POLL:8000,READ:8000,PICK:8000,SAVE:10000,SEND:30000
 JS_UPDATE_STUBS = (
     JS_API_WAIT
     + r"""
-var LIGHT_OK_AT=0,AWAY_MS=120000,DIGEST_TAIL_MS=0,DIGEST=null;
+var LIGHT_OK_AT=0,AWAY_MS=120000,DIGEST_TAIL_MS=0,DIGEST=null,LIVE_FOR_MS=120000,liveUntil=-Infinity;
+function stopBuildTimer(){} function pollBuildIn(){} function buildPollGap(){return 1000;}
 function digestBegin(){} function digestSoon(){} function awayTitle(){return '';} function checkVersion(){}
-function drawStatus(){} function versionDue(){return false;} function expectUpdate(){} function countPinMove(){return false;} function noteNewPins(){}
-var PAIR_PINS_STALE=false; function markPairPins(stale){PAIR_PINS_STALE=stale;} function retryLag(){}
-function refreshPair(){} function checkDocUpdate(){} function compareRedrawnSource(){} function tintChangedLines(){} function seenStore(){return {};} function visitedBefore(){return false;} function checkDocsSeen(){} function offerUnsentReplies(){} var LIST_READERS=[];
+function drawStatus(){} function announce(){} function versionDue(){return false;} function expectUpdate(){} function countPinMove(){return false;} function noteNewPins(){}
+var PAIR_PINS_STALE=false; function markPairPins(stale){PAIR_PINS_STALE=stale;} function retryLag(){} function readUnreadLines(){}
+function refreshPair(){} function checkDocUpdate(){} function compareRedrawnSource(){} function tintChangedLines(){} function seenStore(){return {};} function visitedBefore(){return false;} function checkDocsSeen(){} function offerUnsentReplies(){} function dropLeftLayer(){} var LIST_READERS=[];
 function groupNote(group,data,view){const v=view(data); return lineNote(v.msg,v.kind,v.act,v.o);} function newsWithout(){return ()=>null;}
 """
 )
@@ -164,6 +194,23 @@ def js_const(name: str) -> str:
     return helpers_js.declaration_source(HTML, name)
 
 
+def js_patience() -> str:
+    """What the page measures a standing answer with (js/platform/api.ts patience and readBody)."""
+    declared = [js_const(name) for name in ("heardAt", "WAITS_BEHIND_OTHERS", "AHEAD_BYTES")]
+    return "\n".join(declared + [extract_js_fn(name) for name in ("hearFile", "patience", "readBody")])
+
+
+def js_request_api() -> str:
+    """The page's requestApi (js/platform/api.ts) with js_patience(), for a harness that runs api() against its own
+    fetch."""
+    return js_patience() + "\n" + extract_js_fn("requestApi")
+
+
+def js_load_pins() -> str:
+    """The page's loadPins (js/pins/flow-list.ts) with the reads it keeps count of."""
+    return "\n".join([js_const("LIST_READS"), extract_js_fn("readPins"), extract_js_fn("loadPins")])
+
+
 # A seam (docs/handbook/viewer.md §모듈 경계) - one a lower module calls the features above it through: `let STORE: Kind |
 # null = null;`, `function setKind(x: Kind)` that stores x, and the accessor `function kind(): Kind` that returns it or
 # throws; or a list of handlers: `const STORE: Kind[] = [];`, `function onKind(x: Kind)` that adds x, and the accessor
@@ -185,11 +232,12 @@ class Seam:
     listed: bool = False
 
 
-def viewer_seams() -> list[Seam]:
+@functools.lru_cache(maxsize=1)
+def viewer_seams() -> tuple[Seam, ...]:
     """Every seam the viewer's modules declare (all but the entry point, which registers them), read from their source
     by the shapes above (a registration function taking one argument of an interface type declared in the same module,
-    and the accessor answering that interface, or a list of it)."""
-    out = []
+    and the accessor answering that interface, or a list of it). The modules are read once a process."""
+    out: list[Seam] = []
     js = VIEWER / "js"
     for path in sorted(js.rglob("*.ts")):
         if path == js / "main.ts":
@@ -204,7 +252,7 @@ def viewer_seams() -> list[Seam]:
                 accessor = re.search(r"^function (\w+)\(\): %s \{" % answer, src, re.M)
                 assert accessor, "%s: %s has no accessor" % (path.name, setter)
                 out.append(Seam(path.relative_to(js).as_posix(), setter, interface, store, accessor.group(1), listed))
-    return out
+    return tuple(out)
 
 
 def platform_seams() -> list[Seam]:
@@ -236,6 +284,7 @@ def js_registrations(setter: str) -> list[str]:
     return out
 
 
+@functools.cache
 def js_seam_wired(setter: str, late: bool = False) -> str:
     """js_seam(setter) followed by js/main.ts's own registration of it (each, in order, for a list of handlers), as
     served. With late, each member named by a bare function name calls that name when it is called, not when it is
@@ -251,6 +300,7 @@ def js_seam_wired(setter: str, late: bool = False) -> str:
     return js_seam(setter) + "\n" + "\n".join(c + ";" for c in calls)
 
 
+@functools.cache
 def js_seams_wired(module: str) -> str:
     """js_seam_wired(setter, late=True) for every seam of one module (`documents/state-seams.ts`), for a harness that
     runs functions calling several of them and defines, under the names js/main.ts registers, only the stand-ins the
@@ -268,6 +318,7 @@ def js_case_block(label: str) -> str:
     return helpers_js.case_block(HTML, label)
 
 
+@functools.cache
 def js_call(head: str) -> str:
     """The page's first call expression that begins with head (`L.addEventListener('wheel'`), whole and as written
     (helpers_js.call_source)."""
@@ -320,8 +371,11 @@ def js_source_diff() -> str:
             extract_js_fn(name)
             for name in (
                 "commonSubsequence",
+                "unquotedPath",
                 "patchFileName",
                 "revisionFiles",
+                "wordsSharedOnce",
+                "wordsAlone",
                 "changedWords",
                 "markedDiffLine",
                 "diffLine",
@@ -391,6 +445,7 @@ def js_thread() -> str:
     )
 
 
+@functools.cache
 def js_i18n(lang: str = "ko") -> str:
     """The viewer's message functions translate()/translateTemplate()/translateMessage()/errText() with the language fixed - pulled functions call
     them for every UI string and API error, so a node harness needs them. Korean (the source) unless lang='en'."""
@@ -400,6 +455,9 @@ def js_i18n(lang: str = "ko") -> str:
             extract_js_fn("translate"),
             extract_js_fn("translateTemplate"),
             extract_js_fn("translateMessage"),
+            js_const("SERVER_LINES"),
+            extract_js_fn("templatePattern"),
+            extract_js_fn("serverLines"),
             extract_js_fn("errText"),
         ]
     )
@@ -646,10 +704,11 @@ def pick(d: dict, mod=None, doc=None):
 
 
 def revision_spec(commit: str, pin: int | None = None, mod=None, doc=None):
-    """What a comparison request of document doc (default the first) compares (limn.revisions.core.revision_spec with the
+    """What a comparison request of document doc (default the first) compares (limn.revisions.comparison_spec.revision_spec with
+    the
     server copy's context), or its refusal value."""
     mod = (mod or ps).APP
-    return revisions.revision_spec(doc or mod.docs[0], commit, pin, mod.revision_context())
+    return comparison_spec.revision_spec(doc or mod.docs[0], commit, pin, mod.revision_context())
 
 
 def record_of(outcome) -> dict:
@@ -733,6 +792,11 @@ def forget_kept_lines(mod=None) -> None:
     been reported for: for a test that changed or planted a kept value on purpose and has made its assertions."""
     environment = (mod or ps).APP.assembly.environment
     environment.RT = audited_runtime(dataclasses.replace(environment.RT, pin_lines=PinLines()))
+
+
+def find_pin(rows: list, pid: int) -> dict | None:
+    """The first record whose id is pid, or None: the row itself, so a test can change it in place."""
+    return next((r for r in rows if r.get("id") == pid), None)
 
 
 def find_record(parsed, pid: int) -> dict | None:

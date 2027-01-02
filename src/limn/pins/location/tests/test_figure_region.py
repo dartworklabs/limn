@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from limn.administration import serve_documents as startup_documents
-from limn.builds import artifacts as limn_build
+from limn.builds import published_maps
 from limn.pins.location import source as pick_source
 from limn.platform import files as files
 
@@ -51,7 +51,7 @@ class FigureRegionPick(Base):
         d.mkdir(parents=True)
         (d / "page-1.png").write_bytes(blank_png(200, 200))
         (d / self.fig.pdf_name).write_bytes(MINI_PDF)
-        (d / limn_build.FIGMAP_NAME).write_bytes(map_bytes(m))
+        (d / published_maps.FIGMAP_NAME).write_bytes(map_bytes(m))
         files.atomic_write(self.fig.dir / "pages.cur", name)
         return d
 
@@ -88,7 +88,7 @@ class FigureRegionPick(Base):
     def test_a_map_copy_that_is_missing_or_names_a_pdf_outside_names_the_map_file(self):
         """Without a loadable map, or with one whose pdf escapes the document folder, the region names the map file -
         never a path outside (docs/handbook/code-style-roadmap.md §R10)."""
-        copy = self.pdir / limn_build.FIGMAP_NAME
+        copy = self.pdir / published_maps.FIGMAP_NAME
         for m in (None, figure_map(MINI_PDF, "../../../outside.pdf")):
             with self.subTest(pdf=m and m["pdf"]):
                 copy.unlink(missing_ok=True)

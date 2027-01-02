@@ -26,7 +26,6 @@ name = "doc-tools"
 
 [[repo]]
 name = "figma"
-exclude = ["figma-code-push", "figma-deck", "figma-figure", "figma-plot"]
 
 [[repo]]
 name = "skills"

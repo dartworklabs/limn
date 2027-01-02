@@ -57,7 +57,9 @@ body.split-stack #pdf-center{grid-column:3;grid-row:1}
 body.split-stack .split-divider{grid-column:3;grid-row:2;height:var(--control-h-md)}
 @media (pointer:coarse){body.split-stack .split-divider{height:var(--hit)}}
 body.split-stack #split-grip{height:6px;margin:auto 0;cursor:row-resize}
-body:has(#split-grip[aria-orientation=horizontal]) :is(#split-swap,#split-open,#btn-split,#m-split) .ic{transform:rotate(90deg)}
+/* The swap and launch buttons point the way the panes stand, or would stand (split/view.ts applyOrientation). The way is written on body: asked
+   of it with :has(), every change anywhere in the page restyles every button and pin badge in it. */
+body[data-split-way=stack] :is(#split-swap,#split-open,#btn-split,#m-split) .ic{transform:rotate(90deg)}
 body.split-stack #split{grid-column:3;grid-row:3}
 /* The head: the document chooser, a PDF's page, zoom and search, and the close - on the strip's height and
    ground, so the two panes' heads stand on one line side by side. */

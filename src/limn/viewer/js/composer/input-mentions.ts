@@ -57,7 +57,9 @@ function mentionQuery(field: HTMLTextAreaElement) {
   return match ? { start: pos - match[2].length - 1, q: match[2] } : null;
 }
 function mentionMatches(query: string, people: PersonSeen[], meLogin: string | null) {
-  query = String(query || '').toLowerCase();
+  query = String(query || '')
+    .normalize('NFC')
+    .toLowerCase();
   const rows = people
     .filter((person) => person.login !== meLogin)
     .map((person) => {
@@ -196,11 +198,25 @@ function mentionBadSettled(bad: string[], text: string, typing: { start: number;
   if (!typing) return bad;
   const typed = typing.q,
     before = String(text || '').slice(0, typing.start);
-  return bad.filter((badWord) => badWord !== typed || before.includes('@' + typed));
+  return bad.filter((badWord) => badWord !== typed.normalize('NFC') || before.includes('@' + typed));
 }
 function mentionClose() {
+  if (MENTION.ta) mentionPoint(MENTION.ta, null);
   MENTION.ta = null;
   $('#mention-pop').hidden = true;
+}
+// Says in the field, which keeps the focus, that a list of people is open for it and which row is chosen (null: no list;
+// -1: a list of nobody). A screen reader reads the row the field points at each time the arrow keys move it.
+function mentionPoint(field: HTMLTextAreaElement, chosen: number | null) {
+  const open = chosen !== null;
+  for (const [name, value] of [
+    ['aria-autocomplete', open && 'list'],
+    ['aria-controls', open && 'mention-pop'],
+    ['aria-activedescendant', open && chosen >= 0 && 'mention-' + chosen],
+  ] as const) {
+    if (value) field.setAttribute(name, value);
+    else field.removeAttribute(name);
+  }
 }
 // The line below the input field: who will be notified on save (resolved @names) and any '@word' that won't resolve
 // ('not a registered person'). Since text can't be colored inside a textarea, this is previewed here instead - so it's
@@ -219,16 +235,19 @@ function mentionResolve(
   people: PersonSeen[],
   byHint: boolean,
 ): { hit: string[]; bad: string[] } {
-  text = String(text || '');
+  // Letters composed, as the server reads the text and gives the names: a tag may be pasted decomposed (macOS).
+  text = String(text || '').normalize('NFC');
   const tokens = mentionTokens(people),
     order = [...hints],
-    hinted = new Set(order);
+    hinted = new Set(order),
+    // What one tag can need: the longest candidate and the character after it.
+    reach = Math.max(0, ...tokens.map((token) => token.t.length)) + 1;
   const hit: string[] = [],
-    bad: string[] = [],
-    low = text.toLowerCase();
+    bad: string[] = [];
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== '@' || mentionAfterWord(text, i)) continue;
-    const rest = low.slice(i + 1);
+    // Cut first: a letter can lower-case to two, which would shift every index after it.
+    const rest = text.slice(i + 1, i + 1 + reach).toLowerCase();
     let got: string[] | null = null;
     for (const token of tokens) {
       if (!rest.startsWith(token.t)) continue;
@@ -492,6 +511,7 @@ function mentionUpdate(field: HTMLTextAreaElement) {
     return;
   }
   const me = META && META.me && META.me.login;
+  if (MENTION.ta && MENTION.ta !== field) mentionPoint(MENTION.ta, null);
   MENTION.ta = field;
   MENTION.start = query.start;
   MENTION.q = query.q;
@@ -511,12 +531,13 @@ function mentionUpdate(field: HTMLTextAreaElement) {
           (
             person,
             index,
-          ) => html`<button type="button" role="option" aria-selected="${index === MENTION.sel}" data-act="mention-pick" data-i="${index}">\
+          ) => html`<button type="button" id="mention-${index}" role="option" aria-selected="${index === MENTION.sel}" data-act="mention-pick" data-i="${index}">\
 ${avatar(person)}<span>${person.name}</span><span class="ml">${person.login}</span></button>`,
         )}`
       : html`<div class="dim">${none}</div>`,
   );
   pop.hidden = false;
+  mentionPoint(field, MENTION.items.length ? MENTION.sel : -1);
   mentionPlace();
 }
 // Puts the open @-list by its field (mentionTop; the note popover's field: mentionRoom, which may cut the list, keeping

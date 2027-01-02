@@ -3,16 +3,34 @@
 import json
 import math
 import re
-from collections.abc import Iterable, Mapping
-from typing import Any
+from collections.abc import Callable, Iterable, Mapping
 from urllib.parse import parse_qsl
 
+from limn.platform.json_parse import is_list, is_object
 from limn.web.errors import InputRejected
 
+# A request's header block: fields, each `name:value` and the lines that continue it (a leading space or tab), then the
+# empty line. A line ends in CRLF or LF, and a CR anywhere else is no part of one.
+_HEADER_BLOCK = re.compile(rb"(?:[!-9;-~]+:[^\r\n]*\r?\n(?:[ \t][^\r\n]*\r?\n)*)*\r?\n")
 
-def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+
+def header_block(raw: bytes) -> bool:
+    """Whether raw, the bytes from the request line's end through the header block's, is a whole header block.
+
+    The header parser is a mail parser and repairs what it is given: it stops at a line without a name or a colon and at
+    a lone CR it takes for the empty line, and it drops a first line that continues nothing, a line that starts with
+    `From ` or a colon. It reads a block cut off by the end of the connection as a complete one. Each hides headers the
+    client sent without a common sign on the result, so the bytes are what has to be recognized. In a block this accepts
+    the parser returns every line."""
+    return _HEADER_BLOCK.fullmatch(raw) is not None
+
+
+_loads: Callable[..., object] = json.loads
+
+
+def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     """Build one JSON object, rejecting repeated decoded keys at any nesting depth."""
-    result: dict[str, Any] = {}
+    result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
             raise ValueError("duplicate JSON key")
@@ -20,7 +38,7 @@ def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _constant(value: str) -> None:
+def _constant(_name: str) -> None:
     """Reject Python's nonstandard NaN and infinity JSON extensions."""
     raise ValueError("non-JSON numeric constant")
 
@@ -37,25 +55,25 @@ def _unicode_scalars(value: object) -> None:
     """Require every decoded string, including keys, to encode as valid UTF-8."""
     if isinstance(value, str):
         value.encode("utf-8")
-    elif isinstance(value, dict):
+    elif is_object(value):
         for key, item in value.items():
             _unicode_scalars(key)
             _unicode_scalars(item)
-    elif isinstance(value, list):
+    elif is_list(value):
         for item in value:
             _unicode_scalars(item)
 
 
-def json_object(raw: bytes) -> dict[str, Any] | InputRejected:
+def json_object(raw: bytes) -> dict[str, object] | InputRejected:
     """Decode an object without duplicate keys or non-JSON constants; empty input is {}."""
     if not raw.strip():
         return {}
     try:
-        value = json.loads(raw, object_pairs_hook=_object, parse_constant=_constant, parse_float=_finite_float)
+        value = _loads(raw, object_pairs_hook=_object, parse_constant=_constant, parse_float=_finite_float)
         _unicode_scalars(value)
     except (ValueError, RecursionError):
         return InputRejected("본문이 올바른 JSON 이 아닙니다.", "bad_json")
-    if not isinstance(value, dict):
+    if not is_object(value):
         return InputRejected("본문은 JSON 객체여야 합니다.", "bad_json")
     return value
 

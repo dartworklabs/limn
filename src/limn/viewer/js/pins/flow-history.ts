@@ -29,7 +29,7 @@ async function followRewrites(pin: Pin, rows: RevisionRow[], base: RevisionRow, 
     const { data } = await api('GET /api/revision-diff', {
       query: withDocQuery('?commit=' + encodeURIComponent(step.id), pdoc(pin)),
       silent: true,
-      wait: remaining,
+      within: remaining,
     });
     if (!current() || data.truncated !== false || data.id !== step.id || data.base || data.diff.length > 524288)
       return null;
@@ -43,7 +43,11 @@ async function followRewrites(pin: Pin, rows: RevisionRow[], base: RevisionRow, 
 async function readHistory(pin: Pin, current: () => boolean) {
   const doc = pdoc(pin);
   if (API_OUT || !pin.file || !pin.lo || !pin.hi || !pinHasComparison(pin) || doc !== DOC || !current()) return null;
-  const { data } = await api('GET /api/revisions', { query: withDocQuery('?limit=50', doc), silent: true, wait: 2500 });
+  const { data } = await api('GET /api/revisions', {
+    query: withDocQuery('?limit=50', doc),
+    silent: true,
+    within: 2500,
+  });
   if (!current()) return null;
   const rows = data.revisions || [];
   const head = rows[0],
@@ -57,7 +61,7 @@ async function readHistory(pin: Pin, current: () => boolean) {
       doc,
     ),
     silent: true,
-    wait: 3000,
+    within: 3000,
   });
   if (
     !current() ||
@@ -77,10 +81,12 @@ async function readHistory(pin: Pin, current: () => boolean) {
   }
   const folder = track.path.slice(0, track.path.lastIndexOf('/') + 1);
   for (const file of patch.files || []) {
-    if (!file.old_path) continue;
-    track.renames.set(file.old_path, file.path);
-    if (folder && file.old_path.startsWith(folder) && file.path.startsWith(folder))
-      track.renames.set(file.old_path.slice(folder.length), file.path.slice(folder.length));
+    if (!file.old_path?.startsWith(track.root) || !file.path.startsWith(track.root)) continue;
+    const from = file.old_path.slice(track.root.length),
+      to = file.path.slice(track.root.length);
+    track.renames.set(from, to);
+    if (folder && from.startsWith(folder) && to.startsWith(folder))
+      track.renames.set(from.slice(folder.length), to.slice(folder.length));
   }
   // The range diff can consist entirely of earlier insertions. The close itself
   // can still identify the block by its label, even if two wrappers are identical.
@@ -95,7 +101,7 @@ async function readHistory(pin: Pin, current: () => boolean) {
       const { data: close } = await api('GET /api/revision-diff', {
         query: withDocQuery('?commit=' + encodeURIComponent(base.id), doc),
         silent: true,
-        wait: 1800,
+        within: 1800,
       });
       if (!current()) return null;
       if (close.id === base.id && !close.base && close.truncated === false) {
@@ -117,7 +123,7 @@ async function readHistory(pin: Pin, current: () => boolean) {
   if (
     track.path !== pin.rel_path &&
     pin.rel_path &&
-    !patch.files?.some((file) => file.old_path === pin.rel_path && file.path === track.path)
+    !patch.files?.some((file) => file.old_path === track.root + pin.rel_path && file.path === track.root + track.path)
   )
     return null;
   if (

@@ -71,7 +71,7 @@ class MermaidWorker(BrowserBase):
                 """([path,code]) => new Promise((resolve,reject) => {
                     const worker = new Worker(path, {type:'module'});
                     const timer = setTimeout(() => {worker.terminate(); reject(Error('timeout'));}, 5000);
-                    worker.onmessage = ({data}) => {clearTimeout(timer); resolve(data);};
+                    worker.onmessage = ({data}) => {if (data.ready) return; clearTimeout(timer); resolve(data);};
                     worker.onerror = e => {clearTimeout(timer); reject(Error(e.message));};
                     worker.postMessage({code});
                 })""",

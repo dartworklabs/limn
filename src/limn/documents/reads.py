@@ -17,10 +17,11 @@ are the agent contract; a change here must keep every body byte-identical.
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from limn.documents.needs import BuildFacts
 from limn.documents.outline import toc_labels
+from limn.platform.values import is_num
 from limn.runtime.documents import Doc
 
 
@@ -65,6 +66,16 @@ def doc_brief(D: Doc, state_dir: Path, builds: BuildFacts, pair_of: PairOf = no_
     return with_pair(builds.summary(D, state_dir, 150).brief, D.key, pair_of)
 
 
+class DocsAnswer(TypedDict):
+    """GET /api/docs: an entry for each document, the key of the default one, whether there are several, and how many
+    open pins belong to a document that is served no more."""
+
+    docs: list[dict[str, object]]
+    default: str
+    multi: bool
+    other_open: int
+
+
 def docs_payload(
     docs: Sequence[Doc],
     open_counts: Mapping[str, int],
@@ -72,7 +83,7 @@ def docs_payload(
     state_dir: Path,
     builds: BuildFacts,
     pair_of: PairOf = no_pair,
-) -> dict[str, Any]:
+) -> DocsAnswer:
     """GET /api/docs: every document of docs (the first is the default) with its open-pin count, from the pin records
     rows as read (doc_of says which document a record belongs to). Open pins of a key no document serves any more are
     counted in other_open. A document of a translation pair carries its `pair` before n_open (doc_brief)."""
@@ -86,15 +97,15 @@ def docs_payload(
 
 def meta(
     D: Doc,
-    actor: Mapping[str, Any],
+    actor: Mapping[str, str],
     settings: MetaSettings,
     docs: Sequence[Doc],
-    sync: Mapping[str, Any],
+    sync: Mapping[str, object],
     now: float,
     builds: BuildFacts,
     pin_revision: str = "0",
     pair_of: PairOf = no_pair,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """GET /api/meta for document D without the pin counts - exactly the light poll's body: its pages (sized at
     settings.dpi), build markers, staleness (only for a document built from source), the build in progress and the
     last finished one, the instance settings, who is asking (actor), the --git-pull status (sync) and the capability
@@ -112,7 +123,7 @@ def meta(
     facts = built.meta
     sm = facts["src_mtime"]
     multi = len(docs) > 1
-    out = {
+    out: dict[str, object] = {
         "pages": facts["pages"],
         "built_at": facts["built_at"],
         "head": facts["head"],
@@ -132,7 +143,7 @@ def meta(
         "multi": multi,
         # Is the manuscript newer than the PDF on screen - the server judges this numerically (independent of browser clock/timezone).
         "stale_build": facts["stale_build"],
-        "src_age_s": round(max(0.0, now - sm), 1) if sm else None,
+        "src_age_s": round(max(0.0, now - sm), 1) if is_num(sm) and sm else None,
         "src_mtime": sm,
         "build_src_mtime": facts["build_src_mtime"],
         "pages_build": facts["pages_build"],
@@ -158,13 +169,7 @@ def meta(
     return out
 
 
-def pin_counts(states: Sequence[str]) -> dict[str, int]:
-    """The full /api/meta's pin counts from every pin's state (pin_state): n_open, n_done (done only - awaiting review
-    is n_review) and n_review, in that order."""
-    return {"n_open": states.count("open"), "n_done": states.count("done"), "n_review": states.count("review")}
-
-
-def outline_labels(D: Doc, builds: BuildFacts) -> dict[str, Any]:
+def outline_labels(D: Doc, builds: BuildFacts) -> dict[str, object]:
     """GET /api/outline-labels for document D: {build, labels} - the name of the page directory on screen and the
     outline rows (limn.documents.outline.toc_labels) of the .aux that same build published next to its PDF. Never the .aux in
     the mutable build copy, which a later failed build may have overwritten. No labels for a document not built from

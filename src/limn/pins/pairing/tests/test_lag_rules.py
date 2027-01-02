@@ -4,9 +4,13 @@ The source is kr.tex, the translation en.tex. Commits c0, c1 and c2 are HEAD's h
 """
 
 import random
+import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from pathlib import Path
 
-from limn.pins.pairing.lag_rules import ROWS_HEAD, bases_wanted, compose, lag_rows
+from limn.pins.pairing import lag_rules
+from limn.pins.pairing.lag_rules import ROWS_HEAD, bases_wanted, compose, in_own_lines, lag_rows, lost_lines
 from limn.pins.pairing.model import (
     Alignment,
     Base,
@@ -124,6 +128,46 @@ def test_an_empty_translation_side_takes_the_older_of_the_neighbouring_translati
     rows = lag_rows(al, facts(blamed(C0, C2), {C0: changed(4)}))
     assert [(r.why, r.level, r.since) for r in rows] == [("untranslated", "group", COMMITS[C0])]
     assert rows[0].translation.ranges == () and rows[0].translation.after == Edge(EN, LineNo(2))
+
+
+def test_an_empty_translation_side_is_measured_from_the_blocks_beside_it_alone():
+    """The first translation block was last touched long before the two the untranslated paragraph stands between."""
+    al = align(
+        paras(KR, 4),
+        paras(EN, 3),
+        *pairs(2),
+        bundle("group", (2,), ()),
+        bundle("block", (3,), (2,)),
+    )
+    blame = blamed(C0, C2, C1)
+    assert lag_rows(al, facts(blame, {C0: changed(7)})) == ()
+    rows = lag_rows(al, facts(blame, {C0: changed(7), C1: changed(7)}))
+    assert [(r.why, r.since) for r in rows] == [("untranslated", COMMITS[C1])]
+
+
+def test_a_removal_between_two_other_blocks_is_not_the_gaps():
+    """The translation paragraph without a source stands between the first two source paragraphs, so a paragraph gone
+    from between the next two, or from the end, is not its."""
+    al = align(
+        paras(KR, 4),
+        paras(EN, 5),
+        *pairs(1),
+        bundle("group", (), (1,)),
+        *(bundle("block", (k,), (k + 1,)) for k in (1, 2, 3)),
+    )
+    blame = blamed(C0, C1, C0, C0, C0)
+    for after, whys in ((2, ["source_removed"]), (3, ["source_removed"]), (5, []), (6, []), (11, []), (0, [])):
+        rows = lag_rows(al, facts(blame, {C1: changed(removed=[after])}))
+        assert [r.why for r in rows] == whys, after
+
+
+def test_a_comment_line_touched_last_does_not_date_a_translation_block():
+    """A block's lines are as TeX reads them, so a line of comment alone is blank there."""
+    text = paras(EN, 1)[0]
+    noted = replace(text, hi=LineNo(3), lines=(text.lines[0], SourceLine(""), text.lines[1]))
+    al = align(paras(KR, 1), (noted,), *pairs(1))
+    rows = lag_rows(al, facts((C0, C2, C0), {C0: changed(1)}))
+    assert [r.since for r in rows] == [COMMITS[C0]]
 
 
 def test_a_source_only_block_older_than_its_neighbours_is_not_listed():
@@ -389,6 +433,65 @@ def test_rows_are_in_the_sources_reading_order():
     ]
 
 
+def test_a_row_of_a_group_stands_where_the_groups_first_block_does():
+    """A figure read inside the group left the order, so its row comes after the group's, translated or not."""
+    for translation in ((0,), ()):
+        al = align(
+            paras(KR, 3),
+            paras(EN, 2),
+            bundle("group", (0, 2), translation),
+            bundle("block", (1,), (1,), how="label"),
+            moved=1,
+        )
+        rows = lag_rows(al, facts(blamed(C0, C0), {C0: changed(1, 4)}))
+        assert [r.source.ranges[0].lo for r in rows] == [1, 4], translation
+
+
+def lines_run(call):
+    """How many lines of the pairing package run while call() does: a count of work that a busy machine does not change,
+    where a clock would (docs/handbook/verification.md §불안정한 테스트). Returns (count, call's result)."""
+    package = Path(lag_rules.__file__).parent
+    ours = {str(path) for path in package.glob("*.py")}
+    count = 0
+
+    def tracer(frame, event, _arg):
+        """Count the lines of a frame of the package, and leave every other frame untraced."""
+        nonlocal count
+        if frame.f_code.co_filename not in ours:
+            return None
+        count += event == "line"
+        return tracer
+
+    sys.settrace(tracer)
+    try:
+        result = call()
+    finally:
+        sys.settrace(None)
+    return count, result
+
+
+def test_the_work_of_the_list_grows_as_the_source_does():
+    """A source with every second paragraph rewritten since the translation, and one paragraph of the translation alone
+    after every tenth. A paragraph is looked up by its own lines and its place by its own bundle, never by going over
+    all the changed lines or all the bundles again: twice the paragraphs take about twice the work, not four times."""
+
+    def work(n):
+        """The lines run to list n paragraphs of the source, half of them changed."""
+        bundles: list[Bundle] = []
+        for k in range(n):
+            bundles.append(bundle("block", (k,), (len(bundles),)))
+            if k % 10 == 0:
+                bundles.append(bundle("block", (), (len(bundles),)))
+        lines = [line for k in range(0, n, 2) for line in (1 + 3 * k, 2 + 3 * k)]
+        alignment = align(paras(KR, n), paras(EN, len(bundles)), *bundles)
+        given = facts(blamed(*[C1] * len(bundles)), {C1: changed(*lines, removed=lines)})
+        count, rows = lines_run(lambda: lag_rows(alignment, given))
+        assert sum(row.why == "changed" for row in rows) == n // 2
+        return count
+
+    assert work(400) < 3 * work(200)
+
+
 def test_head_is_the_first_80_characters_of_the_first_source_block_and_absent_for_an_empty_source_side():
     long = "가" * 100
     source = (
@@ -460,6 +563,27 @@ def test_compose_puts_a_removal_where_lines_were_added_on_both_sides_of_them():
     assert at(compose(changed(removed=[6]), worktree(hunk(4, 2, 4, 1))).removed_after) == [5]
 
 
+def test_compose_keeps_running_text_removed_only_where_its_place_is_sure():
+    """A paragraph leaves the list for lines it lost (lost_lines), so a removal beside lines the working tree put in,
+    which may be the next block's, is left out; one the edits only moved is carried like the others."""
+    committed = Changed(frozenset(), frozenset(), frozenset(), removed_running=frozenset({(KR, LineNo(5))}))
+    for edit, want in (
+        (hunk(2, 2, 1, 0), [3]),
+        (hunk(8, 1, 8, 3), [5]),
+        (hunk(4, 2, 4, 1), []),
+        (hunk(5, 0, 6, 2), []),
+    ):
+        assert at(compose(committed, worktree(edit)).removed_running) == want, edit
+
+
+def test_a_block_has_lost_lines_when_running_text_between_two_of_its_lines_went():
+    """The block of lines 4-5 has one place between two of its lines; a removal inside another block is not its own."""
+    aligned = Alignment(paras(KR, 3), paras(EN, 3), pairs(3), partial=False)
+    for after, want in ((1, False), (4, True), (7, False)):
+        gone = Changed(frozenset(), frozenset(), frozenset(), removed_running=frozenset({(EN, LineNo(after))}))
+        assert lost_lines(aligned, aligned.translation[1], gone) is want, after
+
+
 def _old_carry(hunks: Sequence[Hunk], line: int) -> tuple[int, ...]:
     """The plain per-line definition the one walk of compose must agree with."""
     offset = 0
@@ -516,6 +640,22 @@ def test_compose_names_a_large_replaced_range_once():
 def test_compose_names_a_large_replaced_range_once_for_the_removals_beside_it():
     put = compose(changed(removed=range(1, 2001)), worktree(hunk(1, 2000, 1, 4000)))
     assert at(put.removed_after) == list(range(0, 4001))
+
+
+def test_a_change_of_a_line_of_gits_is_one_of_every_line_it_holds():
+    """git reads one line where the source has lines 1-2, and one where it has lines 4-5. Text gone after a line of
+    git's was after the last of them, or among them when that line changed too: then no one line it ran on is sure."""
+    counted = {KR: tuple(LineNo(n) for n in (1, 1, 2, 3, 3))}
+
+    def lines(*numbers: int) -> frozenset[tuple[FileRel, LineNo]]:
+        """These lines of the source."""
+        return frozenset((KR, LineNo(n)) for n in numbers)
+
+    gone = in_own_lines(Changed(lines(3, 9), lines(0, 1, 3), lines(2), removed_running=lines(1, 3)), counted)
+    assert (gone.lines, gone.removed_after, gone.removed_in_text) == (lines(4, 5), lines(0, 2, 4, 5), lines(3))
+    assert gone.removed_running == lines(2)
+    other = changed(3, removed=[1], file=EN)
+    assert in_own_lines(other, counted) == other
 
 
 def test_compose_leaves_other_files_alone_and_keeps_the_working_trees_own_changes():

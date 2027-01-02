@@ -281,15 +281,17 @@ def worker_rules() -> str:
 
 # A parse is "as fast as the bundled parser" when it takes at most AS_FAST times what `base` (markdown-it without the
 # worker's rules) takes on the same document, plus AS_FAST_SLACK_MS for documents the bundle reads in a few ms. Each is
-# the best of three runs after a warm-up, in one node process. A limit in milliseconds failed on a slow CI runner (212 ms
-# for a parse of 30-45 ms here), while the ratio is about the machine's speed only once: the rules cost 1.4-4.3 times the
-# bundle on every document below, and a search that reads the rest again per line (the mutations in each test) 12 times
-# and more.
+# the best of three runs after a warm-up, in one node process, by the CPU time of that process (CPU_MS): on a busy
+# machine the clock on the wall also counts the time in which node waits for a processor. A limit in milliseconds
+# failed on a slow CI runner (212 ms for a parse of 30-45 ms here), while the ratio is about the machine's speed only
+# once: the rules cost 1.4-4.3 times the bundle on every document below, and a search that reads the rest again per
+# line (the mutations in each test) 12 times and more.
 AS_FAST = 6
 AS_FAST_SLACK_MS = 40
+CPU_MS = "const cpuMs=()=>{const {user,system}=process.cpuUsage(); return (user+system)/1000;};"
 PARSE_TIMES = (
-    "const best=(p,s)=>{let b=Infinity; for(let i=0;i<3;i++){const t0=performance.now(); p.parse(s,{});"
-    " b=Math.min(b,performance.now()-t0);} return b;};"
+    CPU_MS + "const best=(p,s)=>{let b=Infinity; for(let i=0;i<3;i++){const t0=cpuMs(); p.parse(s,{});"
+    " b=Math.min(b,cpuMs()-t0);} return b;};"
     "out={}; for(const [name,s] of Object.entries(%s)){md.parse(s,{}); base.parse(s,{}); out[name]=[best(md,s),best(base,s)];}"
 )
 
@@ -310,6 +312,52 @@ def worker_node(body: str, *fns: str):
         ]
     )
     return json.loads(run_node(js))
+
+
+# A tag with attributes that a pattern can split in more than one way: U+00A0 is white space to JavaScript's \s and a
+# character of an unquoted value to HTML. Each attribute doubled the ways markdown-it 15.0.3 tried before it gave the
+# tag up (24 of them, 150 characters: a second), so the viewer's time limit showed the source lines, not the document.
+HOSTILE_TAGS = {
+    "a value after a no-break space": "<a" + " a=\u00a0x" * 24 + '"',
+    "the same in a paragraph": "text <a" + " a=\u00a0x" * 24 + '"',
+}
+# What CommonMark 0.31 says of texts markdown-it 15.0.3 read otherwise: source -> [type, map] of its block tokens.
+COMMONMARK = {
+    "a line under a link definition goes on the paragraph": ("[a]: /x\n    text", [["paragraph_open", [1, 2]]]),
+    "and in a block quote": ("> [a]: /x\ntext", [["blockquote_open", [0, 2]], ["paragraph_open", [1, 2]]]),
+}
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class BundledParser(unittest.TestCase):
+    """The vendored markdown-it itself: the time a hostile tag takes, and the lines and comments CommonMark names."""
+
+    def test_a_tag_that_splits_many_ways_is_given_up_at_once(self):
+        """Each hostile tag costs at most what as many plain attributes cost, by the CPU time of one node process."""
+        plain = '<a a="x"' + ' a="x"' * 200 + ">"
+        took = worker_node(
+            CPU_MS
+            + "out={}; md.parse(%s,{}); let t=cpuMs(); for(let i=0;i<50;i++) md.parse(%s,{}); out.plain=cpuMs()-t;"
+            "for(const [name,s] of Object.entries(%s)){t=cpuMs(); md.parse(s,{}); out[name]=cpuMs()-t;}"
+            % (json.dumps(plain), json.dumps(plain), json.dumps(HOSTILE_TAGS))
+        )
+        for name in HOSTILE_TAGS:
+            with self.subTest(name=name):
+                self.assertLess(took[name], took["plain"] + AS_FAST_SLACK_MS)
+
+    def test_blocks_after_a_link_definition_keep_the_lines_commonmark_gives_them(self):
+        """A definition does not end the paragraph it opens: the next line is that paragraph's, and its block says so."""
+        got = worker_node(
+            "out={}; for(const [name,s] of Object.entries(%s)) out[name]=md.parse(s,{})"
+            ".filter(t=>t.map&&t.type!=='inline').map(t=>[t.type,t.map]);"
+            % json.dumps({name: source for name, (source, _want) in COMMONMARK.items()})
+        )
+        self.assertEqual(got, {name: want for name, (_source, want) in COMMONMARK.items()})
+
+    def test_a_comment_is_found_after_an_unclosed_section(self):
+        """An unclosed CDATA section before it does not make a whole comment into text a reader sees."""
+        got = worker_node("out=md.parse('a <![CDATA[ b <!-- hidden --> c',{})[1].children.map(t=>[t.type,t.content]);")
+        self.assertEqual(got, [["text", "a <![CDATA[ b "], ["html_inline", "<!-- hidden -->"], ["text", " c"]])
 
 
 # YAML front matter (md-parse.mjs mdFrontMatter, ADR-0032): source -> the front_matter token's map [first, end) and
@@ -762,7 +810,7 @@ class MathRule(unittest.TestCase):
         """Twenty thousand '\\(' (or '$$') with no closer in one paragraph parse about as fast as the bundled parser
         reads them: a scan that found no closer is not run again from each later opener (mdMathEnd's memo)."""
         got = worker_node(
-            "const time=(p,s)=>{const t0=performance.now(); p.parse(s,{}); return performance.now()-t0;};"
+            CPU_MS + "const time=(p,s)=>{const t0=cpuMs(); p.parse(s,{}); return cpuMs()-t0;};"
             "out={}; for(const s of ['\\\\( '.repeat(20000),'$$ a '.repeat(20000)]){time(md,s); time(base,s);"
             "out[s.slice(0,2)]=[time(md,s),time(base,s)];}"
         )
@@ -809,6 +857,46 @@ DRAWN_BLOCK = {
     "several inner lines": ("$$\na\nb\n$$\n", "\na\nb\n"),
     "in a quote": ("> $$\n> a\n> $$\n", "\na\n"),
 }
+
+
+class InlineEndsRule(unittest.TestCase):
+    """mdCountingEnds as served in the parse worker, on the vendored markdown-it."""
+
+    def setUp(self):
+        if not shutil.which("node"):
+            if os.environ.get("LIMN_TEST_REQUIRE_NODE") == "1":
+                self.fail("node required (LIMN_TEST_REQUIRE_NODE=1) but not installed")
+            self.skipTest("node not available")
+
+    def test_every_word_of_any_paragraph_is_told_the_line_it_is_written_on(self):
+        """In thirty thousand generated paragraphs - words of their own numbers between code span runs, brackets, link and
+        image parts, tags, quotes, emphasis, math, escapes and line ends, in and out of a quote or a list item - the lines
+        of the inline token are exact, and each word a child draws (a code span's and a tag's cut where cuts says) is on
+        the source line inlineLines and linePieces give it. The oracle is the word's number: it stands once in the source;
+        a cut piece is on its line letter for letter. Mutations: count no ends in a link -> not exact, fails; cut a code span one character off -> a word is on the next
+        line, fails."""
+        got = worker_node(
+            "const parts=['`','``','*','**','~~','[','](','](/a ','\\\\','\\n','\\n','\\n',' ',' ',')','![','](b.png','<b ','<b','>','</b>',"
+            "'\\x22','][r]','[r]','$','&amp;','<https://e.org>','  \\n','](/a\\n\"t\")',"
+            "'](/a \"t\\nt\")','][r\\n]','](\\n/a)','` ',' `'], heads=['','> ','- ','1. '];"
+            "let seed=2463534242; const next=n=>{seed^=seed<<13; seed^=seed>>>17; seed^=seed<<5; return (seed>>>0)%n;};"
+            "const bad=[]; let words=0,ended=0,cut=0; for(let d=0;d<30000&&bad.length<3;d++){let s=''; const k=4+next(16);"
+            "for(let i=0;i<k;i++) s+=(next(5)<3?parts[next(parts.length)]:'w'+i+'w');"
+            "const head=heads[next(heads.length)], src=head+s+'\\n\\n[r]: /u'; const rows=src.split('\\n');"
+            "for(const t of md.parse(src,{})){if(t.type!=='inline'||!t.map) continue; const m=inlineLines(t);"
+            "if(!m.exact){bad.push(['inexact',src]); continue;}"
+            "t.children.forEach((c,i)=>{if(c.ends) ended++; if(c.type==='image') return; if(c.cuts) cut++;"
+            "(c.cuts?linePieces(c.content,c.cuts):[c.content]).forEach((piece,j)=>{for(const w of piece.match(/w\\d+w/g)||[]){words++;"
+            "if(!rows[m.lines[i]+j-1].includes(w)) bad.push([w,m.lines[i]+j,src]);}"
+            "if(c.cuts&&!rows[m.lines[i]+j-1].includes(piece.trim())) bad.push([piece,m.lines[i]+j,src]);});});}}"
+            "out={bad,words,ended,cut};",
+            "inlineLines",
+            "linePieces",
+        )
+        self.assertEqual(got["bad"], [])
+        self.assertGreater(got["words"], 50000)
+        self.assertGreater(got["ended"], 1000)
+        self.assertGreater(got["cut"], 300)
 
 
 class DrawnMathRules(unittest.TestCase):

@@ -17,13 +17,7 @@ from unittest import mock
 
 from hypothesis import given, settings, strategies as st
 
-from limn.builds import (
-    ElementFact,
-    ElementSelection,
-    SelectionUnavailable,
-    artifacts as limn_build,
-    figure_map as figmap,
-)
+from limn.builds import ElementFact, ElementSelection, SelectionUnavailable, figure_map as figmap, published_maps
 from limn.builds.figure_map import FigureMap, MapElement, MapPage, SourceRef
 from limn.builds.queries import _element, select_element
 from limn.pins.element import ElementImpl, PinElement
@@ -41,9 +35,9 @@ from limn.pins.location.figure import (
 )
 from limn.pins.location.http import PICK_WARNINGS, pick_answer
 from limn.pins.location.input import PickRequest
-from limn.pins.location.mapping import compute_levels, snippet
 from limn.pins.location.range import SourceRange, snippet_api
 from limn.pins.location.resolve import PickedRegion
+from limn.pins.location.tex_blocks import compute_levels, snippet
 from limn.platform import files
 from limn.runtime.documents import Doc, RunPaths
 
@@ -388,13 +382,10 @@ class SupplierAnswers(unittest.TestCase):
     def pick(self, selection):
         """pick_figure for a drag on page 1 of the build `pages` answered with selection; no pin overlaps it, nothing
         is being redrawn and the build kept no lines of the script."""
-        box, size = (0.0, 0.0, 72.0, 48.0), (720.0, 480.0)
         pdir = self.figs / "pages"
         return pick_figure(
             self.doc,
             1,
-            box,
-            size,
             None,
             pdir,
             selection,
@@ -411,7 +402,8 @@ class SupplierAnswers(unittest.TestCase):
         self.assertEqual(self.pick(SelectionUnavailable()), FigureFallback("figure_map_unavailable", None))
 
     def test_the_suppliers_selection_is_traced_to_the_chosen_elements_lines(self):
-        """limn.builds.ElementSelection is an element pick: the chosen element, its kind and its script lines."""
+        """limn.builds.ElementSelection is an element pick: the chosen element, its kind and its script lines. The
+        answer warns of a weak choice first and then of pages that are being redrawn."""
         cell = ElementFact(
             "F/a", ("F", "F/a"), "칸", "Cell", None, (0.0, 0.0, 0.1, 0.1), ("src/a.py", 1, 2), ("", "칸")
         )
@@ -419,6 +411,14 @@ class SupplierAnswers(unittest.TestCase):
         self.assertIsInstance(got, PickedElement)
         self.assertEqual((got.el.id, got.kind, got.n_lines), ("F/a", "el:Cell", 2))
         self.assertEqual([(r.level, r.lo, r.hi) for r in got.rungs], [("el", 1, 2)])
+        weak, redrawing = PICK_WARNINGS["weak"] % 20, PICK_WARNINGS["redrawing"]
+        for score, busy, warn in (
+            (1.0, False, ""),
+            (0.2, False, weak),
+            (1.0, True, redrawing),
+            (0.2, True, weak + " " + redrawing),
+        ):
+            self.assertEqual(pick_answer(replace(got, score=score, redrawing=busy))["warn"], warn)
 
 
 class RegionBodies(unittest.TestCase):
@@ -486,7 +486,7 @@ class SnippetLadder(unittest.TestCase):
             self.assertNotIn("default_level", out)
 
     def test_the_latex_ladder_is_never_run_for_a_map_ladder_document(self):
-        """source_ladder false never builds the LaTeX ladder (mapping.rung_ladder), however the lines look like
+        """source_ladder false never builds the LaTeX ladder (tex_blocks.rung_ladder), however the lines look like
         LaTeX."""
         rng = SourceRange(Path("/ms/figs/src/a.py"), self.TEX, 2, 2)
         with mock.patch("limn.pins.location.range.rung_ladder", side_effect=AssertionError("LaTeX rules")):
@@ -585,7 +585,7 @@ class FigurePick(Base):
 
     def test_no_loadable_map_answers_the_region_without_an_element(self):
         """No map copy, a copy the parser refuses, or a page the map does not describe: the region, no el."""
-        copy = self.fig.dir / BUILD1 / limn_build.FIGMAP_NAME
+        copy = self.fig.dir / BUILD1 / published_maps.FIGMAP_NAME
         copy.unlink()
         for setup in (lambda: None, lambda: copy.write_text("not json", encoding="utf-8")):
             setup()
@@ -635,7 +635,7 @@ class FigurePick(Base):
             with (
                 self.subTest(cache=cache),
                 mock.patch.object(files.ManuscriptFile, "snapshot", spy),
-                mock.patch.object(limn_build, "parse_map", wraps=figmap.parse_map) as parsed,
+                mock.patch.object(published_maps, "parse_map", wraps=figmap.parse_map) as parsed,
             ):
                 self.script.unlink(missing_ok=True)
                 self.script.write_text("\n".join(script_lines()) + "\n", encoding="utf-8")
@@ -732,7 +732,7 @@ class FigurePick(Base):
         ):
             with (
                 self.subTest(build=build),
-                mock.patch.object(limn_build, "parse_map", wraps=figmap.parse_map) as parsed,
+                mock.patch.object(published_maps, "parse_map", wraps=figmap.parse_map) as parsed,
             ):
                 d = self.drag(box, build=build)
                 self.assertTrue(d["warn"].startswith(PICK_WARNINGS[reason]), d)

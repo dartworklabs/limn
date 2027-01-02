@@ -35,12 +35,11 @@ from limn.documents.assets import (
     AssetPath,
     AssetPathRefused,
     AssetTags,
-    asset_kind,
     asset_path,
-    raster_size,
     read_asset,
 )
 from limn.platform.files import file_in_tree
+from limn.platform.images import asset_kind, raster_size
 from limn.runtime.documents import Doc
 
 from helpers import blank_png, ps, req, set_config, split_resp
@@ -175,7 +174,7 @@ class AssetKind(unittest.TestCase):
             (b"<!--x-->" * 1024 + b"<svg/>", False),
         ]
         code = (
-            "import sys\nfrom limn.documents.assets import asset_kind\n"
+            "import sys\nfrom limn.platform.images import asset_kind\n"
             "cases = %r\n"
             "sys.exit(0 if [asset_kind(d, '.svg') for d, _ in cases] == [w for _, w in cases] else 3)\n"
         ) % (cases,)

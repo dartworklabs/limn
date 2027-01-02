@@ -19,7 +19,7 @@ import { cancelSelection, discardSelection, renderComposer, setKind } from './fl
 import { recomputeOverlap } from './view-overlap.ts';
 import { ASSIGN_NEW, setAssignNewValue, setAssignNewTouched } from './state-assignee.ts';
 import { renderAssignNew } from './input-mentions.ts';
-import { NOTICE_KIND, NOTICE_LIFE, isRecord } from '../platform/tables.ts';
+import { NOTICE_KIND, NOTICE_LIFE, NOTICE_TOPIC, isRecord } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
 import { ASSIGNEE_AGENT, REQUEST_KIND, LAYOUT_MODE } from '../app/rules-tables.ts';
 import { isMarkdownDoc } from '../documents/state.ts';
@@ -309,9 +309,9 @@ function openDraftDoc() {
   restoreDraft();
 }
 // Boot: brings back this tab's draft for the document on screen and says so on the status line with [버리기], until the
-// next press elsewhere. A full restore redraws the box and opens a collapsed panel or sheet (not remembered); a
-// note-only one leaves the note in the note field for the next pick. [버리기] is the usual discard (a full draft gets
-// its undo; the draft goes once that window is over). A pick the person made on this document while the boot was still
+// next press elsewhere or the draft's own end (NOTICE_TOPIC.DRAFT). A full restore redraws the box and opens a
+// collapsed panel or sheet (not remembered); a note-only one leaves the note in the note field for the next pick.
+// [버리기] is the usual discard (a full draft gets its undo; the draft goes once that window is over). A pick the person made on this document while the boot was still
 // reading the pins (a Markdown document is drawn before they come) is newer than the kept one and stays: only the kept
 // note comes into it, when its field is still empty, and the kept selection and suggested edit are dropped.
 function restoreDraft() {
@@ -378,7 +378,7 @@ function restoreDraft() {
         }
       },
     },
-    { life: NOTICE_LIFE.CLICK },
+    { life: NOTICE_LIFE.CLICK, topic: NOTICE_TOPIC.DRAFT },
   );
 }
 

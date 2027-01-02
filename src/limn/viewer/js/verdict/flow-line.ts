@@ -1,24 +1,53 @@
 // Draw page verdict lines and track the line that follows the reading page.
+import { verdictOf } from '../app/rules-pins.ts';
 import { VERDICT_PLACE } from '../app/rules-tables.ts';
+import { isMe } from '../app/state-people.ts';
 import { META, PINS, REVIEW_ALL, DONE, COARSE_POINTER_QUERY, currentVisit } from '../app/state.ts';
 import { pageVerdictsOn } from '../documents/state.ts';
 import { glideInto, arrivalWatch, scrollTopFor } from '../layout/flow-scroll.ts';
 import { figureTop, arrivePage } from '../pdf/view-page-jump.ts';
-import { serverPinsCurrent } from '../pins/flow-list.ts';
+import { PINS_APPLIED_SEQ, serverPinsCurrent } from '../pins/flow-list.ts';
 import { findMaybe, focusedElement, findClosest, $$, findAll, searchToPage, $, typingNow } from '../platform/dom.ts';
 import { translateTemplate } from '../platform/i18n.ts';
 import { setHtml } from '../platform/markup.ts';
+import { endNotice } from '../platform/notices.ts';
 import { hideTip } from '../platform/tooltip.ts';
-import { leaveReason, syncReasonSession, leaveReasonOffPage, refocusAfterLines } from './flow-reason.ts';
+import {
+  keepLostDrafts,
+  leaveReason,
+  syncReasonSession,
+  leaveReasonOffPage,
+  refocusAfterLines,
+} from './flow-reason.ts';
+import { moveReasonOnto } from './flow-reason-transfer.ts';
 import { ARMED_VERDICT, armStillHolds, disarmVerdict, refocusVerdictButton } from './flow-words.ts';
 import { syncTypingFold } from './input-typing-fold.ts';
-import { READING_LINE_PAGE, setReadingLinePages, KEYED_PAGE, PAGE_SAVE_KEYS } from './state-lines.ts';
-import { isReasonOpenOn, REASON_SESSION, setReasonSeen, setKeyGuard } from './state-reason.ts';
+import type { PageSaveKey } from './state-lines.ts';
+import { KEYED_PAGE, LINE_SAVE_ERROR, PAGE_SAVE_KEYS, READING_LINE_PAGE, setReadingLinePages } from './state-lines.ts';
+import { forgetRestoredPins, isReasonOpenOn, REASON_SESSION, setReasonSeen, setKeyGuard } from './state-reason.ts';
 import { FAR_OBSERVER, FAR_HEIGHT, watchFarLines } from './view-far-lines.ts';
-import { isHeldLow, reachesNextPage, leanFloatingLine, placePopover, placePopoverRoom } from './view-floating-line.ts';
+import {
+  isHeldLow,
+  reachesNextPage,
+  leanFloatingLine,
+  letRoomsGo,
+  liftCards,
+  placePopover,
+  placePopoverRoom,
+  placeSaveError,
+  settleSaveError,
+  sinkLaterRows,
+} from './view-floating-line.ts';
 import { pageLineHtml, morphChildren } from './view-line-content.ts';
-import { sizePageLines, measureInsetRight, INSET_RIGHT, fitPageLines } from './view-line-fit.ts';
-import { LINE_TEXT } from './view-line.ts';
+import {
+  sizePageLines,
+  measureInsetRight,
+  INSET_RIGHT,
+  fitPageLines,
+  keepChipInSight,
+  placeLineChips,
+} from './view-line-fit.ts';
+import { keepFocusOnLine, LINE_TEXT, markLooseDots } from './view-line.ts';
 import {
   removePanel,
   IS_BESIDE_PAGES,
@@ -65,7 +94,14 @@ function fillPageLine(line: HTMLElement, page: number, list: Pin[] | undefined, 
   // a save's undo chip (drawChips) stays on its line; drawChips moves it if it is another pin's
   const chip = line.querySelector(':scope>.nt-chip');
   // While its save chip stands or its reason popover is open the line draws no descriptions: no box over either.
-  const markup = pageLineHtml(page, list, verdicts, !!chip || isReasonOpenOn(page), line.id === 'pv-panel');
+  const markup = pageLineHtml(
+    page,
+    list,
+    verdicts,
+    !!chip || isReasonOpenOn(page),
+    line.id === 'pv-panel',
+    line.classList.contains('pv-stack'),
+  );
   if (LINE_TEXT.get(line) === markup.text) return;
   LINE_TEXT.set(line, markup.text);
   // The focused reason field keeps the focus and the caret when the line around it changes shape (its verdict's save
@@ -79,7 +115,13 @@ function fillPageLine(line: HTMLElement, page: number, list: Pin[] | undefined, 
   setHtml(next, markup);
   morphChildren(line, next);
   if (chip) line.appendChild(chip);
+  settleSaveError(line);
   line.classList.toggle('pv-pop-open', !!line.querySelector(':scope>.pv-pop'));
+  // Where among the words the pressed one stands, 0 the first and 1 the last: a stacked line's words run across the whole
+  // line, and what is said of the pressed one stands over it (.pv-onhint, verdict-reason.css).
+  const words = [...line.querySelectorAll(':scope>.vd-btns>.vd-b')],
+    pressed = words.findIndex((word) => word.getAttribute('aria-pressed') === 'true');
+  line.style.setProperty('--pv-on-at', String(pressed < 0 || words.length < 2 ? 1 : pressed / (words.length - 1)));
   fillReasonField(line);
   if (field && caret && !field.isConnected) {
     const redrawn = findMaybe(line, '.pv-pop .pv-reason[data-id="' + field.dataset.id + '"]', HTMLTextAreaElement);
@@ -133,6 +175,35 @@ function watchLineChips(line: HTMLElement) {
   CHIP_WATCH?.observe(line, { childList: true });
 }
 
+/**
+ * Whether the server's list shows what a save without an answer was for: `current`, its line's verdict now, is this
+ * person's, of that word, and newer than what the line had when it was sent. It is not offered for an undo as that
+ * save's own - another window's press looks the same -, but the page has the verdict that was pressed.
+ */
+function showsSavedVerdict(press: PageSaveKey, current: Pin | null | undefined): boolean {
+  return (
+    serverPinsCurrent() &&
+    !!current &&
+    current.id > press.previousId &&
+    verdictOf(current) === press.key &&
+    isMe(current.author)
+  );
+}
+
+/**
+ * The failed save of `press` on page `page` is on its line after all, as verdict pin id (showsSavedVerdict): the failure
+ * goes, from the line and from the status line. Beside the saved verdict it asked for another press, and that press
+ * takes the verdict back. The reason typed for the verdict it replaced goes to it, as when a save answers.
+ */
+function endSaveError(page: number, press: PageSaveKey, id: number) {
+  const failure = LINE_SAVE_ERROR.get(page);
+  if (!failure) return; // its answer is still waited for: the save itself does both (flow-save.ts)
+  LINE_SAVE_ERROR.delete(page);
+  PAGE_SAVE_KEYS.delete(page);
+  failure.notices.forEach((notice) => endNotice(notice, true));
+  moveReasonOnto(page, id, press.key, press.previousId, null);
+}
+
 /** Only a newer verdict in a server snapshot can account for a pending write. Offline copies may be stale. */
 function drawPageVerdicts() {
   const verdicts = pageVerdictsOn(),
@@ -150,6 +221,7 @@ function drawPageVerdicts() {
     if (REASON_SESSION) leaveReason();
     $$('#doc .pv,#doc .pv-sum').forEach((element) => element.remove());
     removePanel();
+    liftCards([]);
     if (IS_BESIDE_PAGES) applyBeside(false);
     syncTypingFold();
     return;
@@ -157,14 +229,18 @@ function drawPageVerdicts() {
   // beside the pages or under them (verdict/view-panel.ts): the reading page holds until the spot is back
   const turn = startBesideTurn();
   try {
+    forgetRestoredPins(PINS_APPLIED_SEQ);
     syncReasonSession();
+    keepLostDrafts();
     const map = pageVerdictPins();
     for (const [page, press] of PAGE_SAVE_KEYS) {
+      const current = map.get(page)?.[0];
+      if (current && showsSavedVerdict(press, current)) endSaveError(page, press, current.id);
       if (
         !currentVisit(press.visit) ||
         press.login !== META.me.login ||
         press.build !== (META.pages_build || '') ||
-        (serverPinsCurrent() && (map.get(page)?.[0]?.id ?? 0) > press.previousId)
+        (serverPinsCurrent() && (current?.id ?? 0) > press.previousId)
       )
         PAGE_SAVE_KEYS.delete(page);
     }
@@ -278,11 +354,13 @@ if (window.ResizeObserver && window.IntersectionObserver)
 function stickReadingLine() {
   // the room crossed its bar: drawn again beside or under the pages (verdict/view-panel.ts), which ran this
   if (pageVerdictsOn() && redrawOnBesideChange()) return;
-  const lines = findAll(document, '#doc .pv', HTMLElement);
-  if (!lines.length) return;
-  const area = $('#left'),
+  const lines = findAll(document, '#doc .pv', HTMLElement),
+    area = $('#left'),
     areaRect = area.getBoundingClientRect();
-  if (!areaRect.height) return;
+  if (!lines.length || !areaRect.height) {
+    liftCards([]);
+    return;
+  }
   const pad = getComputedStyle(area).paddingBottom;
   // the end padding a sticky line keeps clear of (components.css)
   if (area.style.getPropertyValue('--pv-pad-b') !== pad) area.style.setProperty('--pv-pad-b', pad);
@@ -341,10 +419,13 @@ function stickReadingLine() {
   }
   placePanel();
   markReadingSummary();
+  sinkLaterRows(lines); // before the floating line's place is read
+  letRoomsGo(area, areaRect); // and before what holds one lower than its page
   lines.forEach((line) => {
     if (line.id === 'pv-panel') return; // the panel stands sticky beside the pages: it never floats at their foot
     const pageElement = line.previousElementSibling;
     if (!(pageElement instanceof HTMLElement)) return;
+    placeSaveError(line, pageElement, area, areaRect); // before the line's place is read
     const rect = line.getBoundingClientRect(),
       pageBottom = pageElement.getBoundingClientRect().bottom;
     // In its own place it stands 8px under the page; held lower by a reason's room (placePopoverRoom) it floats over
@@ -359,11 +440,19 @@ function stickReadingLine() {
         low;
     line.classList.toggle('stuck', stuck);
     line.classList.toggle('pv-over', low && reachesNextPage(line, rect));
-    leanFloatingLine(line, pageElement, rect, stuck, area, areaRect);
+    if (leanFloatingLine(line, pageElement, rect, area, areaRect)) {
+      // its state's first row has other parts now
+      markLooseDots([line]);
+      sinkLaterRows([line]);
+      placeLineChips([line]);
+    }
+    if (stuck) keepFocusOnLine([line]); // floating, a line hides its state's later rows (a phone's, [판정 취소] too)
   });
+  keepChipInSight();
   placePopover();
-  if (placePopoverRoom(area, areaRect)) placePopover();
-} // a held line its floating place lifted: the popover's side again
+  if (placePopoverRoom(area, areaRect)) placePopover(); // a held line its floating place lifted: the popover's side again
+  liftCards(lines);
+}
 
 // The page the keys 1-5 act on: the reading page while this screen may make a verdict, no selection is being written
 // and no text field has the focus (its digits are text).
@@ -403,6 +492,7 @@ export {
   isInAreaView,
   isShownOnLine,
   jumpToPageLine,
+  showsSavedVerdict,
   stickReadingLine,
   watchLineChips,
 };

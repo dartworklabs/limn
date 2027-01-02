@@ -8,6 +8,7 @@ from limn.pins.lifecycle.rules import (
     AgentCannotConfirm,
     AlreadyClosed,
     AlreadyDone,
+    AlreadyOpen,
     CloseRequest,
     PinClosed,
     PinReopened,
@@ -24,7 +25,6 @@ from limn.pins.lifecycle.rules import (
     evolve_reopen,
     evolve_reply,
     refreshes_before_close,
-    reopen_request,
     reopens_on_reply,
 )
 from limn.pins.model import Agent, DonePin, OpenPin, ReviewPin, parse_pin
@@ -189,9 +189,28 @@ class Close(unittest.TestCase):
 
     def test_close_request_rejects_malformed_changes(self):
         """An internal close cannot write a changes shape that the store quarantines on its next read."""
-        for changes in (({"file": "/ms/a.tex"},), ({"file": "/ms/a.tex", "lo": True, "hi": 3},)):
-            with self.subTest(changes=changes), self.assertRaises(ValueError):
-                CloseRequest(changes=changes)
+        good = {"file": "/ms/a.tex", "lo": 1, "hi": 3}
+        for change in (
+            {"file": "/ms/a.tex"},
+            ["file", "lo", "hi"],
+            {**good, "file": 3},
+            {**good, "file": "a.tex"},
+            {**good, "lo": True},
+            {**good, "hi": 3.0},
+            {**good, "lo": 0},
+            {**good, "lo": 4},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                CloseRequest(changes=(good, change))
+        for fields in ({"changes": [good]}, {"reply": 1}, {"ref": 1}, {"review": "yes"}, {"base_rev": True}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                CloseRequest(**fields)
+
+    def test_close_request_takes_no_text_that_no_file_can_hold(self):
+        """Half of a surrogate pair in a reply or a reference would fail the write of the closed pin."""
+        for fields in ({"reply": "a\ud800"}, {"ref": "a\ud800"}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                CloseRequest(**fields)
 
     def test_close_request_keeps_validated_changes_after_source_mutation(self):
         """Mutating the caller's range after validation cannot turn an accepted close into a broken stored pin."""
@@ -248,6 +267,30 @@ class Close(unittest.TestCase):
         self.assertIs(closed.record["review"], True)
         self.assertNotIn("close_reply", closed.record)
 
+    def test_a_close_takes_nothing_from_an_earlier_close_left_on_an_open_record(self):
+        """An open record can still carry a past close's fields - reopened by a server that did not know `review`,
+        or edited by hand. They are not the open pin's (docs/handbook/domain.md §핀의 상태와 전이), so the next close
+        is only what it says: a person's plain close is done, without the old reply, reference, changes or
+        confirmation."""
+        leftovers = {
+            "close_reply": "old reply",
+            "close_ref": "abc1234",
+            "changes": [{"file": "/ms/main.tex", "lo": 1, "hi": 1}],
+            "changes_at": "2026-01-01 00:00:00",
+            "review": True,
+            "confirmed_by": {"login": "bob@example.com", "name": "Bob"},
+            "confirmed_at": "2026-01-01 00:00:00",
+        }
+        pin = parse_pin(open_record(**leftovers))
+        self.assertIsInstance(pin, OpenPin)
+        closed = evolve_close(pin, PinClosed(ALICE_PERSON, AT, None, None, (), review=False))
+        self.assertIsInstance(closed, DonePin)
+        self.assertEqual(set(leftovers) & set(closed.record), set())
+        again = evolve_close(pin, PinClosed(AGENT, AT, "new reply", None, (), review=True))
+        self.assertIsInstance(again, ReviewPin)
+        self.assertEqual((again.record["close_reply"], again.record["review"]), ("new reply", True))
+        self.assertEqual(set(leftovers) & set(again.record), {"close_reply", "review"})
+
     def test_evolve_close_rejects_a_pin_already_closed(self):
         """Applying a close event directly to a closed state cannot overwrite its first closer or time."""
         event = PinClosed(ALICE_PERSON, AT, "again", None, (), review=False)
@@ -274,23 +317,19 @@ class Reopen(unittest.TestCase):
             }
         )
         event = decide_reopen(pin, ALICE_PERSON, AT, "still wrong @Bob", ("bob@example.com",))
-        self.assertEqual(
-            event, PinReopened(ALICE_PERSON, AT, "still wrong @Bob", ("bob@example.com",), was_closed=True)
-        )
-        r = evolve_reopen(pin, event).record
+        self.assertEqual(event, PinReopened(pin, ALICE_PERSON, AT, "still wrong @Bob", ("bob@example.com",)))
+        r = evolve_reopen(event).record
         for key in ("close_reply", "close_ref", "changes", "changes_at", "review", "confirmed_by", "confirmed_at"):
             self.assertNotIn(key, r)
         self.assertEqual((r["done"], r["reopened_at"], r["reopened_by"]["login"]), (False, AT, "alice@example.com"))
         self.assertEqual((r["thread"][-1]["ev"], r["thread"][-1]["mentions"]), ("reopen", ["bob@example.com"]))
-        self.assertEqual(r["rev"], 2)  # evolve_reopen leaves rev to the caller
+        self.assertEqual(r["rev"], 3)
 
-    def test_reopening_an_open_pin_adds_no_entry_but_the_request_bumps_rev(self):
-        """An open pin gets who/when but no thread entry; POST /reopen still bumps rev, as before."""
+    def test_reopening_an_open_pin_leaves_it_as_it_is(self):
+        """An open pin has nothing to reopen: it comes back as AlreadyOpen, also when a reply asks to reopen it."""
         pin = OpenPin.from_record(open_record())
-        event = decide_reopen(pin, ALICE_PERSON, AT, "why", ())
-        self.assertFalse(event.was_closed)
-        self.assertEqual(len(evolve_reopen(pin, event).record["thread"]), 1)
-        self.assertEqual(reopen_request(pin, event).record["rev"], 6)
+        self.assertEqual(decide_reopen(pin, ALICE_PERSON, AT, "why", ()), AlreadyOpen(pin))
+        self.assertEqual(decide_reply(pin, ALICE_PERSON, AT, "why", (), True, 5), Replied(ALICE_PERSON, AT, "why", ()))
 
 
 class Reply(unittest.TestCase):
@@ -319,7 +358,7 @@ class Reply(unittest.TestCase):
         pin = ReviewPin.from_record(review_record())
         self.assertEqual(
             decide_reply(pin, ALICE_PERSON, AT, "redo", ("b",), True, 0),
-            PinReopened(ALICE_PERSON, AT, "redo", ("b",), was_closed=True),
+            PinReopened(pin, ALICE_PERSON, AT, "redo", ("b",)),
         )
         self.assertEqual(decide_reply(pin, ALICE_PERSON, AT, "hi", (), False, 0), ThreadFull(0))
         self.assertEqual(decide_reply(pin, ALICE_PERSON, AT, "hi", (), False, 5), Replied(ALICE_PERSON, AT, "hi", ()))

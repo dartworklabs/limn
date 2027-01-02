@@ -113,7 +113,9 @@ body.lay-wide #list .arc-row{padding-left:calc(var(--space-3) + 1px)}   /* an ar
 #bar1 button.btn-icon{padding:0;width:var(--tb-h);min-width:var(--tb-h)}
 /* Keep the view control next to the zoom commands. */
 body.doc-header #bar1 #btn-more{display:inline-flex;order:1;background:transparent;border-color:transparent;color:var(--muted-foreground)}
-#btn-rebuild:disabled .ic{animation:rot .8s linear infinite}
+/* While a build runs the button waits: it keeps the focus of who pressed it, so it is aria-disabled and dims as a disabled one. */
+#btn-rebuild[aria-disabled="true"]{opacity:.65}
+#btn-rebuild[aria-disabled="true"] .ic{animation:rot .8s linear infinite}
 /* The zoom button (before [↔]): a bordered navigation control as its neighbours that shows the zoom now (drawZoom) and goes to
    100%, pressed while it reads 100%. Its width is fixed - 44px, a control height and 16px - and its figure (tabular digits,
    12px) is centred in it: '999%' fits with room, and no font decides where the row's controls stand (a width taken from the
@@ -131,4 +133,4 @@ body.lay-wide #c-actions{padding-bottom:calc(var(--space-2) + env(safe-area-inse
 body.lay-wide #composer:not([hidden]){flex-shrink:1;min-height:0}
 body.lay-wide #composer:not([hidden])~#list{flex:1 0 min(22vh,180px)}
 body.lay-wide #composer[hidden]~#list{padding-bottom:calc(var(--list-end) + env(safe-area-inset-bottom))}   /* only when the action row is not below it */
-body.lay-wide:not(.side-open) #right{bottom:calc(var(--space-3) + env(safe-area-inset-bottom))}
+body.lay-wide:not(.side-open) #right{bottom:calc(var(--space-3) + env(safe-area-inset-bottom) + var(--cards-up,0px))}

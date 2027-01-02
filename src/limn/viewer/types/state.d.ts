@@ -29,6 +29,7 @@ interface EditCard {
   sg: SuggestDraft;
   theirs?: string | null; // the note a rival edit wrote meanwhile (a 409): the card's note is not saved over it unless overwrite
   overwrite?: boolean; // the person chose [내 메모로 덮어쓰기] after seeing theirs
+  noteOnly?: boolean; // the pin was closed meanwhile (a 409 done): it takes no suggestion, so a save leaves the draft out
 }
 
 // A suggested edit being written (composer/flow-suggest.ts; the composer's SUGGEST_DRAFT, composer/state-suggest.ts; an edit card's sg): whether its editor is on, the text it
@@ -115,6 +116,8 @@ interface Repick {
   box: HTMLElement | null;
   cand: ComposerSelection | null;
   base_rev: number;
+  /** Its new place is being saved: the answer is not here yet. */
+  saving?: boolean;
 }
 
 /** A closed nonblank reply keeps its text and the recipient logins selected for tags that remain in that text. */
@@ -163,6 +166,7 @@ interface Notice {
   place: string;
   host: string;
   pin: number | null;
+  kept: number | null; // the offline queue's record an undo takes back (offline/flow.ts), which has no pin number yet
   sec: string;
   prev: number | null;
   rec: Pin | null;

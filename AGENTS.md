@@ -42,7 +42,7 @@ uv run pytest -q -rs <바뀐 코드에 닿는 테스트 파일이나 클래스>
 bash src/limn/administration/tests/test_instances.sh   # 인스턴스 관리자를 바꿨을 때만
 uv run ruff check
 uv run ruff format --check
-uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh
+uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/*.sh src/limn/builds/office_image/make.sh
 uv run python tools/check_boundaries.py
 uv run python tools/check_fitness.py
 uv run python tools/check_types.py

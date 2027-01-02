@@ -9,7 +9,9 @@ from limn.pins.claims.rules import ClaimRequest, claim, unclaim
 from limn.pins.lifecycle.rules import (
     AlreadyClosed,
     AlreadyDone,
+    AlreadyOpen,
     CloseRequest,
+    PinReopened,
     PinStillOpen,
     Replied,
     ThreadFull,
@@ -18,8 +20,8 @@ from limn.pins.lifecycle.rules import (
     decide_reopen,
     decide_reply,
     evolve_close,
+    evolve_reopen,
     evolve_reply,
-    reopen_request,
 )
 from limn.pins.model import Agent, DonePin, OpenPin, Person, ReviewPin, parse_pin
 from limn.pins.thread import CLAIM_FIELDS
@@ -59,8 +61,13 @@ def test_operation_sequences_preserve_identity_and_serializable_state(operations
             else:
                 assert isinstance(event, AlreadyClosed)
         elif operation == "reopen":
-            pin = reopen_request(pin, decide_reopen(pin, by, at, "again", ()))
-            state = "open"
+            event = decide_reopen(pin, by, at, "again", ())
+            if state == "open":
+                assert event == AlreadyOpen(pin)
+            else:
+                assert isinstance(event, PinReopened)
+                pin = evolve_reopen(event)
+                state = "open"
         elif operation == "confirm":
             outcome = confirm(pin, person, at)
             if state == "review":

@@ -5,13 +5,15 @@
 import { $, findAll } from '../platform/dom.ts';
 import { arrivalWatch, endJumpForScroll, glideTo } from '../layout/flow-scroll.ts';
 import { META } from '../app/state.ts';
-import { PAIR_TIMING } from '../documents/rules-pair.ts';
+import { PAIR_TIMING, wholeDepth } from '../documents/rules-pair.ts';
 import type { ReadingPoint } from '../documents/state-seams.ts';
 import { popoverFreeArea } from './view-area.ts';
 import { pointedX } from './input-pair-point.ts';
 import { boxOnFrac, newBox } from './input-selection.ts';
 // How long a flash box stays when no animation runs to end it (reduced motion): the two pulses of `.sel.flash`.
 const PAIR_FLASH_MS = 1200;
+// How far inside the free PDF area a place seen whole stands (px).
+const PLACE_GAP = 8;
 
 // The height, in the viewport, of the reading point: PAIR_TIMING.pointDepth of the free PDF area (popoverFreeArea)
 // down.
@@ -55,11 +57,14 @@ function pairReadingPoint(): ReadingPoint | null {
   return null;
 }
 // #left's scrollTop that puts the place y down a page box depth px under the PDF pane's top, as far as the pages
-// scroll.
-function depthScrollTop(pageBox: HTMLElement, y: number, depth: number) {
+// scroll. A place height tall that fits the free PDF area (popoverFreeArea) stands there whole, at the depth nearest
+// to that one (wholeDepth).
+function depthScrollTop(pageBox: HTMLElement, y: number, depth: number, height: number) {
   const pdfArea = $('#left'),
     rect = pageBox.getBoundingClientRect(),
-    want = pdfArea.getBoundingClientRect().top + depth;
+    area = popoverFreeArea(),
+    at = pdfArea.getBoundingClientRect().top + depth,
+    want = wholeDepth(at, height * rect.height, area.top + PLACE_GAP, area.bottom - PLACE_GAP);
   return Math.max(
     0,
     Math.min(
@@ -68,22 +73,23 @@ function depthScrollTop(pageBox: HTMLElement, y: number, depth: number) {
     ),
   );
 }
-// Glides the pages to the place y down page `page`, depth px under the PDF pane's top, and watches the arrival as a
+// Glides the pages to the place y down page `page`, depth px under the PDF pane's top - or, height tall, whole in the
+// free PDF area (depthScrollTop) -, and watches the arrival as a
 // page jump does (pdf/view-page-jump.ts arrivePage): a page that settles elsewhere is glided the rest. Instant, the
 // pages stand there at once, as a kept view is restored (layout/flow.ts restoreAnchor), after the jump on its way is
 // ended (endJumpForScroll), whose settling would take them back to its own place: nothing is on its way to watch.
-function placeAtDepth(page: number, y: number, depth: number, instant?: boolean) {
+function placeAtDepth(page: number, y: number, depth: number, instant = false, height = 0) {
   const pageBox = document.getElementById('p' + page);
   if (!pageBox) return;
   if (instant) {
     endJumpForScroll();
-    $('#left').scrollTop = depthScrollTop(pageBox, y, depth);
+    $('#left').scrollTop = depthScrollTop(pageBox, y, depth, height);
     return;
   }
-  glideTo(depthScrollTop(pageBox, y, depth));
+  glideTo(depthScrollTop(pageBox, y, depth, height));
   arrivalWatch(() => {
     const currentBox = document.getElementById('p' + page);
-    return currentBox ? depthScrollTop(currentBox, y, depth) : null;
+    return currentBox ? depthScrollTop(currentBox, y, depth, height) : null;
   });
 }
 // Takes the flash boxes away, in the main pane and the side pane, and stops waiting for the press that would.
@@ -116,4 +122,4 @@ function flashPairBoxes(boxes: MarkPiece[], pageBox: (page: number) => HTMLEleme
   }
   if (drawn) document.addEventListener('pointerdown', clearPairFlash, { capture: true, once: true });
 }
-export { flashPairBoxes, pairReadingDepth, pairReadingPoint, placeAtDepth };
+export { PLACE_GAP, flashPairBoxes, pairReadingDepth, pairReadingPoint, placeAtDepth };

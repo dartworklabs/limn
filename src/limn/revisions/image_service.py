@@ -8,6 +8,7 @@ from typing import NamedTuple, TypeAlias, final
 
 from limn.platform.files import in_state_folder
 from limn.platform.images import ASSET_MAX_BYTES, AssetTooLarge, asset_suffix
+from limn.platform.text import name_among
 from limn.revisions.image_parse import References, references
 from limn.runtime.documents import Doc
 
@@ -98,7 +99,8 @@ class ImageReads:
         return None
 
     def _entries(self, repo: Path, sha: str, paths: set[str]) -> dict[str, Entry]:
-        """Look up all literal paths in one tree. A link, gitlink, directory or missing entry never yields a blob."""
+        """Look up all literal paths in one tree. A link, gitlink, directory or missing entry never yields a blob.
+        An entry comes back under the path it was asked by, however git spells it (limn.platform.text.name_among)."""
         if not paths:
             return {}
         args = ["ls-tree", "-lz", "--full-tree", sha, "--", *(":(literal)" + p for p in paths)]
@@ -106,9 +108,9 @@ class ImageReads:
         entries: dict[str, Entry] = {}
         for item in (raw or b"").split(b"\0"):
             meta, _, name = item.partition(b"\t")
-            path = name.decode("utf-8", "surrogateescape")
-            if path in paths:
-                match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40}) +([0-9]+)", meta)
+            path = name_among(name.decode("utf-8", "surrogateescape"), paths)
+            if path is not None:
+                match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40,64}) +([0-9]+)", meta)
                 if match:
                     entries[path] = Entry(match[1].decode("ascii"), int(match[2]))
         return entries
@@ -130,17 +132,21 @@ class ImageReads:
         leaves the text of its first parent as it was, changes a picture that text refers to, and the commit the text
         is of (_text_of) is one of listed, the ids of the text history of pathspec. Reading a picture change shows its
         text, so one that a merge left out of the history brings none. One bounded raw log, which reads no message and
-        no author; a candidate's unchanged Markdown blob is read only once per content id."""
+        no author; a candidate's unchanged Markdown blob is read only once per content id.
+
+        The log is given the commits one by one: --first-parent then chooses only what a merge is compared with, not which
+        commits are listed (--diff-merges=first-parent, which says that alone, needs git 2.31)."""
         main = self.doc.registered_main.relative_to(repo).as_posix()
+        newest = self._git(repo, ["rev-list", "--topo-order", f"-{RECENT}", head, "--"], 8192)
         args = [
             "log",
-            f"-{RECENT}",
-            "--topo-order",
+            "--no-walk=unsorted",
+            "--first-parent",
+            "-m",
             "--raw",
             "-z",
             "--no-renames",
             "--no-abbrev",
-            "--diff-merges=first-parent",
             "--no-ext-diff",
             "--no-textconv",
             "--no-notes",
@@ -148,10 +154,10 @@ class ImageReads:
             "--no-show-signature",
             "--encoding=UTF-8",  # what git prints is turned into the set encoding whole, the ids too
             "--format=%H %P",
-            head,
+            *(newest or b"").decode("ascii").split(),
             "--",
         ]
-        raw = self._git(repo, args, 4 * 1024 * 1024)
+        raw = self._git(repo, args, 4 * 1024 * 1024) if newest else None
         read: list[tuple[str, str, set[str] | None]] = []  # id, first parent or "", pictures if the text is unchanged
         try:
             for header, changed in _changes(raw or b"", main):

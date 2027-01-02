@@ -2,7 +2,7 @@
 import { DOC, DOC_SEQ, META_BY, SWITCHSEQ, rendersInBrowser } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { API_WAIT, api } from '../platform/api.ts';
-import { announce, digestBegin, digestSoon, lineNote } from '../platform/notices.ts';
+import { announce, digestBegin, digestSoon, lineNote, sourceOk } from '../platform/notices.ts';
 import { drawDocTabs } from './view-tabs.ts';
 import { switchDoc } from './flow-switch.ts';
 import { updateStaleBadge, updateSyncBadge } from './view-meta.ts';
@@ -13,19 +13,34 @@ import { NOTICE_KIND } from '../platform/tables.ts';
 import { $ } from '../platform/dom.ts';
 import { BUILD_STATE, SYNC_STATE } from '../app/rules-tables.ts';
 import { isMarkdownDoc, docInfo, withDocQuery } from './state.ts';
-import { documentPins, markdownSurface, offlineQueue, pinNotifications, splitPane } from './state-seams.ts';
+import {
+  documentPins,
+  documentWork,
+  markdownSurface,
+  offlineQueue,
+  pinNotifications,
+  splitPane,
+} from './state-seams.ts';
 import { drawStatus } from './view-status.ts';
+import { buildFailureSource } from './state-build.ts';
 import { PAIR_PINS_STALE, forgetPlace, markPairPins, touchPair } from './state-pair.ts';
 import { refreshPair } from './flow-pair.ts';
 import { retryLag } from './flow-pair-lag.ts';
 let LAST_PINS_REVISION: string | null = null,
   LAST_SRC_MTIME: string | number | null = null,
-  LIGHT_TIMER: ReturnType<typeof setInterval> | undefined = undefined,
+  LIGHT_TIMER: ReturnType<typeof setTimeout> | undefined = undefined,
   LIGHT_INFLIGHT: Promise<void> | null = null;
 // A real draft edit gets the same protection as opening a document, without sending the draft.
 // Coalesce typing into at most one full metadata read per minute on the existing polling clock.
 // Focus, restored values and an old edit in a suspended tab must not keep a server busy.
 const EDIT_POLL_MS = 60_000;
+// Somebody is writing: a save and the build it sets going come in the seconds after the one before. For LIVE_FOR_MS after
+// the manuscript or its build moved the light poll goes out every LIVE_MS, so the pages of a document that builds itself
+// and the text of a Markdown one come sooner; a tab where nothing moves keeps to LIGHT_MS.
+const LIGHT_MS = 5000,
+  LIVE_MS = 1500,
+  LIVE_FOR_MS = 120_000;
+let liveUntil = -Infinity;
 let lastDraftInput = -Infinity,
   lastEditPoll = -Infinity;
 
@@ -45,8 +60,35 @@ function pollLight() {
   const editing = now - lastDraftInput < EDIT_POLL_MS && now - lastEditPoll >= EDIT_POLL_MS;
   LIGHT_INFLIGHT = pollLightOnce(editing).finally(() => {
     LIGHT_INFLIGHT = null;
+    restAfter(performance.now() - now);
   });
   return LIGHT_INFLIGHT;
+}
+// On a thin line the poll itself is the load: the meta of a book is 17 KB, a quarter of 100 kbit/s every five seconds. So
+// a poll that was long on its way, with what it had read again, is followed by a rest of REST_SHARE times as long, up to
+// LONGEST_REST_MS: the next one goes out before the 15 seconds after which the server stops watching a document nobody asks about
+// (docs/handbook/build-sync.md). A lost connection is found out at the usual pace.
+const REST_SHARE = 4,
+  LONGEST_REST_MS = 7_000;
+let restUntil = 0;
+/** Note how long a poll took, for the timer's next turn. */
+function restAfter(took: number) {
+  restUntil = took > 1000 && !POLL_FAILS ? performance.now() + Math.min(took * REST_SHARE, LONGEST_REST_MS) : 0;
+}
+/** Set the light poll's next turn: LIVE_MS or LIGHT_MS from now, and not before the line has rested. */
+function pollLightLater() {
+  const now = performance.now();
+  LIGHT_TIMER = setTimeout(pollInTurn, Math.max(now < liveUntil ? LIVE_MS : LIGHT_MS, restUntil - now));
+}
+/** The timer's turn: a poll, and the next turn once it is answered. A poll that somebody else asked for since may have
+ * the line resting, and a timer may wake a moment early: then the turn waits for what is left of the rest. A hidden tab
+ * polls nothing, so its turns end here (LIGHT_TIMER undefined) until it is seen again (startLightPolling), rather than
+ * wake the machine every five seconds of a night. */
+function pollInTurn() {
+  const left = restUntil - performance.now();
+  if (document.hidden) LIGHT_TIMER = undefined;
+  else if (left > 0) LIGHT_TIMER = setTimeout(pollInTurn, Math.ceil(left));
+  else void pollLight().finally(pollLightLater);
 }
 // While the tab is hidden the list is never redrawn, but if notifications are on (notifyOn) a light /api/meta?light=1
 // call (slow - the browser throttles it anyway) is still made just to surface events as notifications, so a hidden tab
@@ -64,11 +106,11 @@ function pollHiddenNotify() {
   return NOTIFY_HIDDEN_INFLIGHT;
 }
 async function pollHiddenNotifyOnce() {
-  let meta;
+  let meta: PolledMeta;
   try {
     meta = (
       await api('GET /api/meta', {
-        query: withDocQuery('?light=1') + pinNotifications().query(),
+        query: withDocQuery('?light=1&nopages=1') + pinNotifications().query(),
         what: '알림 확인',
         silent: true,
         wait: API_WAIT.POLL,
@@ -97,7 +139,7 @@ function syncHiddenNotifyTimer() {
 let LIGHT_OK_AT = 0;
 const AWAY_MS = 120000;
 async function pollLightOnce(editing = false) {
-  let meta;
+  let meta: PolledMeta;
   const visitDoc = DOC,
     visit = SWITCHSEQ,
     gap = LIGHT_OK_AT ? Date.now() - LIGHT_OK_AT : 0,
@@ -109,7 +151,7 @@ async function pollLightOnce(editing = false) {
   try {
     meta = (
       await api('GET /api/meta', {
-        query: withDocQuery(editing ? '?light=0' : '?light=1') + pinNotifications().query(),
+        query: withDocQuery((editing ? '?light=0' : '?light=1') + '&nopages=1') + pinNotifications().query(),
         what: '상태 확인',
         silent: true,
         wait: API_WAIT.POLL,
@@ -136,11 +178,12 @@ async function pollLightOnce(editing = false) {
     return;
   } // a return to the same document is a new visit too
   setPollFails(0);
-  $('#conn-lost').hidden = true;
+  if (!$('#conn-lost').hidden) $('#conn-lost').hidden = true; // written again, it would have the status line drawn
   if (was >= 2) refreshPair(); // the connection is back: the pair's switch can be pressed again
   if (back || was > 0 || versionDue()) checkVersion(drawStatus);
   // the connection is back: the pins kept while it was gone are written (offline/flow.ts)
   if (was > 0 && offlineQueue().queued()) void offlineQueue().flush();
+  documentWork().readUnreadLines();
   updateStaleBadge(meta);
   updateSyncBadge(meta.sync);
   // A moved pair (the link, the alignment or the lag list: pair_rev), or a link switch this tab made (PAIR_PINS_STALE),
@@ -156,6 +199,11 @@ async function pollLightOnce(editing = false) {
   const sig = meta.src_sig || meta.src_mtime;
   // A failed or superseded pin refresh has not observed this revision; retry it on the next light poll.
   const needsPins = LAST_PINS_REVISION === null || meta.pins_rev !== LAST_PINS_REVISION || sig !== LAST_SRC_MTIME;
+  if (
+    (LAST_SRC_MTIME !== null && sig !== LAST_SRC_MTIME) ||
+    (BUILD.lastSeq !== null && typeof meta.build_seq === 'number' && meta.build_seq !== BUILD.lastSeq)
+  )
+    liveUntil = performance.now() + LIVE_FOR_MS;
   if (sig !== LAST_SRC_MTIME || meta.building || (meta.sync && meta.sync.state === SYNC_STATE.UPDATING))
     expectUpdate(sig !== LAST_SRC_MTIME); // its pins' moves wait for its update message
   const applied = !needsPins || (await documentPins().load());
@@ -170,24 +218,26 @@ async function pollLightOnce(editing = false) {
   ) {
     markdownSurface().reading().asked = meta.src_mtime;
     markdownSurface().build();
-    // a tree image rewritten on disk shows without a reload (markdown/flow-image-refresh.ts)
-  } else if (isMarkdownDoc()) void markdownSurface().checkTreeImages();
+  } else if (isMarkdownDoc()) {
+    void markdownSurface().retryParser();
+    void markdownSurface().checkTreeImages(); // one rewritten on disk shows without a reload (markdown/flow-image-refresh.ts)
+  }
   if (applied) {
     LAST_PINS_REVISION = meta.pins_rev;
     LAST_SRC_MTIME = sig;
   }
-  // A build started via curl by another session/agent is also caught through light meta's build.state - the 1-second
-  // poll only runs during that (or when this tab itself pressed rebuild()).
+  // A build started via curl by another session/agent is also caught through light meta's build.state - the looks
+  // at the build only go on during that (or when this tab itself pressed rebuild()).
   if (meta.build && meta.build.state === BUILD_STATE.RUNNING && !BUILD.timer) pollBuild();
   // If build_seq (number of finished builds) differs from what this tab has seen, it means a build started and finished
-  // entirely within a 5-second polling gap, never seen as "running" - the details are fetched to sync up the
+  // entirely between two light polls, never seen as "running" - the details are fetched to sync up the
   // screen/banner/chip.
   else if (typeof meta.build_seq === 'number' && meta.build_seq !== BUILD.lastSeq) pollBuild();
   if (back) digestSoon(DIGEST_TAIL_MS);
 }
 // Reflects another document's staleness/in-progress build on its tab, and if that document's build finished in the
-// background, says so on the status line with [열기] - a success for NOTICE_MS, a failure until [x] - and drops the
-// meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
+// background, says so on the status line with [열기] - a success for NOTICE_MS, a failure once per document until [x], a
+// build of it that succeeds or the document on screen - and drops the meta cache (a fresh page when you switch back). A finished build of another document - or a new source of another
 // Markdown or text document - is its update: said as that document's update message with [열기]
 // (documents/flow-updates.ts checkDocUpdate, docs/handbook/viewer.md §새 소식). Each entry's translation pair is kept as
 // it comes; whether any entry's pair_rev moved (a pair appearing or going is a move) is the answer, and a move forgets
@@ -220,15 +270,17 @@ function noteOtherDocs(list: DocEntry[] | undefined) {
     if (fresh.key === DOC || was === undefined || was === fresh.build_seq) return;
     META_BY.delete(fresh.key);
     redraw = true;
-    if (fresh.last_state === BUILD_STATE.OK) checkDocUpdate(fresh.key, {});
-    else if (fresh.last_state === BUILD_STATE.OK_ERRORS || fresh.last_state === BUILD_STATE.FAIL)
+    if (fresh.last_state === BUILD_STATE.OK) {
+      sourceOk(buildFailureSource(fresh.key));
+      checkDocUpdate(fresh.key, {});
+    } else if (fresh.last_state === BUILD_STATE.OK_ERRORS || fresh.last_state === BUILD_STATE.FAIL)
       lineNote(
         translateTemplate(fresh.last_state === BUILD_STATE.FAIL ? '{name} 빌드 실패' : '{name} 빌드에 LaTeX 오류', {
           name: stored.name,
         }),
         fresh.last_state === BUILD_STATE.FAIL ? NOTICE_KIND.ERR : NOTICE_KIND.WARN,
         { label: '열기', tip: '그 문서로 바꿔 오류를 봅니다', fn: () => switchDoc(fresh.key) },
-        { literal: true },
+        { literal: true, source: buildFailureSource(fresh.key) },
       );
   });
   if (redraw) drawDocTabs();
@@ -241,11 +293,14 @@ function noteOtherDocs(list: DocEntry[] | undefined) {
   return pairMoved;
 }
 function startLightPolling() {
-  clearInterval(LIGHT_TIMER);
-  LIGHT_TIMER = setInterval(pollLight, 5000);
+  clearTimeout(LIGHT_TIMER);
+  pollLightLater();
   document.addEventListener('input', noteDraftInput, true);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) pollLight();
+    if (!document.hidden) {
+      pollLight();
+      if (LIGHT_TIMER === undefined) pollLightLater();
+    }
     syncHiddenNotifyTimer();
   });
   window.addEventListener('focus', () => pollLight());

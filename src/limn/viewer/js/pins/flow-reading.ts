@@ -2,7 +2,7 @@
 import { DOC, META, SWITCHSEQ, findAnyPin } from '../app/state.ts';
 import { pdoc, pinHasComparison } from '../documents/state.ts';
 import { VECTOR_PDF, vectorSettled } from '../pdf/state-vector.ts';
-import { commonSubsequence } from '../revisions/view-rendered-compare.ts';
+import { commonSubsequence } from '../revisions/rules-sequence.ts';
 import { locateQuotation, locateReading, locateSentence } from '../pdf/view-recovery.ts';
 import { readVisualRegion } from '../pdf/flow-pixels.ts';
 import { readFigureElement } from '../pdf/flow-figure-recovery.ts';

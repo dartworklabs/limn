@@ -63,6 +63,8 @@ What the server does defend against:
   from their merge base, which git chooses, and only when its text of the document is in that history.
   With `images=1` a Markdown document's history also takes the commits that changed only its pictures, and only those
   whose text of the document is of a commit in that history.
+- A view-only PDF is the file registered at startup: a symlink that a pull or a sync puts in its place, or in the place of
+  a folder on the way to it, is not followed, and the pages already drawn stay.
 - Images a Markdown document shows: `GET /api/asset?doc=&path=` serves an image of the manuscript tree and nothing
   else ([ADR-0030](docs/adr/0030-markdown-tree-images-and-document-links.md), Korean). It takes only a normalized
   path relative to `--manuscript` with an image suffix (`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`): a leading `/`, a
@@ -225,6 +227,48 @@ allow it only to accounts you trust: each of them can put any server it runs, an
 service of the machine, on the tailnet. `limn update` does not replace the installed copy; after a fix, an administrator
 installs it again. The design is [ADR-0081](docs/adr/0081-publish-without-operator.md) (Korean).
 
+## A home of many papers
+
+`limn home` serves every paper of a lab from one address, so what reaches it reaches all of them. It is stricter than a
+server of one manuscript:
+
+- **Who gets in.** Only people on its list, from the first start. Everyone on it sees every paper that
+  no owner or editor limited to some of them, and everyone who may edit can connect any repository that the GitHub
+  tokens of the home can read.
+- **Whose word counts.** In `tailscale` mode identity headers are believed only on a connection that **root** opened, as the
+  kernel's table of connections says (`/proc/net/tcp`): `tailscaled` runs as root, and another account of the machine
+  cannot make such a connection. Without that table (macOS) the mode does not start. Nor is a request believed that
+  comes from one of the machine's own addresses, as `X-Forwarded-For` tells: for those `tailscaled` names the machine's
+  owner, whichever account asked. So a browser or an agent **on the server itself needs a token** or another computer.
+  Do not hand the home's port on in any other way that root does, such as `tailscale serve --tcp` or a port forwarded
+  over Tailscale SSH: what comes through those could name anyone. In `local` mode only the home's own account counts,
+  and no request that a proxy handed on. Where the table is missing (macOS) **any account of the machine counts** in
+  that mode, so use it there on a computer that nobody else logs in to. In `trusted-proxy` mode the address of the proxy
+  is all that is checked, and its default is loopback: **any account of the same machine could then name anyone.** On a
+  machine that others log in to, put the proxy on another one and give its address alone with `--trusted-proxies`. There
+  is no headerless agent.
+- **Between the home and its papers.** Each paper's server listens on a unix socket in a `0700` folder. The home makes a
+  request of its own out of the one it checked, with the headers it names, and drops every identity header of the client.
+- **Builds.** LaTeX, the PDF tools and the tools for HWP and Word documents run only in containers without network or
+  home folder; without Docker a paper is refused, never built unconfined. The copy that is built has no `.git` and no link that
+  leads out of the repository. The containers share the machine's kernel, so the section below still holds: connect
+  repositories whose pushers you trust.
+- **GitHub tokens** are read-only and fine-grained, in `github.json` (`0600`). They are in no argument, setting of Git, log,
+  answer or backup. Git gets one from a helper that answers for `https://github.com` alone.
+- **Agents** get a token for a code that holds ten minutes and works once. `POST /api/agents/redeem` is the one path that
+  needs no identity; wrong codes are limited by address, and its body is small. A token ends for good when whoever made
+  it leaves the list or may only look: it does not work again when they come back.
+- **Who is nobody waits outside.** Connections that may not state an identity have 32 places for each account or address.
+  Whoever is not let in, also through the proxy, hears so before their body is read, and the connection ends within
+  seconds. A source that is read for its
+  title is read in bounded time, whatever is in it, and Git LFS filters never run.
+- **Backups** hold the pins, the list of people and the hashes of tokens, in a `0600` file. Putting pins back never puts
+  people or tokens back, which would let in who was sent away.
+
+The home runs as one account that can read every paper and every GitHub token, so give it an account of its own where
+you can. The design is [ADR-0166](docs/adr/0166-one-home-many-papers.md) to
+[ADR-0171](docs/adr/0171-a-paper-at-its-own-path.md) (Korean).
+
 ## The manuscript repository is trusted code
 
 Limn builds the manuscript with the rights of the account that runs the server. The main build runs
@@ -244,13 +288,14 @@ must not print secrets.
 
 On a machine without `latexmk`, or with `--tex docker`, the main build runs in a Docker container instead. The
 `latexmkrc` still runs, but it sees only the build copy: no home directory, no state folder, no network, no
-capabilities. SyncTeX and Poppler run in a second container that reads the state folder and cannot write it. A container
+capabilities. Limn itself reads what the build made from outside the container, and follows no symlink in the build copy
+when it does. SyncTeX and Poppler run in a second container that reads the state folder and cannot write it. A container
 shares the machine's kernel, so this limits what a manuscript can reach; it does not make an untrusted one safe to open.
 
 Comparison builds (`/api/revision-build`) are different: they compile past commits inside a `bwrap` sandbox with
-`latexmk -norc -no-shell-escape`, with no home directory, source repository or network. Running the main build the
-same way (`-norc`, a sandbox) may become an opt-in later; this is a possibility, not a promise, and nothing changes
-today — some manuscripts rely on their `latexmkrc`. The details are in
+`latexmk -norc -no-shell-escape`, with no home directory, source repository, network or environment variable of the
+server. Running the main build the same way (`-norc`, a sandbox) may become an opt-in later; this is a possibility, not
+a promise, and nothing changes today — some manuscripts rely on their `latexmkrc`. The details are in
 [build-sync.md](docs/handbook/build-sync.md) (Korean).
 
 ## Reporting a vulnerability

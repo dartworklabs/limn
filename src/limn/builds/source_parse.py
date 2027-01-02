@@ -1,33 +1,27 @@
-"""Read source identity from publication history and the optional forward SyncTeX input table."""
+"""Read the source identity a publication recorded and the optional forward SyncTeX input table."""
 
 import hashlib
-from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple, TypeGuard
 
+from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import SyncTeXInputName
+from limn.platform.values import is_int
 
 SOURCE_FORMAT = 1
 
 
-def is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """JSON objects always have string keys."""
-    return isinstance(value, dict)
-
-
-def publication_matches(history: Mapping[str, object], current: str, fingerprint: str) -> bool:
-    """Match the recorded source of the published folder even if a later attempt failed.
-
-    Exclude seeded entries, whose fingerprint can be inferred from the checkout at startup rather than the build.
-    """
-    return _published_hash(history, current) == fingerprint
-
-
-def _published_hash(history: Mapping[str, object], current: str) -> object:
-    """The src_hash the build of folder current recorded, or None without one or when startup only inferred it."""
-    by = history.get("by")
-    entry = by.get(current) if is_object(by) else None
-    return entry.get("src_hash") if is_object(entry) and not entry.get("seeded") else None
+def number_pairs(value: object) -> dict[str, tuple[int, int]] | None:
+    """A JSON object whose every value is a list of two whole numbers, as pairs by name; None for anything else."""
+    if not is_object(value):
+        return None
+    pairs: dict[str, tuple[int, int]] = {}
+    for name, given in value.items():
+        numbers = [number for number in given if is_int(number)] if is_list(given) else []
+        if len(numbers) != 2:
+            return None
+        pairs[name] = (numbers[0], numbers[1])
+    return pairs
 
 
 REGISTRATION_DIGITS = 16
@@ -48,52 +42,6 @@ def names_registration(value: object, registration: bytes) -> bool:
         and len(value) == 2 * REGISTRATION_DIGITS
         and value == bind_registration(registration, value)
     )
-
-
-def content_entries(history: Mapping[str, object]) -> dict[str, dict[str, object]]:
-    """The history's builds by name, each src_hash cut to the digits that binding leaves alone: builds of the same
-    content compare equal whichever registration they are bound to, and beside one from before the binding."""
-    by = history.get("by")
-    found: dict[str, dict[str, object]] = {}
-    for name, entry in (by if is_object(by) else {}).items():
-        if is_object(entry):
-            digest = entry.get("src_hash")
-            found[name] = {**entry, "src_hash": digest[REGISTRATION_DIGITS:] if isinstance(digest, str) else None}
-    return found
-
-
-def published_for(history: Mapping[str, object], current: str, registration: bytes) -> bool:
-    """Whether the build that published folder current recorded this registration, whatever the source holds now."""
-    return names_registration(_published_hash(history, current), registration)
-
-
-def restated_builds(history: Mapping[str, object], name: str, fingerprint: str) -> list[dict[str, object]]:
-    """The history's builds with fingerprint in build `name`, which was proved to be made from it: an entry startup only
-    guessed at becomes a recorded one. Builds that hold the digest it replaces get it too, so builds of one manuscript
-    still compare equal."""
-    builds = history.get("builds")
-    entries = [entry for entry in builds if is_object(entry)] if _is_list(builds) else []
-    replaced = {entry.get("src_hash") for entry in entries if entry.get("build") == name} - {None}
-    found: list[dict[str, object]] = []
-    for entry in entries:
-        if entry.get("build") == name:
-            found.append({key: value for key, value in entry.items() if key != "seeded"} | {"src_hash": fingerprint})
-        else:
-            found.append({**entry, "src_hash": fingerprint} if entry.get("src_hash") in replaced else entry)
-    return found
-
-
-def _is_list(value: object) -> TypeGuard[list[object]]:
-    return isinstance(value, list)
-
-
-def is_utf8(rel: str) -> bool:
-    """Whether the name rel can be written as UTF-8: False for one holding a lone surrogate."""
-    try:
-        rel.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
 
 
 FORWARD_NAMES_MAX = 8
@@ -161,7 +109,7 @@ def _input_entry(value: object) -> InputNames | None:
     if not is_object(value):
         return None
     names = value.get("names")
-    if not _is_list(names) or len(names) > FORWARD_NAMES_MAX:
+    if not is_list(names) or len(names) > FORWARD_NAMES_MAX:
         return None
     # A full list written before the overflow flag might have been silently truncated.
     overflow = value.get("overflow", len(names) == FORWARD_NAMES_MAX)

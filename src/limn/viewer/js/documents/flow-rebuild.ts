@@ -5,6 +5,7 @@
 // the keys and the panel name the page that line is on while any of it is. gap: with the edge in the space above that
 // page (frac 0), how far under it the page's top stands. y and h: where that page's top stood under the scroller's top
 // and its height, so restoreAnchor can tell a re-fit that moved nothing.
+import { at } from '../platform/base.ts';
 import {
   BUILD_ERR_BY,
   DOC,
@@ -17,16 +18,16 @@ import {
   setMeta,
 } from '../app/state.ts';
 import { html, setHtml } from '../platform/markup.ts';
-import { translate } from '../platform/i18n.ts';
+import { serverLines, translate } from '../platform/i18n.ts';
 import { api } from '../platform/api.ts';
 import { announce, sourceOk } from '../platform/notices.ts';
 import { drawMeta } from './view-meta.ts';
 import { pullSuffix } from './view-build-chip.ts';
 import { setBuildError, SHOWN_BUILD } from './state-build.ts';
 import { NOTICE_HOST } from '../platform/tables.ts';
-import { $, findAll, findElement } from '../platform/dom.ts';
+import { $, badgeFocus, badgeRefocus, findAll } from '../platform/dom.ts';
 import { BUILD_STATE } from '../app/rules-tables.ts';
-import { docInfo, withDocQuery } from './state.ts';
+import { docInfo, noPdfYet, withDocQuery } from './state.ts';
 import { drawDocTabs } from './view-tabs.ts';
 import { changesView, documentPins, documentWork, markdownSurface, pageSurface, verdictHold } from './state-seams.ts';
 import { topAnchor, restoreAnchor } from '../layout/flow.ts';
@@ -109,6 +110,8 @@ async function refreshDoc(meta?: Meta) {
     listed.n_pages = snapshot.pages.length;
     drawDocTabs();
   }
+  // A pin's number that has the focus is drawn at its new place only once the pins are read again (load, below).
+  const focusedBadge = badgeFocus();
   const same = META && snapshot.pages.length === META.pages.length;
   const changedBuild = META?.pages_build !== snapshot.pages_build;
   setMeta(snapshot);
@@ -121,9 +124,8 @@ async function refreshDoc(meta?: Meta) {
     pageSurface().releaseVector();
     findAll(document, '.pg', HTMLElement).forEach((pageElement, index) => {
       const page = knownMeta().pages[index];
-      pageElement.dataset.ptw = String(page.pt_w);
       pageElement.style.aspectRatio = page.pt_w + ' / ' + page.pt_h;
-      findElement(pageElement, 'img', HTMLImageElement).src = pageSurface().pageSource(page);
+      pageSurface().showPicture(pageElement, page);
     });
     pageSurface().reapplyScale();
   } else {
@@ -139,6 +141,7 @@ async function refreshDoc(meta?: Meta) {
   pageSurface().openVector();
   if (document.body.classList.contains('revision-open')) changesView().load();
   await documentPins().load();
+  if (visitDoc === DOC && seq === SWITCHSEQ) badgeRefocus(focusedBadge);
 }
 // On ok_errors|fail, the panel itself is opened right away: it is where a failed build is said (with the pull's line,
 // pullSuffix), and the status line's failure item (compact) and #build-err-chip (the desktop's chips, while the panel
@@ -151,7 +154,7 @@ function showBuildErr(build: BuildStatus, say?: boolean) {
   const panel = $('#build-err');
   const title = buildErrTitle(build);
   if (say) announce(title, true);
-  const log = String(build.log_tail || '')
+  const log = serverLines(String(build.log_tail || ''))
     .split('\n')
     .slice(-20)
     .join('\n');
@@ -170,19 +173,18 @@ function showBuildErr(build: BuildStatus, say?: boolean) {
 // forced (api's source is the method and URL). A failed [PDF 재빌드] says itself under its own; an answered one clears
 // it, and so does a later build of that document, which refreshDoc shows.
 function rebuildSources(doc: string | null): string[] {
-  return ['/api/rebuild?async=1', '/api/rebuild?async=1&force=1'].map(
-    (url) => 'POST ' + withDocQuery(url, doc || undefined),
+  return ['POST /api/rebuild?async=1', 'POST /api/rebuild?async=1&force=1'].map((source) =>
+    withDocQuery(source, doc || undefined),
   );
 }
 // The title of a build's failure (fail) or its LaTeX errors (ok_errors), with the pull's line: the error panel's, and
-// what showBuildErr reads out.
+// what showBuildErr reads out. A failure says what the screen shows meanwhile: the PDF of the build before, or that
+// there is none yet (noPdfYet).
 function buildErrTitle(build: BuildStatus): string {
+  const failed = noPdfYet() ? '빌드 실패 — 아직 PDF가 없습니다' : '빌드 실패 — 화면은 이전 PDF입니다';
   return (
-    translate(
-      build.state === BUILD_STATE.FAIL
-        ? '빌드 실패 — 화면은 이전 PDF입니다'
-        : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다',
-    ) + pullSuffix(build)
+    translate(build.state === BUILD_STATE.FAIL ? failed : 'PDF를 재빌드했지만 LaTeX 오류가 있습니다') +
+    pullSuffix(build)
   );
 }
 // Closes the build error panel; its chip stays while the error does (syncBuildErrChip).
@@ -203,7 +205,7 @@ function syncBuildErrChip() {
 function downloadPdf() {
   if (!META || !META.pages_build) return;
   const link = document.createElement('a');
-  link.href = withDocQuery('/pdf?build=' + encodeURIComponent(META.pages_build) + '&download=1');
+  link.href = at(withDocQuery('/pdf?build=' + encodeURIComponent(META.pages_build) + '&download=1'));
   link.download = '';
   link.hidden = true;
   document.body.appendChild(link);

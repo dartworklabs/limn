@@ -10,7 +10,8 @@ Run: uv run pytest -q src/limn/sync/tests/test_figure_pull.py
 import shutil
 from pathlib import Path
 
-from limn.builds.artifacts import BuildOk, cur_pages, state_snapshot
+from limn.builds.document_store import cur_pages, state_snapshot
+from limn.builds.values import BuildOk
 
 from helpers import Base, minimal_pdf, ps, set_config
 from helpers_figure import FIGURE_SPEC, FigureRepo, fake_poppler, make_figure_set_docs

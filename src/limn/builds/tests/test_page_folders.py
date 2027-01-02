@@ -1,4 +1,4 @@
-"""limn.builds.artifacts.PageFolderCache: what a run keeps of a published page folder.
+"""limn.builds.page_folder_store.PageFolderCache: what a run keeps of a published page folder.
 
 The light poll (GET /api/meta?light=1, every few seconds per open viewer) reports the pages of the build on screen:
 how many there are and each one's size. Reading them is one folder listing and one opened image per page, and every
@@ -16,11 +16,21 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from limn.builds import artifacts
-from limn.builds.artifacts import FolderPages, PageFolderCache, count_folder_pages, page_list, read_folder_pages
+from limn.builds import document_store, page_folder_store, published_maps
+from limn.builds.page_folder_store import (
+    FolderPages,
+    PageFolderCache,
+    count_folder_pages,
+    has_images_at,
+    page_list,
+    read_folder_pages,
+)
+from limn.builds.png_parse import Ppm, png_from_ppm
+from limn.builds.published_maps import BuildMapCache
+from limn.builds.queries import BuildQueries
 from limn.runtime.documents import Doc, RunPaths
 
-from helpers import fs_calls
+from helpers import fs_calls, opened
 from helpers_figure import png_header
 
 B1, B2, B3 = "pages-20260101000000", "pages-20260101000001", "pages-20260101000001-1"
@@ -78,16 +88,16 @@ class PageState(Fixture):
         legacy.mkdir()
         ptr = self.ms.dir / "pages.cur"
         ptr.unlink()
-        self.assertEqual(artifacts.cur_pages(self.ms), legacy)
+        self.assertEqual(document_store.cur_pages(self.ms), legacy)
         for bad in (b"pages-\xff\xfe", b"../pages"):
             with self.subTest(pointer=bad):
                 ptr.write_bytes(bad)
-                self.assertEqual(artifacts.cur_pages(self.ms), legacy)
+                self.assertEqual(document_store.cur_pages(self.ms), legacy)
 
     def test_undecodable_build_markers_are_absent(self):
         """Invalid UTF-8 in the time or commit marker leaves that value unknown."""
         self.ms.dir.mkdir(parents=True)
-        for name, read in (("built_at.txt", artifacts.read_built_at), ("head.txt", artifacts.read_head)):
+        for name, read in (("built_at.txt", document_store.read_built_at), ("head.txt", document_store.read_head)):
             with self.subTest(name=name):
                 self.assertIsNone(read(self.ms))
                 (self.ms.dir / name).write_bytes(b"\xff")
@@ -96,9 +106,9 @@ class PageState(Fixture):
     def test_build_status_ignores_an_undecodable_time_marker(self):
         """The status snapshot also has no build time when the marker cannot be decoded."""
         self.ms.dir.mkdir(parents=True)
-        self.assertIsNone(artifacts.state_snapshot(self.ms)["built_at"])
+        self.assertIsNone(document_store.state_snapshot(self.ms)["built_at"])
         (self.ms.dir / "built_at.txt").write_bytes(b"\xff")
-        self.assertIsNone(artifacts.state_snapshot(self.ms)["built_at"])
+        self.assertIsNone(document_store.state_snapshot(self.ms)["built_at"])
 
 
 class ReadingAFolder(Fixture):
@@ -136,6 +146,23 @@ class ReadingAFolder(Fixture):
         self.assertEqual(pages.rows(150), [{"name": "page-1.png", "pt_w": 144.0, "pt_h": 72.0}])
         self.assertEqual(pages.rows(300), [{"name": "page-1.png", "pt_w": 72.0, "pt_h": 36.0}])
 
+    def test_rows_of_images_that_name_their_dpi_are_sized_at_it(self):
+        """A run with another --dpi than the one that drew the images still answers the page's own points."""
+        for drawn in (1, 72, 100, 150, 151, 299, 300, 1200):
+            with self.subTest(drawn=drawn):
+                folder = Path(self.tmp.name) / str(drawn)
+                folder.mkdir()
+                (folder / "page-1.png").write_bytes(png_from_ppm(Ppm(4, 2, memoryview(bytes(24))), drawn))
+                rows = [{"name": "page-1.png", "pt_w": 4 * 72.0 / drawn, "pt_h": 2 * 72.0 / drawn}]
+                self.assertEqual(read_folder_pages(folder).rows(150), rows)
+                self.assertTrue(has_images_at(folder, drawn))
+                self.assertFalse(has_images_at(folder, drawn + 1))
+
+    def test_images_that_name_no_dpi_pass_for_any(self):
+        """Nothing says they are to be drawn again; no images at all are."""
+        self.assertTrue(has_images_at(publish(self.ms, B1, [(300, 150)]), 100))
+        self.assertFalse(has_images_at(self.ms.dir / "none", 100))
+
     def test_rows_are_new_each_call(self):
         """A caller that writes into the rows it was given (BuildQueries.page_facts does) changes no later answer."""
         pages = read_folder_pages(publish(self.ms, B1, [(300, 150)]))
@@ -166,6 +193,31 @@ class KeepingAFolder(Fixture):
         self.assertEqual((first.count, len(first.sized)), (3, 3))
         self.assertEqual(disk_reads(counts), 0)
         self.assertEqual(cache.held(), 3)
+
+    def test_a_drag_and_a_list_of_pins_open_no_page_image_of_the_build_on_screen(self):
+        """What a pick reads of the pages, their count for a new pin and the sizes the marks of a list are measured on
+        come from the memory: a book has more than a thousand images. The build before it, named by a pick made on it,
+        is read from its folder, slimmed or not, with the sizes it recorded."""
+        old = publish(self.ms, B1, [(300, 150)] * 2)
+        new = publish(self.ms, B2, [(450, 300)] * 3)
+        maps, cache = BuildMapCache(), PageFolderCache()
+        queries = BuildQueries(lambda: maps, pages=lambda: cache)
+        facts = queries.document_facts(self.ms, self.ms.src, self.ms.dir, 150)
+        first = facts.pick_pages(None)
+        self.assertEqual(first, (new, [(216.0, 144.0)] * 3))
+        for ask in (
+            lambda: facts.pick_pages(None),
+            lambda: facts.pick_pages(B2),
+            lambda: (new, [(216.0, 144.0)] * facts.page_count(B2)),
+            lambda: (queries.boxes(self.ms, 150) and None) or first,
+        ):
+            files, answer = opened(ask, self.ms.dir)
+            self.assertEqual(answer, first)
+            self.assertEqual([path for path in files if path.endswith(".png")], [])
+        before = facts.pick_pages(B1)
+        self.assertEqual(before, (old, [(144.0, 72.0)] * 2))
+        page_folder_store.slim_pages(old)
+        self.assertEqual(facts.pick_pages(B1), before)
 
     def test_the_second_read_costs_the_same_for_three_pages_as_for_thirty(self):
         """What a kept folder costs does not grow with its pages."""
@@ -291,8 +343,8 @@ class KeepingAFolder(Fixture):
 
     def test_the_default_limit_is_the_module_constant(self):
         """A run's cache holds at most PAGE_ROWS_MAX rows."""
-        self.assertEqual(PageFolderCache().max_rows, artifacts.PAGE_ROWS_MAX)
-        self.assertEqual(artifacts.PAGE_ROWS_MAX, 4096)
+        self.assertEqual(PageFolderCache().max_rows, page_folder_store.PAGE_ROWS_MAX)
+        self.assertEqual(page_folder_store.PAGE_ROWS_MAX, 20_000)
 
     def test_two_caches_share_nothing(self):
         """What one run keeps another run does not have."""
@@ -331,3 +383,42 @@ class CountingAFolder(Fixture):
         folder = publish(self.ms, B1, [(300, 150)] * 3)
         (folder / "page-3.png").write_bytes(b"")
         self.assertEqual(PageFolderCache().count(self.ms, folder), 3)
+
+
+class SizingForARequest(Fixture):
+    """PageFolderCache.sizes and the pin queries' document facts: a request that asks the page sizes of one build many
+    times (a pair place asks them about ten times) opens the page images of the build on screen once per run."""
+
+    def facts(self):
+        """The document facts the build queries of one run bind, over one memory of the pages on screen."""
+        maps = published_maps.BuildMapCache()
+        return BuildQueries(lambda: maps).pins().document_facts(self.ms, self.ms.src, self.ms.dir, 150)
+
+    def test_the_build_on_screen_is_opened_once(self):
+        """The second answer opens no page image, by name or as the build on screen, and is the first one."""
+        shown = publish(self.ms, B1, [(300, 150)] * 40)
+        facts = self.facts()
+        first = facts.pick_pages(None)
+        self.assertEqual(first, (shown, [(144.0, 72.0)] * 40))
+        for ask in (lambda: facts.pick_pages(None), lambda: facts.pick_pages(B1)):
+            counts, got = fs_calls(ask)
+            self.assertEqual(got, first)
+            self.assertLess(disk_reads(counts), 5)
+
+    def test_the_next_build_is_sized_from_its_own_images(self):
+        """Once another build is on screen its sizes are answered, and those of the one before under its own name."""
+        before = publish(self.ms, B1, [(300, 150)])
+        facts = self.facts()
+        facts.pick_pages(None)
+        after = publish(self.ms, B2, [(150, 150), (150, 300)])
+        self.assertEqual(facts.pick_pages(None), (after, [(72.0, 72.0), (72.0, 144.0)]))
+        self.assertEqual(facts.pick_pages(B1), (before, [(144.0, 72.0)]))
+
+    def test_a_held_build_without_images_answers_its_record(self):
+        """A build that is no longer on screen and lost its images is sized from what slimming recorded."""
+        held = publish(self.ms, B1, [(300, 150)])
+        cache = PageFolderCache()
+        cache.sizes(self.ms, held, 150)
+        publish(self.ms, B2, [(150, 150)])
+        page_folder_store.slim_pages(held)
+        self.assertEqual(cache.sizes(self.ms, held, 150), [(144.0, 72.0)])

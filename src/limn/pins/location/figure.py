@@ -10,18 +10,20 @@ never the PDF. What it cannot answer with lines it answers with a FigureFallback
 region answer. No HTTP here: location.http shapes every body.
 
 A map numbers the lines of the script as it was rendered. When the build kept those lines (its source record,
-BuildOnScreen.built_lines), every rung's range is carried over to the script as it is now (mapping.carry_range), so
+BuildOnScreen.built_lines), every rung's range is carried over to the script as it is now (synctex_lines.carry_range), so
 an edit made since - with or without a new render - does not put the answer on whatever moved into those numbers.
 """
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal, TypeAlias
+from typing import Literal, TypeAlias
 
 from limn.pins.element import ElementImpl, PinElement
 from limn.pins.location.copies_store import SyncedCopies
-from limn.pins.location.mapping import carry_range, paired_lines, snippet
+from limn.pins.location.overlaps import RangeOverlap
+from limn.pins.location.synctex_lines import carry_range, paired_lines
+from limn.pins.location.tex_blocks import snippet
 from limn.pins.needs import ElementChoice, FigureElement, FigureMapUnavailable
 from limn.platform.files import ManuscriptFile, file_in_tree, tree_part
 from limn.runtime.documents import Doc
@@ -76,7 +78,7 @@ class PickedElement:
     rungs: tuple[Rung, ...]
     quote: str
     el: PinElement
-    overlaps: list[dict[str, Any]]
+    overlaps: list[RangeOverlap]
     pdf_build: str
     redrawing: bool
     path_names: tuple[str, ...] = ()
@@ -109,7 +111,7 @@ def lines_now(lo: int, hi: int, lines: Sequence[str], built: Sequence[str] | Non
     built is the script as the map's build kept it, None when it kept none: the numbers are then used as they are, and
     stand when they fit the file (1 <= lo <= hi <= len(lines)). With built, the numbers must fit built - a record they
     do not fit is not the script the map was rendered from - and the range is carried over to lines
-    (mapping.carry_range: the span of its lines still there). When no line of it with text is still there, the code
+    (synctex_lines.carry_range: the span of its lines still there). When no line of it with text is still there, the code
     was rewritten or removed, and the answer is what took its place (rewritten_place), if that can be told. A script
     that is still line for line what the build kept keeps the map's numbers."""
     if built is None:
@@ -127,7 +129,7 @@ def rewritten_place(lo: int, hi: int, lines: Sequence[str], built: Sequence[str]
     range none of whose lines with text survived; None when the code was removed or its place cannot be told.
 
     The range lies in a stretch of built that did not survive, between the nearest surviving line before lo and the
-    nearest after hi (mapping.paired_lines; the file's start or end where there is none); the lines of the script now
+    nearest after hi (synctex_lines.paired_lines; the file's start or end where there is none); the lines of the script now
     between those two took its place. No line there: the code was removed, and the answer is None - never the lines
     that moved into its numbers. As many lines there as the stretch had (an edit in place: the arguments of a call
     changed, a block indented): the range keeps its offset in the stretch. Otherwise the place is known only when the
@@ -200,20 +202,17 @@ def read_source(D: Doc, rel: str, root: Path, state: Path) -> tuple[ManuscriptFi
 def pick_figure(
     D: Doc,
     page_no: int,
-    box: tuple[float, float, float, float],
-    size: tuple[float, float],
     frac: list[float] | None,
     pdir: Path,
     selection: ElementChoice | FigureMapUnavailable,
     root: Path,
     state: Path,
-    overlaps: Callable[[str, int, int], list[dict[str, Any]]],
+    overlaps: Callable[[str, int, int], list[RangeOverlap]],
     redrawing: bool,
     built_lines: Callable[[Path], Sequence[str] | None],
     counted: SyncedCopies,
 ) -> PickedElement | FigureFallback:
-    """A drag on figure document D's page page_no (box in points, size the page's, frac the viewer's as sent) traced
-    through selection, the build owner's answer for that drag on the map of the page directory pdir it was made on:
+    """A drag on figure document D's page page_no (frac is the viewer's box as sent) traced through selection, the build owner's answer for that drag on the map of the page directory pdir it was made on:
     the element's lines (PickedElement), or why not (FigureFallback) - no loadable map or no such page in it
     (figure_map_unavailable, no element), or a chosen element whose src is missing, unreadable, outside D.src or
     names no code that stands in its file now (element_without_source, with that element). overlaps gives the stored

@@ -1,4 +1,5 @@
 // ------------------------------------------------ A verdict reason's drafts, kept per pin (sessionStorage)
+import { own } from '../platform/base.ts';
 import { META } from '../app/state.ts';
 import { isRecord } from '../platform/tables.ts';
 type ReasonDraft = {
@@ -46,7 +47,7 @@ function draftStorageKey() {
 // is when the others are written back.
 function readAllDrafts(): Record<string, unknown> {
   try {
-    const stored: unknown = JSON.parse(sessionStorage.getItem(draftStorageKey()) || 'null');
+    const stored: unknown = JSON.parse(sessionStorage.getItem(own(draftStorageKey())) || 'null');
     return isRecord(stored) && stored.v === DRAFT_VERSION && isRecord(stored.d) ? stored.d : {};
   } catch (error) {
     return {};
@@ -55,8 +56,8 @@ function readAllDrafts(): Record<string, unknown> {
 function saveAllDrafts(drafts: Record<string, unknown>) {
   try {
     if (Object.keys(drafts).length)
-      sessionStorage.setItem(draftStorageKey(), JSON.stringify({ v: DRAFT_VERSION, d: drafts }));
-    else sessionStorage.removeItem(draftStorageKey());
+      sessionStorage.setItem(own(draftStorageKey()), JSON.stringify({ v: DRAFT_VERSION, d: drafts }));
+    else sessionStorage.removeItem(own(draftStorageKey()));
   } catch (error) {}
 }
 // A verdict's draft key (id a pin number) or a page's (id 'p<page>').

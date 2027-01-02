@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple, TypeAlias, TypeVar
+from typing import NamedTuple, TypeAlias, TypeVar
 
 from limn.runtime.documents import Doc
 from limn.security import access
@@ -12,15 +12,18 @@ from limn.web.reply import Reply
 
 class GetRequest(NamedTuple):
     """A guarded GET with its selected document, request-local identity facts and its If-None-Match header (None
-    without one): a route whose answer carries an ETag may tell a 304 before it reads what it would send."""
+    without one): a route whose answer carries an ETag may tell a 304 before it reads what it would send. arrived is
+    when every check had passed and before it queued for a computation slot (time.monotonic_ns()): an answer whose
+    computation began later may be shared with it (limn.platform.sharing). Without one no answer is late enough."""
 
     path: str
     query: Query
     doc: Doc
-    actor: dict[str, Any]
+    actor: access.Actor
     principal: access.Principal
     host_raw: str
     if_none_match: str | None = None
+    arrived: int = 2**63 - 1
 
 
 GetRoute: TypeAlias = Callable[[GetRequest], Reply | None]
@@ -30,7 +33,7 @@ class PostDocRequest(NamedTuple):
     """A guarded POST with parsed JSON, its selected document and request-local identity."""
 
     query: Query
-    body: dict[str, Any]
+    body: dict[str, object]
     doc: Doc
     actor: access.PostAuthority
     principal: access.Principal
@@ -49,7 +52,7 @@ class PinActionRequest(NamedTuple):
 
     pid: int
     actor: access.PostAuthority
-    body: dict[str, Any]
+    body: dict[str, object]
     principal: access.Principal
 
 
@@ -60,7 +63,7 @@ class OtherPostRequest(NamedTuple):
     """A guarded POST with no selected document or pin."""
 
     actor: access.PostAuthority
-    body: dict[str, Any]
+    body: dict[str, object]
     principal: access.Principal
 
 
@@ -93,9 +96,9 @@ class RouteBundle:
     get: tuple[GetRoute, ...] = ()
     get_packaged: tuple[GetRoute, ...] = ()
     post_documents: tuple[PostDocRoute, ...] = ()
-    pin_actions: Mapping[str, PinAction] = field(default_factory=dict)
-    other_posts: Mapping[str, OtherPost] = field(default_factory=dict)
-    policies: Mapping[str, PathPolicy] = field(default_factory=dict)
+    pin_actions: Mapping[str, PinAction] = field(default_factory=dict[str, PinAction])
+    other_posts: Mapping[str, OtherPost] = field(default_factory=dict[str, OtherPost])
+    policies: Mapping[str, PathPolicy] = field(default_factory=dict[str, PathPolicy])
 
 
 Route = TypeVar("Route")

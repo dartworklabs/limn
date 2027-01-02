@@ -9,12 +9,13 @@
 // new Notification()); tag is the pin number, so the same pin collapses into one slot. If the tab is visible and
 // focused, the status line says it instead. This only works in a secure context (an https tailnet address, or
 // http://127.0.0.1/localhost) - the browser blocks plain http on other hosts.
+import { BASE, at, own } from '../platform/base.ts';
 import { DOC, DROPPED, MENTION_ONLY, META, OPEN_CARDS, SWITCHSEQ, findAnyPin, setMentionOnly } from '../app/state.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { prefs, savePrefs, selectSection } from '../platform/prefs.ts';
 import { api } from '../platform/api.ts';
 import { announce, groupNote, quietNote } from '../platform/notices.ts';
-import { hashDoc } from '../documents/view-tabs.ts';
+import { docHash, hashDoc, hashPin, hashSide, setHash } from '../documents/view-tabs.ts';
 import { switchDoc } from '../documents/flow-switch.ts';
 import { syncHiddenNotifyTimer } from '../documents/flow-polling.ts';
 import { setSide } from '../layout/flow.ts';
@@ -51,7 +52,7 @@ let NOTIFY_CURSOR_MEM: number | null = null;
 function notifyCursor(): number | null {
   let stored = NaN;
   try {
-    stored = parseInt(localStorage.getItem('pinNotifyCursor') || '', 10);
+    stored = parseInt(localStorage.getItem(own('pinNotifyCursor')) || '', 10);
   } catch (error) {}
   const remembered = NOTIFY_CURSOR_MEM;
   return isNaN(stored) ? remembered : remembered !== null && remembered > stored ? remembered : stored;
@@ -65,7 +66,7 @@ function setNotifyCursor(cursor: number) {
 function putNotifyCursor(cursor: number) {
   NOTIFY_CURSOR_MEM = cursor;
   try {
-    localStorage.setItem('pinNotifyCursor', String(cursor));
+    localStorage.setItem(own('pinNotifyCursor'), String(cursor));
   } catch (error) {}
 }
 function notifyQuery() {
@@ -93,11 +94,11 @@ function pickNotifications(events: PinEvent[] | null | undefined, me: Me | null 
   });
   return Array.from(by.values()).sort((earlier, later) => earlier.seq - later.seq);
 }
+/** The title and the body a notification of an event shows: which pin, who did what, and the first line of its excerpt,
+ * cut at 80 characters (code points, so never inside an emoji). */
 function notifyText(event: SaidEvent) {
   const name = who(event.by) || translate('누군가'),
-    excerpt = String(event.excerpt || '')
-      .split('\n')[0]
-      .slice(0, 80),
+    excerpt = [...String(event.excerpt || '').split('\n')[0]].slice(0, 80).join(''),
     values = { name: name, text: excerpt };
   const body =
     {
@@ -140,7 +141,7 @@ async function notifyShow(event: PinEvent) {
     const registration = WORKER_REGISTRATION || (await navigator.serviceWorker.ready);
     await registration.showNotification(shown.title, {
       body: shown.body,
-      tag: 'pin-' + event.pin,
+      tag: 'pin-' + event.pin + BASE, // the papers of one origin share its notifications
       icon: (
         findMaybe(document, 'link[rel=apple-touch-icon]', HTMLLinkElement) ||
         findMaybe(document, 'link[rel=icon]', HTMLLinkElement)
@@ -151,7 +152,7 @@ async function notifyShow(event: PinEvent) {
       data: {
         pin: event.pin,
         doc: event.doc,
-        url: '/#doc=' + encodeURIComponent(event.doc || '') + '&pin=' + event.pin,
+        url: at('/#doc=' + encodeURIComponent(event.doc || '') + '&pin=' + event.pin),
       },
     });
   } catch (err) {}
@@ -265,7 +266,7 @@ function notifyHandle(meta: PinEventsMeta | null | undefined) {
 async function notifyRegister() {
   if (!notifySupported()) return null;
   try {
-    WORKER_REGISTRATION = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    WORKER_REGISTRATION = await navigator.serviceWorker.register(at('/sw.js'), { scope: at('/') });
     return WORKER_REGISTRATION;
   } catch (error) {
     return null;
@@ -363,10 +364,6 @@ function notifyWhy(text: string) {
 }
 // Clicking a notification (service worker -> postMessage, or a new tab's #doc=<key>&pin=<number>) switches to that
 // document and opens that pin.
-function hashPin() {
-  const match = /(?:^#|[#&])pin=(\d{1,9})(?:&|$)/.exec(window.location.hash || '');
-  return match ? +match[1] : null;
-}
 // Reads a one-shot pin link (#doc=<key>&pin=<n>[&act=restore]) and removes pin=/act= from the address right away, so a
 // reload never repeats it (a reload of an &act=restore link would restore again a pin someone has since deleted).
 function takeLinkHash() {
@@ -379,25 +376,26 @@ function takeLinkHash() {
     window.history.replaceState(
       window.history.state,
       '',
-      window.location.pathname + window.location.search + (link.doc ? '#doc=' + link.doc : ''),
+      window.location.pathname + window.location.search + (link.doc ? docHash(link.doc, hashSide()) : ''),
     );
   return link;
 }
 // restore = the [되살리기] action of a 'dropped' notification: bring the pin back from the Trash first (never for a
 // viewer). The list is read again first and the link goes on once it shows a snapshot asked for since then - its own
 // read's, or a newer read's that overtook it (the light poll the tab's return sets off) - and stops only when the read
-// failed: an earlier list could restore a pin from a Trash that no longer holds it.
-async function openPinFromLink(doc: string | null | undefined, pin: number, restore?: boolean) {
+// failed: an earlier list could restore a pin from a Trash that no longer holds it. isRead = the list was read for this
+// page a moment ago (boot): a pin that is in it is gone to without reading all of them a second time.
+async function openPinFromLink(doc: string | null | undefined, pin: number, restore?: boolean, isRead = false) {
   if (!pin) return;
   if (doc && doc !== DOC && docInfo(doc)) {
-    const opening = switchDoc(doc),
+    const opening = switchDoc(doc, { retry: () => void openPinFromLink(doc, pin, restore) }),
       visit = SWITCHSEQ;
     await opening;
     if (DOC !== doc || visit !== SWITCHSEQ) return;
   }
   const visit = SWITCHSEQ,
     visitDoc = DOC;
-  const now = await loadPinsNow();
+  const now = (isRead && !!findAnyPin(pin)) || (await loadPinsNow());
   if (!now || DOC !== visitDoc || visit !== SWITCHSEQ) return;
   if (restore && !isViewer() && !findAnyPin(pin) && DROPPED.some((x) => x.id === pin)) {
     await restorePin(pin);
@@ -434,7 +432,10 @@ if ('serviceWorker' in navigator)
   });
 window.addEventListener('hashchange', () => {
   const link = takeLinkHash();
-  if (link.pin) openPinFromLink(link.doc, link.pin, link.restore);
+  if (!link.pin) return;
+  // A switch writes the address of its document; without one it names what is on screen, whatever keys the link had.
+  if (!link.doc || link.doc === DOC || !docInfo(link.doc)) setHash(DOC);
+  openPinFromLink(link.doc, link.pin, link.restore);
 });
 // Sets WORKER_REGISTRATION, which this module declares, for another module that changes it (ADR-0042 D1); answers the
 // value.

@@ -22,17 +22,19 @@ Host = NewType("Host", str)  # a lower-case DNS name or IP address, without a tr
 Port = NewType("Port", int)  # 1-65535; the scheme's default when the URL names none
 DocumentPath = NewType("DocumentPath", str)  # a document's path below the repository root, POSIX separators
 DocumentKey = NewType("DocumentKey", str)  # the document's key in this start (main for a single document)
+HomePaper = NewType("HomePaper", str)  # a paper's id at a home of many papers, "" for a server of its own
 InstanceName = NewType("InstanceName", str)  # an instance's name in this machine's config folder
 
 
 @dataclass(frozen=True)
 class Origin:
-    """Where an instance is reached: scheme, host and port. Two URLs name one instance when their origins are equal;
-    the path and a trailing slash do not count."""
+    """Where an instance is reached: scheme, host and port, and at a home of many papers (docs/handbook/home.md) the
+    paper. Two URLs name one instance when these are equal; any other path and a trailing slash do not count."""
 
     scheme: Scheme
     host: Host
     port: Port
+    paper: HomePaper = HomePaper("")
 
 
 @dataclass(frozen=True)
@@ -54,10 +56,6 @@ class DocumentClaims:
     def claim_of(self, path: DocumentPath) -> InstanceClaim | None:
         """The entry that claims the document at `path`, or None when no entry does."""
         return next((c for c in self.instances if path in c.documents), None)
-
-    def entry_at(self, origin: Origin) -> InstanceClaim | None:
-        """The entry for the instance at `origin`, or None when the file has none."""
-        return next((c for c in self.instances if c.origin == origin), None)
 
 
 @dataclass(frozen=True)
@@ -167,17 +165,6 @@ def here(verdict: Verdict) -> bool:
             return False
         case _:
             assert_never(verdict)
-
-
-def served_here(judged: Sequence[Judged]) -> tuple[Judged, ...]:
-    """The documents this instance claims, in order."""
-    return tuple(j for j in judged if here(j.verdict))
-
-
-def blocking(judged: Sequence[Judged]) -> tuple[Judged, ...]:
-    """The documents whose verdict stops this start, in order. A start is refused when any is - all of it, never some
-    documents left out, so the documents people know an instance serves never change silently."""
-    return tuple(j for j in judged if blocks(j.verdict))
 
 
 def claimable(judged: Sequence[Judged]) -> tuple[DocumentPath, ...]:

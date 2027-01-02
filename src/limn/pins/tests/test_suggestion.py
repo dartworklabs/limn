@@ -22,7 +22,7 @@ from limn.pins.suggestion import (
     without_cr,
 )
 from limn.runtime.documents import DOC_KEY_RE
-from limn.security.people_store import is_actor
+from limn.security.people_parse import is_actor
 
 LINES = ["\\section{Intro}", "First line.", "Second line.", "Third line."]
 LINE_PIN = {"id": 7, "file": "/ms/main.tex", "lo": 2, "hi": 3, "note": "", "rev": 0}
@@ -145,6 +145,13 @@ class State(unittest.TestCase):
         """A file that turned CRLF still reads as the base."""
         self.assertEqual(suggest_state(Suggestion("a\nb", "c"), "a\r\nb\r", False), "ready")
 
+    def test_a_byte_order_mark_does_not_make_the_first_line_changed(self):
+        """A file that gained or lost its byte order mark still reads as the base; a mark that is not at the head of the
+        lines is a character of theirs."""
+        self.assertEqual(suggest_state(Suggestion("a\nb", "c"), "\ufeffa\nb", False), "ready")
+        self.assertEqual(suggest_state(Suggestion("\ufeffa\nb", "c"), "a\nb", False), "ready")
+        self.assertEqual(suggest_state(Suggestion("a\nb", "c"), "a\n\ufeffb", False), "changed")
+
     @given(
         st.lists(st.text(alphabet=st.characters(blacklist_characters="\r\n")), min_size=1, max_size=8),
         st.data(),
@@ -187,11 +194,11 @@ class Projection(unittest.TestCase):
     def test_pin_view_moves_the_state_after_every_computed_field(self):
         """In GET /api/pins the state follows rel, est, doc, state, addressed and fyi, so it is last there too."""
         r = {**LINE_PIN, "suggest": {"base": "a", "text": "b"}}
-        rec = pin_view(r, public_record(r, None, "ready"), [], False, "main", 0.0)
+        rec = pin_view(parse_pin(r), r, public_record(r, None, "ready"), [], False, "main", 0.0)
         self.assertEqual(list(rec)[-7:], ["rel", "est", "doc", "state", "addressed", "fyi", "suggest_state"])
 
     def test_a_pin_without_a_suggestion_is_shown_as_before(self):
         """No suggestion, no suggest_state: the answer's fields are exactly those of an older version."""
         self.assertEqual(public_record(LINE_PIN, None), public_record(LINE_PIN, None, None))
-        rec = pin_view(LINE_PIN, public_record(LINE_PIN, None), [], False, "main", 0.0)
+        rec = pin_view(parse_pin(LINE_PIN), LINE_PIN, public_record(LINE_PIN, None), [], False, "main", 0.0)
         self.assertNotIn("suggest_state", rec)

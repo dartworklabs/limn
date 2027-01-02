@@ -31,7 +31,7 @@ function autoFitWidth(){LOG.push(['fitWidth']);}
 function widestPagePoints(){LOG.push(['widestPoints']); return 600;}
 function startScale(){LOG.push(['startScale']); return 1.25;}
 function reapplyScale(){LOG.push(['reapplyScale']);}
-function pageSrc(page){LOG.push(['pageSource',page.n]); return 'png-'+page.n;}
+function showNewPicture(box,page){LOG.push(['showPicture',page.n]); box.querySelector('img').src='png-'+page.n;}
 function openVectorDocument(){LOG.push(['openVector']);}
 function releaseAllVectorPages(){LOG.push(['releaseVector']);}
 function searchLeave(){LOG.push(['leaveSearch']);}
@@ -44,6 +44,7 @@ function revealPageRow(list){LOG.push(['revealPageRow',list.id]);}
 function tipCutTitles(list){LOG.push(['tipCutTitles',list.id]);}
 const MARKDOWN_VIEW={doc:'a',shown:'a',mtime:5,asked:null,at:12,lines:['x','y','z'],want:null};
 function buildMarkdownDoc(){LOG.push(['markdownBuild',MARKDOWN_VIEW.asked]);}
+function retryMarkdownParser(){return Promise.resolve();} // nothing to do: the document here was drawn
 function checkTreeImages(){LOG.push(['checkTreeImages']); return Promise.resolve(0);}
 function readingAnchor(){LOG.push(['readingAnchor']); return {line:3,off:4,top:5};}
 function markdownPositionLabel(...a){LOG.push(['positionLabel',...a]); return {name:'N',pages:'12/3',label:'L'};}
@@ -189,6 +190,7 @@ function isComposingNow(){return false;}
 // the reading page held while the pages are built again (verdict/view-panel.ts)
 var BUILD_READING_PAGE=0; function pageUnderReadingLine(){return 4;}
 function setBuildReadingPage(value){BUILD_READING_PAGE=value; return value;}
+function badgeFocus(){return null;} function badgeRefocus(){}
 function buildDoc(){LOG.push(['build',BUILD_READING_PAGE]);}
 function loadPins(){LOG.push(['loadPins']); return Promise.resolve(true);}
 // the document's entry in the tabs, which names its page count
@@ -215,7 +217,7 @@ class Refresh(unittest.TestCase):
         )
 
     def test_the_same_page_count_swaps_the_pictures_in_place(self):
-        """Lets go of the PDF.js pages, gives each page its new picture's address, sizes the pages again, then opens
+        """Lets go of the PDF.js pages, gives each page its new picture, sizes the pages again, then opens
         the new PDF and reads the commits before the pins."""
         got = self.refresh("const SNAPSHOT={pages:[{n:1,pt_w:1,pt_h:1},{n:2,pt_w:1,pt_h:1}]};")
         self.assertEqual(
@@ -223,8 +225,8 @@ class Refresh(unittest.TestCase):
             [
                 ["drawMeta"],
                 ["releaseVector"],
-                ["pageSource", 1],
-                ["pageSource", 2],
+                ["showPicture", 1],
+                ["showPicture", 2],
                 ["reapplyScale"],
                 ["restoreAnchor", 0],
                 ["openVector"],
@@ -350,7 +352,7 @@ class ReadingPosition(unittest.TestCase):
             {
                 "log": [["readingAnchor"]],
                 "kept": {"line": 3, "off": 4, "lay": "wide"},
-                "want": {"line": 6, "off": 2, "top": 0},
+                "want": {"line": 6, "off": 2},
             },
         )
 
@@ -560,9 +562,12 @@ class LeavingWork(unittest.TestCase):
         self.assertNotIn(["cancelEdit"], got)
 
     def test_a_failed_read_of_the_document_brings_the_draft_back(self):
-        """A document with no kept meta whose read fails: the parked draft comes back, and nothing is shown."""
+        """A document with no kept meta whose read fails: the parked draft comes back, the address names the document still
+        on screen, and nothing is shown."""
         got = self.switch("function api(){return Promise.reject(new Error('no'));}", then="await switchDoc('c')")
-        self.assertEqual(got, [["leaveSearch"], ["saveView"], ["parkDraft"], ["cancelRepick"], ["restoreDraft"]])
+        self.assertEqual(
+            got, [["leaveSearch"], ["saveView"], ["parkDraft"], ["cancelRepick"], ["restoreDraft"], ["setHash"]]
+        )
 
     def test_a_reload_asks_the_reply_box_and_the_edit_card_what_would_be_lost(self):
         """reloadForUpdate reads the open reply box's field, then asks the edit card - a reply being written stops the
@@ -627,7 +632,13 @@ class LightPoll(unittest.TestCase):
         self.assertEqual(
             got,
             {
-                "log": [["query"], ["api", "/api/meta?light=1&ev=4"], ["handle", "m"], ["staleBadge"], ["loadPins"]],
+                "log": [
+                    ["query"],
+                    ["api", "/api/meta?light=1&nopages=1&ev=4"],
+                    ["handle", "m"],
+                    ["staleBadge"],
+                    ["loadPins"],
+                ],
                 "rev": "r2",
             },
         )
@@ -655,11 +666,17 @@ class LightPoll(unittest.TestCase):
         self.assertEqual(sent[3:5], [["flush"], ["staleBadge"]])
         self.assertNotIn(["flush"], none)
 
+    def test_the_lines_left_unread_are_asked_for_after_an_answered_poll_only(self):
+        """An answered poll has the source lines read whose read got no answer; one that failed does not."""
+        noted = "function readUnreadLines(){LOG.push(['unread']);}"
+        self.assertIn(["unread"], self.poll(noted)["log"])
+        self.assertNotIn(["unread"], self.poll(noted + "function api(){return Promise.reject(new Error('x'));}")["log"])
+
     def test_a_hidden_tab_asks_for_the_events_only_while_notifications_are_on(self):
         """pollHiddenNotify asks whether they are on; pollHiddenNotifyOnce joins the query and says the answer while
         the tab is still hidden."""
         got = self.poll("HIDDEN=true;", call="pollHiddenNotify()")
-        self.assertEqual(got["log"], [["on"], ["query"], ["api", "/api/meta?light=1&ev=4"], ["handle", "m"]])
+        self.assertEqual(got["log"], [["on"], ["query"], ["api", "/api/meta?light=1&nopages=1&ev=4"], ["handle", "m"]])
         off = self.poll("HIDDEN=true; function notifyOn(){LOG.push(['on']); return false;}", call="pollHiddenNotify()")
         self.assertEqual(off["log"], [["on"]])
 
@@ -823,13 +840,16 @@ class QueuedPins(unittest.TestCase):
         node_or_skip(self)
 
     def test_the_status_input_counts_the_queued_and_held_pins(self):
+        """statusInput takes both counts from the queue, also before any document's meta has come."""
         got = run(
             r"""
             const OFF={n:3,held:1}; const LINE=[],SHOWN_BUILD={cur:null,error:null,unchanged:null};
             let POLL_FAILS=0,STATUS_SYNC=null,META=null;
             function versionOutdated(){return false;} function $(){return {hidden:true};}
             function buildsFromSource(){return false;} function isViewer(){return false;}
+            function isMarkdownDoc(){return false;}
             """,
+            extract_js_fn("noPdfYet"),
             extract_js_fn("statusInput"),
             "const input=statusInput(); console.log(JSON.stringify([input.queued,input.held]));",
         )

@@ -22,8 +22,8 @@ interface PageSurface {
   startScale(): number;
   /** Sizes the drawn pages again at the current scale. */
   reapplyScale(): void;
-  /** The address of a page's picture. */
-  pageSource(page: unknown): string;
+  /** Gives a page's box its picture in the build now on screen. */
+  showPicture(pageBox: HTMLElement, page: PageImage): void;
   /** Opens the current build's PDF.js document. */
   openVector(): void;
   /** Lets go of every page drawn from the PDF.js document. */
@@ -71,6 +71,15 @@ function pageNavigation(): PageNavigation {
   return PAGE_NAVIGATION;
 }
 
+// A place in a drawn document: the source line at the document area's top, the px of its element above that top, the
+// kind of element it was read on (markdown/view-reading.ts lineKey), and the source its line is counted in (lines), when
+// that is at hand: a place put back in a newer source is followed there from it (lineNow).
+interface ReadingPlace {
+  line: number;
+  off: number;
+  key?: string;
+  lines?: readonly string[];
+}
 // What documents reads of the Markdown surface's drawn document and writes into it (markdown/state.ts MARKDOWN_VIEW):
 // which document is drawn and from which source, the line read now and the line count, the source asked for and the
 // line to come back to once it is drawn.
@@ -81,7 +90,7 @@ interface MarkdownReading {
   asked: number | null;
   readonly at: number;
   readonly lines: readonly string[];
-  want: { line: number; off: number; top: number } | null;
+  want: ReadingPlace | null;
 }
 // A document drawn in the browser from its source (markdown/view.ts; a text document uses the same machinery).
 interface MarkdownSurface {
@@ -89,10 +98,12 @@ interface MarkdownSurface {
   reading(): MarkdownReading;
   /** Reads the source and draws the document again. */
   build(): void;
+  /** Draws a document shown as its lines for want of the parser's code, once that code can be had. */
+  retryParser(): Promise<void>;
   /** Shows a tree image rewritten on disk. */
   checkTreeImages(): Promise<number>;
   /** The line at the reading area's top and how far it stands below it, or null. */
-  readingAnchor(): { line: number; off: number; top: number } | null;
+  readingAnchor(): ReadingPlace | null;
   /** The phone's position button for a drawn document: its name, lines and accessible name. */
   positionLabel(
     doc: string,
@@ -166,6 +177,8 @@ interface DocumentWork {
   editDirty(): boolean;
   /** Closes the edit card. */
   cancelEdit(): void;
+  /** Asks again for the source lines whose read got no answer; for when the server answers again. */
+  readUnreadLines(): void;
   /** The text field of a reply box. */
   replyNote(reply: ReplyBox): HTMLTextAreaElement;
 }
@@ -208,7 +221,7 @@ interface PinNotifications {
   /** The light poll's query for the events since the cursor. */
   query(): string;
   /** Says the events a light poll's meta carries. */
-  handle(meta: Meta): void;
+  handle(meta: PolledMeta): void;
   /** The cursor of the last event said, or null when this device has none. */
   cursor(): number | null;
   /** Opens a pin of a document, as a link to it does; restore brings it back from the Trash. */
@@ -331,8 +344,9 @@ interface PairPlaces {
   /** How far under the PDF pane's top the reading point stands (px), whether or not a page is under it. */
   readingDepth(): number;
   /** Scrolls the pages so that y (a fraction of the page) of page stands depth px under the PDF pane's top: a glide,
-   * or at once when instant (the arrival's own draw). */
-  placeAt(page: number, y: number, depth: number, instant?: boolean): void;
+   * or at once when instant (the arrival's own draw). A place height tall (a fraction of the page) that fits the free
+   * PDF area is moved from that depth as far as it needs to stand there whole. */
+  placeAt(page: number, y: number, depth: number, instant?: boolean, height?: number): void;
   /** Flashes a box over each piece, gone when the flash ends or at the next press. */
   flashBoxes(boxes: MarkPiece[]): void;
 }
@@ -346,7 +360,7 @@ function pairPlaces(): PairPlaces {
   if (!PAIR_PLACES) throw new Error('setPairPlaces() has not run: documents cannot place a pair place on the pages');
   return PAIR_PLACES;
 }
-export type { ReadingPoint };
+export type { ReadingPlace, ReadingPoint };
 export {
   pairPlaces,
   setPairPlaces,

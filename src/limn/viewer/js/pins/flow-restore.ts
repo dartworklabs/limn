@@ -2,6 +2,8 @@ import { translateTemplate } from '../platform/i18n.ts';
 import { api } from '../platform/api.ts';
 import { quietNote } from '../platform/notices.ts';
 import { NOTICE_HOST } from '../platform/tables.ts';
+import { findAnyPin } from '../app/state.ts';
+import { reloadAfterWrite } from './flow-unanswered.ts';
 import { markMine } from './state.ts';
 
 // [되살리기] (the Trash, a deleted pin's row, a background message): the pin is back as it was. Silent - its card is
@@ -13,7 +15,9 @@ async function restoreDroppedPin(
   reload: () => Promise<boolean>,
   settled?: () => void,
 ): Promise<boolean> {
-  let ok = false;
+  let ok = false,
+    failure: unknown = null;
+  const said = () => quietNote(translateTemplate('핀 #{id} 되살림', { id }));
   try {
     await api('POST /api/pins/{id}/restore', {
       id,
@@ -25,11 +29,14 @@ async function restoreDroppedPin(
     });
     ok = true;
     markMine(id);
-    quietNote(translateTemplate('핀 #{id} 되살림', { id }));
-  } catch (error) {}
+    said();
+  } catch (error) {
+    failure = error;
+  }
   if (settled) settled();
-  await reload();
-  return ok;
+  const done = await reloadAfterWrite(id, 'restore', failure, reload, () => !!findAnyPin(id));
+  if (done) said();
+  return ok || done;
 }
 
 export { restoreDroppedPin };

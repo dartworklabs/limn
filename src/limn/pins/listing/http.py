@@ -1,12 +1,13 @@
 """HTTP bodies for the pin JSON routes after common GET guards."""
 
 from collections.abc import Mapping
-from typing import Any, Protocol
+from typing import Protocol
 
 from limn.pins.listing import input as listing_input
 from limn.pins.listing.markdown import PinMarkdown
 from limn.pins.listing.service import PinListing
 from limn.pins.model import PinNotFound
+from limn.platform.sharing import SharedAnswers
 from limn.web.errors import HTTPError
 from limn.web.routes import GetRequest
 
@@ -16,12 +17,18 @@ class ListingApp(Protocol):
 
     pin_listing: PinListing
     pin_markdown: PinMarkdown
+    shared_lists: SharedAnswers[bytes]
 
 
-def pins(app: ListingApp, q: Mapping[str, list[str]], doc_key: str) -> list[dict[str, Any]]:
-    """List pins and apply the selected-document filter after global overlap calculation."""
+def pins(app: ListingApp, q: Mapping[str, list[str]], doc_key: str, arrived: int) -> bytes:
+    """The JSON body of the pin list: list pins and apply the selected-document filter after global overlap calculation.
+
+    Requests that wait for the same list at the same time are given one computation's bytes (SharedAnswers). The list
+    is the same for everyone who may read it: it is computed from the two values of the key and the run, and neither
+    the principal nor any other part of the request is handed to it. Who may read was decided before the route."""
     parsed = listing_input.parse_pins_query(q)
-    return app.pin_listing.list_payload(parsed.all, doc_key if parsed.doc_scoped else None)
+    asked = (parsed.all, doc_key if parsed.doc_scoped else None)
+    return app.shared_lists.answer(asked, arrived, lambda: app.pin_listing.list_body(*asked))
 
 
 def one(app: ListingApp, pid: int) -> dict[str, object]:
@@ -40,7 +47,7 @@ def markdown(app: ListingApp, request: GetRequest, base: str) -> str:
     return app.pin_markdown.current_text(base, request.principal)
 
 
-def pin_answer(result: dict[str, Any] | PinNotFound) -> dict[str, object]:
+def pin_answer(result: dict[str, object] | PinNotFound) -> dict[str, object]:
     """GET /api/pins/{id}: the pin as the full list renders it, or 404 pin_not_found."""
     match result:
         case dict():

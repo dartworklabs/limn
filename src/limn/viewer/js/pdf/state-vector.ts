@@ -2,10 +2,12 @@
 const VECTOR_PIXEL_CAP = 16777216,
   VECTOR_KEEP_MARGIN = '150% 0px',
   VECTOR_DETAIL_MARGIN = 0.25;
-// What is drawn for one page (view-draw.ts pageDrawState): its page canvas and the size it was drawn at, its detail canvas
-// with the region of the page (fractions) it covers and the size and pixel ratio it was drawn at, and whether the page
-// must be drawn again.
+// What is drawn for one page (view-draw.ts pageDrawState): the PDF.js page its canvases are drawn from, its page canvas
+// and the size it was drawn at, its detail canvas with the region of the page (fractions) it covers and the size and
+// pixel ratio it was drawn at, whether the page must be drawn again, and whether the server's picture stands for it
+// (showPicture). page is null once PDF.js has let go of the page's data (letHiddenDataGo).
 interface PageDrawState {
+  page: PdfPage | null;
   base: HTMLCanvasElement | null;
   bw: number;
   bh: number;
@@ -14,6 +16,7 @@ interface PageDrawState {
   dtCw: number;
   dtK: number;
   stale: boolean;
+  picture: boolean;
 }
 // The vector view's state (VECTOR_PDF): the PDF.js library once imported, the document on screen and its build, the
 // generation each open and each failure bumps (a draw of an older one is dropped), why vector drawing gave up, the observer of the pages near the view and those pages,
@@ -108,6 +111,13 @@ function forgetVectorDocument(doc: PdfDocument | null) {
     if (cachedDoc === doc) VECTOR_PDF.cache.delete(cachedKey);
   });
 }
+/** Frees what PDF.js keeps of a page it has drawn or read - its operators and decoded images, several MB for a page with
+ * a picture, hundreds for a page of many strokes - unless the page is on screen: a zoom draws it again from that. PDF.js
+ * never lets go by itself, so whoever has read a page away from the canvases calls this when done. */
+function releasePageData(page: PdfPage) {
+  for (const pageState of VECTOR_PDF.st.values()) if (pageState.page === page) return;
+  page.cleanup();
+}
 // For measurement (Playwright): canvas count, render time.
 window.__pinVec = VECTOR_PDF;
 
@@ -138,6 +148,7 @@ export {
   setVectorOpenedAt,
   isVectorCached,
   forgetVectorDocument,
+  releasePageData,
   trackVectorOpening,
   vectorSettled,
 };

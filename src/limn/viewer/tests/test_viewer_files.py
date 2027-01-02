@@ -6,6 +6,8 @@ scripts and individual modules when Node is available.
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_files.py
 """
 
+import gzip
+import json
 import os
 import re
 import shutil
@@ -16,6 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from limn.viewer import assemble
+from limn.viewer.page_again_answer import PAGE_AGAIN
 
 from helpers import (
     HTML,
@@ -26,6 +29,7 @@ from helpers import (
     Base,
     page_for,
     req,
+    run_node,
     split_resp,
     sq,
     viewer_css,
@@ -33,27 +37,43 @@ from helpers import (
 )
 from helpers_js import inline_scripts, strip_results
 
+PARSE_ALL = """
+const vm = require('node:vm');
+const { scripts, module } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const errors = [];
+scripts.forEach((code, i) => {
+  try {
+    module ? new vm.SourceTextModule(code, { identifier: 'script-' + i }) : new vm.Script(code);
+  } catch (error) {
+    errors.push('script ' + i + ': ' + error.stack);
+  }
+});
+process.stdout.write(JSON.stringify(errors));
+"""
+
 
 def script_errors(scripts: list[str], module: bool = False) -> list[str] | None:
-    """node --check on every script of scripts - as a classic script, or as an ES module when module is set: the error
-    text of each that fails ([] = all parse). None when node is not installed. Each script is written to a .cjs or .mjs
-    file so node reads it the way it is meant."""
+    """Every script of scripts read by node's own parser, and none run - as a classic script, or as an ES module when
+    module is set: the error text of each that fails ([] = all parse). None when node is not installed. One node reads
+    them all; one for each of the viewer's 250 modules took longer than any other test of the viewer's text."""
     node = shutil.which("node")
     if not node:
         return None
-    errors = []
-    with tempfile.TemporaryDirectory() as d:
-        for i, js in enumerate(scripts):
-            path = Path(d) / ("script-%d.%s" % (i, "mjs" if module else "cjs"))
-            path.write_text(js, encoding="utf-8")
-            r = subprocess.run([node, "--check", str(path)], capture_output=True, text=True, timeout=30, check=False)
-            if r.returncode:
-                errors.append("script %d: %s" % (i, r.stderr.strip()))
-    return errors
+    r = subprocess.run(
+        [node, "--experimental-vm-modules", "--no-warnings", "-e", PARSE_ALL],
+        input=json.dumps({"scripts": scripts, "module": module}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if r.returncode:
+        raise AssertionError("node could not read the scripts:\n%s" % r.stderr)
+    return json.loads(r.stdout)
 
 
 def module_errors(directory: Path = VIEWER) -> list[str] | None:
-    """Every module under js/ through the build's first step and node --check: its types taken out
+    """Every module under js/ through the build's first step and node's parser: its types taken out
     (tools/strip_types.mjs refuses a module TypeScript cannot parse with a SyntaxError), then its code parsed as an ES
     module. 'js/name.ts: <error>' for each that fails ([] = all parse), None without node."""
     names = viewer_modules(directory)
@@ -84,11 +104,17 @@ class ViewerFiles(unittest.TestCase):
             self.assertTrue((VIEWER / name).read_bytes().endswith(b"\n"), name)
 
     def test_assembled_page_is_the_parts_joined_in_cascade_order(self):
-        """load_viewer_html() is index.html with the stylesheet marker replaced by its parts joined in the listed order -
-        nothing added between or around them - load_viewer_script() is the built script as the repository keeps it, and
+        """load_viewer_html() is index.html with the stylesheet marker replaced by its parts joined in the listed order
+        without their comments - nothing added between or around them, every rule as written - load_viewer_script() is the built script as the repository keeps it, and
         neither the served template nor the served script keeps a marker."""
         page = (VIEWER / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(assemble.load_viewer_html(VIEWER), page.replace("__APP_CSS__", viewer_css()))
+        css = viewer_css()
+        served = assemble.load_viewer_html(VIEWER)
+        self.assertEqual(served, page.replace("__APP_CSS__", assemble.without_css_comments(css)))
+        # Against a plain reading of the sources, not the build's own: the same rules, blank space aside.
+        before, after = page.split("__APP_CSS__")
+        rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+        self.assertEqual("".join(served[len(before) : -len(after)].split()), "".join(rules.split()))
         self.assertEqual(
             assemble.load_viewer_script(VIEWER), (VIEWER / "dist" / "viewer.js").read_text(encoding="utf-8")
         )
@@ -106,7 +132,7 @@ class ViewerFiles(unittest.TestCase):
 
 
 class ViewerScriptParses(unittest.TestCase):
-    """The served page's inline scripts and its script are valid JavaScript (node --check), whatever the part files look
+    """The served page's inline scripts and its script are valid JavaScript to node's parser, whatever the part files look
     like alone."""
 
     def setUp(self):
@@ -178,6 +204,139 @@ class ViewerScriptRoute(Base):
         self.assertEqual(h["content-security-policy"], "frame-ancestors 'none'")
         self.assertEqual(raw.decode("utf-8"), VIEWER_FILES.script)
         self.assertEqual(self.get("/viewer.js", {"Host": "evil.example"})[0], 403)
+
+    def test_a_page_of_another_version_gets_a_script_that_opens_it_again(self):
+        """A page that came from the version before asks for that version's script after the restart. This version's
+        script does not fit that page, so the answer is a small one that loads the page again. It is a 200, since a
+        browser runs no other, and no cache or service worker may keep it: under that address belongs the old script.
+        A client that names no version gets the script."""
+        code, h, raw = self.get("/viewer.js?v=0123456789abcdef", {"If-None-Match": "*", "Accept-Encoding": "gzip"})
+        self.assertEqual(code, 200)
+        self.assertEqual(h["content-type"], "text/javascript; charset=utf-8")
+        self.assertEqual((h["cache-control"], h["vary"], h.get("etag")), ("no-store", "*", None))
+        self.assertEqual(raw.decode("utf-8"), PAGE_AGAIN)
+        self.assertEqual(self.get("/viewer.js")[2].decode("utf-8"), VIEWER_FILES.script)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_page_is_opened_again_once_and_then_gets_the_script_there_is(self):
+        """Loaded again within the minute, or with a session storage the browser refuses, the page runs this version's
+        script instead of loading for ever. A minute later it may load again by itself."""
+        js = (
+            """
+            const kept = {}, out = [];
+            let now = 1e12, refused = false;
+            Date.now = () => now;
+            const sessionStorage = {
+              getItem: k => { if (refused) throw new Error('refused'); return kept[k] ?? null; },
+              setItem: (k, v) => { kept[k] = v; },
+            };
+            const location = {reload: () => out.push('reload')};
+            const document = {
+              createElement: name => ({name}),
+              body: {appendChild: made => out.push(made.name + ' ' + made.src)},
+            };
+            const run = () => { %s };
+            run(); now += 5000; run(); now += 60000; run(); now -= 9e6; run();
+            refused = true; run();
+            console.log(JSON.stringify(out));
+            """
+            % PAGE_AGAIN
+        )
+        script = "script /viewer.js"
+        self.assertEqual(json.loads(run_node(js)), ["reload", script, "reload", "reload", script])
+
+
+class ViewerTransfer(Base):
+    """How the viewer's own files travel: gzip for a browser that asks, and no second download of a file it still holds.
+
+    A phone on a slow network waits for these files before the first page shows, so their size on the wire is what the
+    first visit costs. The bytes a client reads are the same either way."""
+
+    TEXT = (
+        "/",
+        "/viewer.js",
+        "/md-parse.mjs",
+        "/sw.js",
+        "/vendor/pdfjs/pdf.min.mjs",
+        "/vendor/pdfjs/pdf.worker.min.mjs",
+        "/vendor/markdown-it/markdown-it.esm.min.mjs",
+        "/vendor/mermaid/worker.mjs",
+        "/vendor/katex/katex.mjs",
+        "/vendor/katex/katex.css",
+        "/vendor/pretendard/pretendard.css",
+    )
+
+    def get(self, path, headers=None):
+        """One GET on its own connection: status, lowercase headers, body."""
+        return split_resp(self.talk(req("GET", path, headers=headers)))
+
+    def test_a_text_file_goes_out_compressed_when_asked(self):
+        """Every text file of the viewer: gzip and its own length for a client that takes it, the plain bytes for one
+        that does not, the same content in both, and Vary so that no cache between them mixes the two up."""
+        for path in self.TEXT:
+            with self.subTest(path):
+                code, plain_head, plain = self.get(path)
+                self.assertEqual((code, plain_head.get("content-encoding")), (200, None))
+                self.assertEqual(plain_head["vary"], "Accept-Encoding")
+                code, head, packed = self.get(path, {"Accept-Encoding": "gzip, deflate, br"})
+                self.assertEqual((code, head.get("content-encoding")), (200, "gzip"))
+                self.assertEqual(head["vary"], "Accept-Encoding")
+                self.assertEqual(head["content-length"], str(len(packed)))
+                self.assertEqual(gzip.decompress(packed), plain)
+                self.assertLess(len(packed), len(plain) / 2)
+                for name in ("content-type", "cache-control", "content-security-policy"):
+                    self.assertEqual(head[name], plain_head[name], name)
+
+    def test_a_refused_coding_gets_plain_bytes(self):
+        """gzip;q=0 is a refusal."""
+        code, head, body = self.get("/viewer.js", {"Accept-Encoding": "gzip;q=0, *"})
+        self.assertEqual((code, head.get("content-encoding")), (200, None))
+        self.assertEqual(body.decode("utf-8"), VIEWER_FILES.script)
+
+    def test_pictures_fonts_answers_and_refusals_stay_as_they_are(self):
+        """A picture or a font is packed already. An API answer holds people's text beside what a request sent, so it
+        is never compressed; nor is a refusal."""
+        font = next((assemble.default_pretendard_dir()).glob("*.woff2")).name
+        for path, want in (
+            ("/favicon-32.png", 200),
+            ("/vendor/pretendard/" + font, 200),
+            ("/api/version", 200),
+            ("/api/pins", 200),
+            ("/api/docs", 200),
+            ("/vendor/pdfjs/none.mjs", 404),
+        ):
+            with self.subTest(path):
+                code, head, _ = self.get(path, {"Accept-Encoding": "gzip"})
+                self.assertEqual(code, want)
+                self.assertNotIn("content-encoding", head)
+                self.assertNotIn("vary", head)
+
+    def test_a_script_the_browser_still_holds_is_not_sent_again(self):
+        """The scripts are asked for again on every load (no-cache), so without a validator each visit downloads them
+        whole. A client that names the tag it holds, from either form, gets an empty 304 with the tag, the cache rule
+        and Vary; another tag gets the file."""
+        for path in self.TEXT[1:]:
+            with self.subTest(path):
+                tags = {self.get(path, {"Accept-Encoding": e})[1].get("etag") for e in ("gzip", "identity")}
+                self.assertEqual(len(tags), 1)
+                tag = tags.pop()
+                self.assertRegex(tag or "", r'^W/"[0-9a-f]{16}"$')
+                code, head, body = self.get(path, {"Accept-Encoding": "gzip", "If-None-Match": tag})
+                self.assertEqual((code, body), (304, b""))
+                self.assertEqual((head["etag"], head["vary"]), (tag, "Accept-Encoding"))
+                self.assertEqual(head["cache-control"], self.get(path)[1]["cache-control"])
+                self.assertEqual(self.get(path, {"If-None-Match": 'W/"0000000000000000"'})[0], 200)
+
+    def test_the_page_itself_has_no_tag(self):
+        """The page is no-store, so no browser holds one to ask about, and nothing answers 304 for it."""
+        head = self.get("/")[1]
+        self.assertEqual((head.get("etag"), head["cache-control"]), (None, "no-store"))
+        self.assertEqual(self.get("/", {"If-None-Match": "*"})[0], 200)
+
+    def test_two_files_never_share_a_tag(self):
+        """The tag is made of the content, so another file or another edition of one is another tag."""
+        tags = [self.get(path)[1].get("etag") for path in self.TEXT[1:]]
+        self.assertEqual(len(set(tags)), len(tags))
 
 
 class ServiceWorkerRoute(Base):

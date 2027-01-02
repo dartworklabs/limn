@@ -2,14 +2,14 @@
 
 import dataclasses
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 from limn.pins.element import element_of
-from limn.pins.listing.projection import element_marks, suggest_view
+from limn.pins.listing.projection import Overlaps, followed_element, suggest_view
 from limn.pins.listing.render import (
     DocHeading,
     PinFacts,
@@ -32,14 +32,14 @@ from limn.runtime.documents import Doc, doc_by_key
 from limn.security.access import IdentitySource, Principal, file_present, home_or_none
 from limn.security.guidance import shell_path
 
-Json = dict[str, Any]
+Json = dict[str, object]
 
 
 class Places(Protocol):
     """One computation's answers about where the pins' files are (the composition root's PinPlaces): each file is
     judged once for all of them, so one rendering takes one value and drops it when the text is made."""
 
-    def overlaps_by_id(self, pins: Sequence[Pin]) -> dict[int, list[Json]]:
+    def overlaps_by_id(self, pins: Sequence[Pin]) -> Overlaps:
         """The overlap relationships for the full live set."""
         ...
 
@@ -47,7 +47,7 @@ class Places(Protocol):
         """Which verdict pins a newer verdict pin supersedes, computed over all live pins."""
         ...
 
-    def pin_location(self, r: Record) -> PinLocation | None:
+    def pin_location(self, r: Record, /) -> PinLocation | None:
         """Where this pin's source file lives under the manuscript root now."""
         ...
 
@@ -70,7 +70,7 @@ class MarkdownDeps(Protocol):
         """A fresh view of where the pins' files are, for one rendering."""
         ...
 
-    def pin_doc_key(self, r: Record) -> str:
+    def pin_doc_key(self, r: Record, /) -> str:
         """The document that owns this pin."""
         ...
 
@@ -92,7 +92,7 @@ class PinMarkdown:
     GET /pins.md's requester line."""
 
     deps: MarkdownDeps
-    known_people: Callable[[Sequence[Pin] | None], dict[str, Json]]
+    known_people: Callable[[Sequence[Pin] | None], Mapping[str, Record]]
     builds: BuildAnswers
     identity_source: Callable[[Principal], IdentitySource]
 
@@ -135,22 +135,22 @@ class PinMarkdown:
         places = self.deps.places()
         rel = places.overlaps_by_id(pins)
         superseded = places.superseded_by_id(pins)
-        by_id = {r["id"]: r for r in rows}
+        by_id = {pin.core.pid: r for pin, r in zip(pins, rows, strict=True)}
         sources: dict[Path, list[str]] = {}
         maps: dict[str, FollowElement | None] = {}
         facts: dict[int, PinFacts] = {}
-        for pin in pins:
-            r = pin.record
+        for row, pin in enumerate(pins):
+            r, pid = pin.record, pin.core.pid
             if state_of(r) is DonePin:
                 continue
             location, line_len = self._location_and_line_len(pin, sources, places)
             doc_key = self.deps.pin_doc_key(r)
             el_sync, impl_scope = self._element_facts(r, doc_key, maps)
-            facts[r["id"]] = PinFacts(
+            facts[row] = PinFacts(
                 doc_key=doc_key,
                 location=location,
                 line_len=line_len,
-                badge=rel_badge(rel.get(r["id"], []), by_id, r),
+                badge=rel_badge(rel.get(pid, []), by_id, r),
                 reopened=pin_reopened_in_round(pin.core.thread),
                 addressed=tuple(addressed_to(pin)),
                 fyi=tuple(fyi_mentions_to(pin)),
@@ -158,7 +158,7 @@ class PinMarkdown:
                 el_sync=el_sync,
                 impl_scope=impl_scope,
                 suggest_state=self._suggest_state(pin, sources, places),
-                superseded_by=superseded.get(r["id"]),
+                superseded_by=superseded.get(pid),
             )
         docs = tuple(
             DocHeading(
@@ -171,6 +171,7 @@ class PinMarkdown:
                 built_at=self.builds.heading(d).built_at,
                 has_element_map=d.has_element_map,
                 renders_in_browser=d.renders_in_browser,
+                numbers_paragraphs=d.numbers_paragraphs,
                 text_lines=d.kind == "text",  # the title reports the document's form (domain.md §문서 종류와 능력)
             )
             for d in self.deps.docs
@@ -180,6 +181,7 @@ class PinMarkdown:
             facts=facts,
             base=base,
             port=self.deps.C.port,
+            root=self.deps.C.base,
             manuscript=str(self.deps.C.src),
             label=self.deps.C.label,
             repo=self.deps.C.repo,
@@ -206,7 +208,8 @@ class PinMarkdown:
             return None, None
         if doc_key not in maps:
             maps[doc_key] = self.deps.element_follower(doc_key)
-        sync = element_marks(r, maps[doc_key]).get("el_sync")
+        now = followed_element(r, maps[doc_key])
+        sync = None if now is None else now.sync
         doc = doc_by_key(self.deps.docs, doc_key)
         if el.impl is None or doc is None or not doc.has_element_map:
             return sync, None

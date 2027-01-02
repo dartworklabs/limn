@@ -1,0 +1,11 @@
+{
+  "guards": "A word of the title block too short to weigh, which SyncTeX names by the \\maketitle line.",
+  "tex_files": [
+    "article.cls"
+  ],
+  "main": "main.tex",
+  "picks": [
+    {"phrase": "Yak", "file": "main.tex", "line": 4, "oracle": "exact", "range": "raw", "default_within": [4, 4]},
+    {"phrase": "Asp", "file": "main.tex", "line": 5, "oracle": "exact", "range": "raw", "default_within": [5, 5]}
+  ]
+}

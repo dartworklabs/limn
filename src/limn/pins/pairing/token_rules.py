@@ -25,9 +25,11 @@ MACRO_RE = re.compile(r"\\([A-Za-z@]+)")
 NUMBER_RE = re.compile(r"(?<![A-Za-z])\d+(?:[.,]\d+)*")
 LATIN_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]+")
 SPACE_RE = re.compile(r"\s+")
-# Macros nearly every block of either language prints: they tell no block from another.
+# Macros nearly every block of either language prints, and the ones that make a heading, which every heading it could
+# pair with prints too: they tell no block from another.
 COMMON_MACROS = frozenset(
     {"textbf", "textit", "emph", "item", "begin", "end", "label", "ref", "cite", "citep", "citet", "par"}
+    | {"part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph"}
 )
 WORD = "W:"
 
@@ -96,14 +98,6 @@ def weights(source: Sequence[frozenset[Token]], translation: Sequence[frozenset[
         for token, count in in_source.items()
         if token in in_translation
     }
-
-
-def score(a: frozenset[Token], b: frozenset[Token], weight: Mapping[Token, float]) -> float:
-    """The share of the weight two blocks hold between them that both hold; 0 when they hold no weight."""
-    union = sum(weight.get(token, 0.0) for token in a | b)
-    if not union:
-        return 0.0
-    return sum(weight.get(token, 0.0) for token in a & b) / union
 
 
 def held(a: frozenset[Token], b: frozenset[Token], weight: Mapping[Token, float]) -> float:

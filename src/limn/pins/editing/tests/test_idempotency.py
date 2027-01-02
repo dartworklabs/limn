@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest import mock
 
-from limn.pins import idem as pin_idem
+from limn.pins import idem as pin_idem, record as pin_record
 from limn.pins.editing import service as editing_service
 from limn.pins.editing.fields import parse_idem
 from limn.pins.model import parse_pin
@@ -139,6 +139,52 @@ class Replay(IdemBase):
         self.assertEqual(self.post(self.body(idem=OTHER))[1], {"id": pid + 1})
         self.assertEqual((self.stored()[0]["lo"], self.stored()[0]["hi"]), (6, 7))  # the re-sync, written now
 
+    def test_a_replay_answers_when_what_it_named_is_no_longer_there(self):
+        """The first send landed, then its lines were cut from the file, the file was deleted or the assignee left the
+        member list. The same body sent again would be refused as a new pin (range_outside_file, file_not_found,
+        unknown_assignee), yet its key is held: each is answered with the first pin and writes nothing, while the
+        same body under a key nobody holds gets the refusal."""
+        ps.APP.people_directory.record(actor(ALICE))
+        sent = self.body(idem=KEY, assignee="alice@example.com")
+        code, first = self.post(sent)
+        self.assertEqual(code, 200, first)
+
+        def cut():
+            """Leave one line of the file."""
+            self.main.write_text("one line\n", encoding="utf-8")
+
+        def forget():
+            """Take every person out of the list, and the file back to its length."""
+            self.main.write_text("a\n" * 9, encoding="utf-8")
+            ps.APP.C.people_file.write_text('{"version": 1, "people": []}', encoding="utf-8")
+
+        for change, reason in (
+            (cut, "range_outside_file"),
+            (self.main.unlink, "file_not_found"),
+            (forget, "unknown_assignee"),
+        ):
+            with self.subTest(reason=reason):
+                change()
+                before = self.files()
+                code, fresh = self.post({**sent, "idem": OTHER})
+                self.assertEqual((code, fresh["reason"]), (400, reason))
+                self.assertEqual(self.post(sent), (200, {"id": first["id"], "replay": True}))
+                self.assertEqual(self.files(), before)
+
+    def test_a_new_key_parses_each_live_pin_once_and_no_removed_one(self):
+        """A keyed save of a pin parses the live pins for its own transaction and nothing more: not those pins a second
+        time to look for the key, and not the Trash. Every save of the viewer has a key, so this is what saving costs."""
+        for n in range(6):
+            self.post(self.body(idem="key-%016d" % n))
+        for pid in (1, 2, 3):
+            self.assertTrue(self.call("POST", "/api/pins/%d/drop" % pid, {})[1]["ok"])
+        parsed, fits_record = [], pin_record.fits_record
+        with mock.patch.object(
+            pin_record, "fits_record", lambda r, *a, **k: (parsed.append(r), fits_record(r, *a, **k))[1]
+        ):
+            self.assertEqual(self.post(self.body(idem=KEY)), (200, {"id": 7}))
+        self.assertEqual([r["id"] for r in parsed], [4, 5, 6])
+
     def test_a_replay_whose_body_differs_still_answers_the_first_pin(self):
         """The first send wins: another note, other lines, a suggestion that would be refused, a verdict an agent may
         not make, a question - each is answered with the first pin, which keeps its first note and lines."""
@@ -158,6 +204,24 @@ class Replay(IdemBase):
         self.assertEqual(self.files(), before)
         rec = self.stored()[0]
         self.assertEqual((rec["note"], rec["lo"], rec["hi"]), (NOTE, 4, 5))
+
+    def test_a_keyed_suggestion_is_checked_once_and_then_replayed(self):
+        """A suggestion that does not fit the lines is refused, and its key stays free; one that fits makes the pin, and
+        the same send again answers that pin without asking the lines, which have changed since."""
+        base = "\n".join(self.main.read_text(encoding="utf-8").splitlines()[3:5])
+        for suggest, reason in (
+            ({"base": base, "text": base}, "suggest_noop"),
+            ({"base": "x", "text": "y"}, "suggest_base_changed"),
+        ):
+            with self.subTest(reason=reason):
+                code, d = self.post({**self.body(idem=KEY), "suggest": suggest})
+                self.assertEqual((code, d["reason"]), (400 if reason == "suggest_noop" else 409, reason), d)
+                self.assertFalse(ps.APP.C.pins_jsonl.exists())
+        sent = {**self.body(idem=KEY), "suggest": {"base": base, "text": "new words"}}
+        self.assertEqual(self.post(sent), (200, {"id": 1}))
+        self.assertEqual(self.stored()[0]["suggest"]["text"], "new words")
+        self.main.write_text("new\n" * 9, encoding="utf-8")
+        self.assertEqual(self.post(sent), (200, {"id": 1, "replay": True}))
 
     def test_another_key_and_no_key_each_make_a_new_pin(self):
         """Keys tell pins apart, not their content: the same body under another key, or with no key, is a new pin."""
@@ -290,6 +354,14 @@ class Trash(IdemBase):
         self.assertEqual(self.post(self.body(idem=KEY), BOB)[1], {"id": pid, "replay": True})
         self.assertEqual([r["idem"] for r in self.stored()], [KEY])
 
+    def test_each_dropped_pin_answers_for_its_own_key(self):
+        """With two pins in the Trash a key finds the one that holds it, whichever was dropped first."""
+        keys = {self.post(self.body(idem=key), BOB)[1]["id"]: key for key in (KEY, OTHER)}
+        for pid in keys:
+            self.call("POST", "/api/pins/%d/drop" % pid, None, BOB)
+        for pid, key in keys.items():
+            self.assertEqual(self.post(self.body(idem=key), BOB)[1], {"id": pid, "replay": True})
+
     def test_a_purged_pins_key_makes_a_new_pin(self):
         """After the owner's permanent delete the key is free: the same key makes a new pin with a new id, holding it."""
         pid = self.post(self.body(idem=KEY), BOB)[1]["id"]
@@ -301,6 +373,25 @@ class Trash(IdemBase):
         self.assertEqual(d, {"id": pid + 1})
         self.assertEqual([(r["id"], r["idem"]) for r in self.stored()], [(pid + 1, KEY)])
         self.assertEqual(self.post(self.body(idem=KEY), BOB)[1], {"id": pid + 1, "replay": True})
+
+    def test_a_save_that_cannot_learn_the_last_id_is_a_500_that_leaves_nothing_behind(self):
+        """While pins.seq is there but cannot be read, only it knows that #1 was used and purged: the save answers 500
+        internal, naming the file to those who may read an exception, and changes no state file. Once the file reads
+        again the same send makes the pin, with a number that was never used."""
+        pid = self.post(self.body(), BOB)[1]["id"]
+        self.call("POST", "/api/pins/%d/drop" % pid, None, BOB)
+        self.assertEqual(self.call("POST", "/api/pins/%d/purge" % pid, None, ALICE)[0], 200)
+        seq = ps.APP.C.seq
+        kept = seq.rename(seq.with_name("kept"))
+        seq.symlink_to(seq.name)  # a loop: there, and every read fails, also for root
+        before = self.files()
+        code, d = self.post(self.body(idem=KEY), ALICE)
+        self.assertEqual((code, d["reason"]), (500, "internal"))
+        self.assertIn("pins.seq", d["error"])
+        self.assertTrue(seq.is_symlink())
+        self.assertEqual(self.files(), before)
+        kept.replace(seq)
+        self.assertEqual(self.post(self.body(idem=KEY), ALICE)[1], {"id": pid + 1})
 
     def test_an_expired_trash_entry_holds_no_key(self):
         """An entry past its 30 days is as good as purged (restore answers 404 for it): the key makes a new pin."""

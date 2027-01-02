@@ -8,29 +8,31 @@ Run: uv run pytest -q src/limn/collaboration/tests/test_people.py
 """
 
 import ast
+import contextlib
 import io
 import json
 import os
+import socket
 import stat
 import tempfile
 import threading
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
 from limn.pins.application import people_facts
 from limn.security import people_store as people
 from limn.security.access import LOCAL_ACTOR
+from limn.security.people_parse import is_actor, people_rows
 from limn.security.people_store import (
     PeopleBook,
     PeopleUnreadable,
     UnreadableWarning,
-    is_actor,
     known_people,
     load_people,
     people_text,
     record_person,
-    valid_people,
 )
 
 from helpers import Base, add_pin, ps, req, split_resp
@@ -46,20 +48,28 @@ def agent(a):
 def record(book, actor, now, role=None, default_role="editor", managed="not-managed"):
     """record_person on an instance whose access flag reads `managed`; the default is the unmanaged instance these
     tests run on, where a first visit still records a row."""
-    return record_person(book, actor, now, role, default_role, lambda: managed)
+    return record_person(book, actor, now, role, default_role, lambda login: managed != "not-managed")
 
 
 class ModuleBoundary(unittest.TestCase):
     """people.py sits below the server: the state dir, lock, memo, clock and agent rule come in as arguments."""
 
     def test_imports_only_the_standard_library_and_limn_files(self):
-        """No server, HTTP, subprocess or clock import; of limn only limn.platform.files, the paths and the leaf limn.security.values."""
+        """No server, HTTP, subprocess or clock import; of limn only the file helpers, the paths, the row parser, leaf
+        modules, and the store of the readers of papers, which who is removed goes out of."""
         tree = ast.parse(PEOPLE_PY.read_text(encoding="utf-8"))
         modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         modules |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         self.assertEqual(
             {m for m in modules if m.startswith("limn")},
-            {"limn.platform.files", "limn.runtime.paths", "limn.security.values"},
+            {
+                "limn.platform.files",
+                "limn.platform.text",
+                "limn.runtime.paths",
+                "limn.security.people_parse",
+                "limn.security.readers_store",
+                "limn.security.values",
+            },
         )
         self.assertFalse({"http", "http.server", "urllib", "subprocess", "time"} & modules)
 
@@ -71,10 +81,10 @@ class ModuleBoundary(unittest.TestCase):
 
 
 class Records(unittest.TestCase):
-    """valid_people(), is_actor() and people_text(): what a people.json entry may be and how it is stored."""
+    """people_rows(), is_actor() and people_text(): what a people.json entry may be and how it is stored."""
 
-    def test_only_entries_with_a_login_and_string_fields_are_kept(self):
-        """Bad entries and documents of another shape are dropped, never raised."""
+    def test_only_entries_with_a_login_are_kept(self):
+        """Entries that name nobody are dropped, never raised; a bad name goes and its row stays, as it holds a role."""
         d = {
             "people": [
                 {"login": "a", "name": "A"},
@@ -85,9 +95,7 @@ class Records(unittest.TestCase):
                 {"login": "c", "pic": None},
             ]
         }
-        self.assertEqual([x["login"] for x in valid_people(d)], ["a", "c"])
-        self.assertEqual(valid_people([1]), [])
-        self.assertEqual(valid_people({"people": None}), [])
+        self.assertEqual([x["login"] for x in people_rows(d)], ["a", "b", "c"])
         self.assertFalse(is_actor({"login": "a", "pic": 1}))
         self.assertFalse(is_actor("a"))
 
@@ -146,7 +154,12 @@ class Known(unittest.TestCase):
                 "closed_by": {"login": "local", "name": "로컬"},
                 "done_by": {"login": "agent:bot", "name": "bot"},
                 "note": {"login": "n@example.com"},
-                "thread": [{"by": {"login": "a@example.com", "name": "Other", "pic": "q"}}, {"by": {"login": ""}}],
+                "thread": [
+                    {"by": {"login": "a@example.com", "name": "Other", "pic": "q"}},
+                    {"by": {"login": "b@example.com", "name": "B", "pic": "later"}},
+                    {"by": {"login": ""}},
+                    {"by": {"login": 7}},
+                ],
             }
         ]
         self.assertEqual(
@@ -227,6 +240,18 @@ class Write(unittest.TestCase):
             )
         )
 
+    def test_a_new_name_or_a_new_picture_alone_is_written_at_once(self):
+        """Either one is enough: the people list and the '@' menu show both."""
+        for at, actor in enumerate(
+            (
+                {"login": "a@example.com", "name": "A", "pic": "p"},
+                {"login": "a@example.com", "name": "A2", "pic": "p"},
+                {"login": "a@example.com", "name": "A2", "pic": "q"},
+            )
+        ):
+            self.assertTrue(record(self.book, actor, 100.0 + at, None, "editor"), actor)
+            self.assertEqual((self.rows()[0]["name"], self.rows()[0]["pic"]), (actor["name"], actor["pic"]))
+
     def test_a_member_role_set_meanwhile_is_kept(self):
         """The file is re-read under the lock, so a role `limn member` wrote survives the visit."""
         self.book.path.write_text(
@@ -234,6 +259,16 @@ class Write(unittest.TestCase):
         )
         record(self.book, {"login": "a@example.com", "name": "A"}, 0.0, "owner", "editor")
         self.assertEqual(self.rows()[0]["role"], "viewer")
+
+    def test_a_clock_set_back_does_not_stop_the_record(self):
+        """A record from a time that has not come yet - the clock ran ahead and was put right - says nothing about the
+        last ten minutes: the next change is written, at its own time, and the one after it waits as ever."""
+        actor = {"login": "a@example.com", "name": "A"}
+        ahead, right = 100_000.0, 1_000.0
+        self.assertTrue(record(self.book, actor, ahead, None, "editor"))
+        self.assertTrue(record(self.book, actor, right, None, "editor"))
+        self.assertEqual(self.rows()[0]["last_seen"], datetime.fromtimestamp(right).strftime("%Y-%m-%d %H:%M:%S"))
+        self.assertFalse(record(self.book, actor, right + 1, None, "editor"))
 
     def test_a_failed_write_returns_false_and_is_not_memoised(self):
         """people.json that cannot be replaced (a directory) is a warning and False; the next call tries again."""
@@ -298,17 +333,17 @@ class ManagedRecording(unittest.TestCase):
         under the lock, so an unread flag is an unopened transaction), and past that life the path is tried again."""
         flags = []
 
-        def managed():
+        def row_admits(login):
             """Say the flag is on, and count the reads that happen under the lock."""
             flags.append(1)
-            return "managed"
+            return True
 
         actor = {"login": "dana@example.com", "name": "Dana"}
-        self.assertFalse(record_person(self.book, actor, 0.0, "owner", "editor", managed))
+        self.assertFalse(record_person(self.book, actor, 0.0, "owner", "editor", row_admits))
         self.assertEqual(self.book.seen, {(str(self.book.path), "dana@example.com"): ("Dana", None, 0.0)})
-        self.assertFalse(record_person(self.book, actor, 1.0, "owner", "editor", managed))
+        self.assertFalse(record_person(self.book, actor, 1.0, "owner", "editor", row_admits))
         self.assertEqual(len(flags), 1)
-        self.assertFalse(record_person(self.book, actor, people.PEOPLE_TOUCH_S, "owner", "editor", managed))
+        self.assertFalse(record_person(self.book, actor, people.PEOPLE_TOUCH_S, "owner", "editor", row_admits))
         self.assertEqual(len(flags), 2)
         self.assertFalse(self.book.path.exists())
 
@@ -323,14 +358,14 @@ class ManagedRecording(unittest.TestCase):
             order.append("rows")
             return real(path)
 
-        def managed():
+        def row_admits(login):
             """Note the read of the flag, and say the flag is on."""
             order.append("flag")
             self.assertTrue((self.book.state / ".people.lock").exists())
-            return "managed"
+            return True
 
         with mock.patch.object(people, "load_people", watched):
-            record_person(self.book, {"login": "a@example.com", "name": "A"}, 0.0, None, "editor", managed)
+            record_person(self.book, {"login": "a@example.com", "name": "A"}, 0.0, None, "editor", row_admits)
         self.assertEqual(order, ["rows", "flag"])
         self.assertFalse(self.book.path.exists())
 
@@ -418,6 +453,31 @@ class PeopleOnTheServer(Base):
         with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
             ps.APP.notices.emit_events([{"type": "mention", "pin": 1, "to": ["x"]}])
         self.assertFalse(ps.APP.C.events_file.exists())
+
+    def add_request(self):
+        """The bytes of Bob's request for a new pin on main.tex."""
+        body = json.dumps({"file": str(self.main), "lo": 4, "hi": 5}).encode()
+        return req("POST", "/api/pin", body, {**self.HS, "Content-Type": "application/json"})
+
+    def test_a_person_is_recorded_although_their_connection_dropped_before_the_answer(self):
+        """The pin is saved whether or not its author is still there to read so - a phone that left the network - and
+        with it the person: every POST that changed something counts in the member list (docs/handbook/api.md)."""
+        client, server = socket.socketpair()
+        with server:
+            client.sendall(self.add_request())
+            client.close()
+            ps.Handler(server, ("127.0.0.1", 0), None)
+        self.assertEqual(len(ps.APP.snapshot_pins()), 1)
+        self.assertEqual([p["login"] for p in ps.APP.people_directory.load()], [self.S["login"]])
+
+    def test_a_failure_to_record_a_person_never_sends_a_second_answer(self):
+        """The write of people.json fails in a way nobody foresaw. The pin was saved and answered: a 500 after that
+        answer would be read as the answer to the connection's next request."""
+        unforeseen = mock.patch.object(people, "people_text", side_effect=UnicodeEncodeError("utf-8", "x", 0, 1, "odd"))
+        with contextlib.redirect_stderr(io.StringIO()) as err, unforeseen:
+            out = self.talk(self.add_request())
+        self.assertEqual((split_resp(out)[0], out.count(b"HTTP/1.1 ")), (200, 1), out)
+        self.assertIn("UnicodeEncodeError", err.getvalue())
 
     def test_reads_do_not_register_people_and_api_merges_pin_actors(self):
         """ADR-0027: only stored people and pin actors become candidates."""

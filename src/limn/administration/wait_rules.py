@@ -1,5 +1,6 @@
 """Which open pins wait for an agent, and whether the person has stopped writing (docs/adr/0079-wait-for-the-last-word.md)."""
 
+import math
 from collections.abc import Sequence
 
 from limn.administration.wait_values import (
@@ -15,6 +16,14 @@ from limn.administration.wait_values import (
     StillWriting,
 )
 
+# The server's own bound (limn.pins.model.CLAIM_REACH_S): a claim that would last longer was timed by a wrong clock.
+CLAIM_REACH_S = 4 * 3600
+
+
+def _claimed(until: Epoch | None, now: Epoch) -> bool:
+    """Does a claim until `until` hold at `now`? The server answers the same (limn.pins.model.claim_unexpired)."""
+    return until is not None and until > now and (until <= now + CLAIM_REACH_S or until == math.inf)
+
 
 def waits_for_agent(pin: OpenPin, now: Epoch) -> bool:
     """Is it an agent's turn on this pin?
@@ -23,7 +32,7 @@ def waits_for_agent(pin: OpenPin, now: Epoch) -> bool:
     agent's post puts the pin in a person's hands until a person posts, edits, reopens or restores it. A person's
     change in the same second as the agent's post counts as later, because a pin reported once too often is answered
     again and a pin never reported is lost."""
-    if pin.people or (pin.claimed_until is not None and pin.claimed_until > now):
+    if pin.people or _claimed(pin.claimed_until, now):
         return False
     if not pin.posts:
         return True

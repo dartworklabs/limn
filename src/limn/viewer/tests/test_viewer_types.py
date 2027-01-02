@@ -4,12 +4,13 @@ The viewer is type-checked with tsc (docs/handbook/viewer.md §타입 검사), b
 in the browser checks them against the server. This test does. Every pin, thread entry and person in the recorded API
 answers of tests/data/contract_snapshot*.json and verdict_snapshot.json (the agent contract, docs/handbook/verification.md §4) must have each of
 its fields declared, with a TypeScript type that fits the JSON value, so a field the server adds or retypes fails here
-until the declaration follows. A declared field those flows never show must be one the server's record tables
+until the declaration follows. A declared field those flows never show must be one the server's record types
 (limn.pins.model) define, so the declaration cannot drift into fields that do not exist.
 
 Run: uv run pytest -q src/limn/viewer/tests/test_viewer_types.py
 """
 
+import dataclasses
 import json
 import os
 import re
@@ -22,20 +23,21 @@ from unittest import mock
 
 from limn.administration import serve_documents
 from limn.builds import values as build_values
-from limn.builds.artifacts import BuildOkWithErrors
+from limn.builds.values import BuildOkWithErrors
 from limn.documents import http as documents_http, source as document_source
 from limn.pins import model
-from limn.pins.location import mapping, range as ranges
+from limn.pins.location import range as ranges, range_choice, tex_blocks
 from limn.pins.pairing import model as pair_model
 from limn.pins.pairing.place_answer import lag_row_wire, place_answer, place_wire
 from limn.platform import files
 from limn.platform.git import run_git
 from limn.platform.tailnet import TailnetDirectory, TailnetUser, unavailable
-from limn.revisions import core as revisions_core, execution as revision_execution
+from limn.revisions import comparison, execution as revision_execution, paragraph_service, source_service
 from limn.runtime.documents import Doc, PairDecl
 from limn.sync import rules as sync_rules
 
 import helpers_figure
+import helpers_office
 import helpers_pairs
 from helpers import MINI_PDF, TEX, VIEWER, blank_png, ps, set_config
 from helpers_access import ALICE, BOB, AccessBase, join_revision_workers
@@ -57,13 +59,46 @@ PIN_FROM_HANDLER = {
 PIN_FROM_PAIR = {
     "pair": "a line pin's place in the other document of its linked pair (spec §5), computed on read",
 }
-# The server tables a declared but unrecorded field may come from, per interface.
-SERVER_FIELDS = {
-    "Pin": set().union(
-        model.CORE_SHAPES, model.CLAIM_SHAPES, model.CLOSE_SHAPES, model.CONFIRMATION_SHAPES, model.DROPPED_SHAPES
-    ),
-    "ThreadEntry": set(model.THREAD_ENTRY_SHAPES),
+BY = {"login": "alice@example.com", "name": "Alice Kim"}
+# A thread entry and the pins that hold, between them, every field the server knows (limn.pins.model), each of its kind.
+ENTRY = {"id": 1, "by": BY, "at": "t", "text": "x", "ev": "close", "ref": "PR 1", "mentions": ["bob@example.com"]}
+CORE = {
+    **{"id": 1, "doc": "ms", "note": "n", "at": "t", "author": BY, "rev": 1, "kind_req": "fix", "assignee": "agent"},
+    **{"mentions": ["bob@example.com"], "anchor": {}, "synced_at": 1.5, "stale": True, "sync": "lost"},
+    **{"name": "main.tex", "kind": "lines", "scope": "para", "via": "synctex", "score": 0.5, "fill": 0.5},
+    **{"rival": False, "raw_lo": 1, "raw_hi": 2, "page": 1, "frac": [0, 0, 1, 1], "pdf_build": "b", "frac_build": "a"},
+    **{"file_rel": "main.tex", "edited_at": "t", "edited_by": BY},
 }
+CLAIM = {"claimed_by": BY, "claimed_at": "t", "claim_ts": 1, "claim_until": 2, "eta_ts": 2}
+CLOSE = {"done_at": "t", "closed_by": BY, "close_reply": "r", "close_ref": "PR 1", "changes": [], "changes_at": "t"}
+CONFIRMATION = {"confirmed_by": BY, "confirmed_at": "t"}
+DROPPED = {"dropped_at": "t", "dropped_by": BY}
+
+
+def known_pin_fields() -> set[str]:
+    """The fields of a pin the server's record types take out of a stored record, where it points and its thread left
+    out. Fails when an attribute of those types is empty here, so a field the server learns has to be added above."""
+    place = {"file": "/ms/main.tex", "lo": 1, "hi": 2, "thread": [ENTRY]}
+    claimed = model.OpenPin.from_record({**CORE, **place, **CLAIM})
+    dropped = model.TrashedPin.from_record({**CORE, **place, "done": True, **CLOSE, **CONFIRMATION, **DROPPED})
+    closed = dropped.pin
+    assert isinstance(closed, model.DonePin)
+    for part in (claimed.core, claimed.claim, closed.close, closed.confirmation, dropped.dropped):
+        empty = [f.name for f in dataclasses.fields(part) if getattr(part, f.name) is None]
+        assert not empty, "%s holds no %s" % (type(part).__name__, empty)
+    assert closed.fields == {"done": True} and not claimed.fields
+    return {*CORE, *CLAIM, *CLOSE, *CONFIRMATION, *DROPPED}
+
+
+def known_entry_fields() -> set[str]:
+    """The fields of a thread entry the server's record type takes out of a stored one, under the same rule."""
+    entry = model.ThreadEntry.from_record(ENTRY)
+    assert not entry.fields and None not in [getattr(entry, f.name) for f in dataclasses.fields(entry) if f.init]
+    return set(ENTRY)
+
+
+# The fields the server knows, which a declared but unrecorded field may come from, per interface.
+SERVER_FIELDS = {"Pin": known_pin_fields(), "ThreadEntry": known_entry_fields()}
 
 
 def interfaces(text: str) -> dict[str, dict[str, str]]:
@@ -429,18 +464,18 @@ LATEX = [
 
 
 def recorded_rungs() -> list[dict]:
-    """The ladder rungs the server builds: LaTeX ladders from limn.pins.location.mapping (a paragraph, a float
+    """The ladder rungs the server builds: LaTeX ladders from limn.pins.location.tex_blocks (a paragraph, a float
     environment, a merged raw rung, and a traced pick's rungs with their score, weighed and not), a figure script's raw
-    ladder (range.raw_ladder), and the rungs of the recorded figure flow - the element rungs of its picks and the
+    rung (range.raw_rung), and the rungs of the recorded figure flow - the element rungs of its picks and the
     rungs of the snippet ladders it ends with, where the LaTeX document's carry the boxes their lines print in."""
     ladders = [
-        mapping.compute_levels(LATEX, 6, 6, ["figure"]),
-        mapping.compute_levels(LATEX, 2, 2, ["figure"]),
-        ranges.raw_ladder(LATEX, 1, 3),
+        tex_blocks.compute_levels(LATEX, 6, 6, ["figure"]),
+        tex_blocks.compute_levels(LATEX, 2, 2, ["figure"]),
+        {"levels": [ranges.raw_rung(LATEX, 1, 3)]},
     ]
     rungs = [r for lad in ladders for r in lad["levels"]]
     for weights, synctex in (([("Para", 1.0)], (2, 2)), ([], (6, 6))):
-        traced = mapping.trace_range(weights, LATEX, synctex, ["figure"])
+        traced = range_choice.trace_range(weights, LATEX, synctex, ["figure"])
         assert traced is not None
         rungs += traced.levels
     for entry in json.loads(SNAPSHOTS[1].read_text(encoding="utf-8")):
@@ -502,16 +537,17 @@ def type_names(type_text: str) -> set[str]:
 def fake_compile(spec, jobdir, timeout):
     """A comparison build that writes a PDF naming its two sides, instead of latexdiff and latexmk."""
     (jobdir / "revision.pdf").write_bytes(b"%PDF-1.4\n" + spec.base.encode() + b".." + spec.head.encode())
-    return revisions_core.ComparisonBuilt(["fake build"])
+    return comparison.ComparisonBuilt(["fake build"])
 
 
 SECTION_AUX = "\\@writefile{toc}{\\contentsline {section}{\\numberline {1}Intro}{1}{section.1}}\n"
-PLAN = "# Plan\n\nIntro.\x0cAfter a form feed.\n\nAlpha line.\nBeta line.\n"
+PLAN = "# Plan\n\nIntro.\rAfter a lone CR.\n\nAlpha line.\nBeta line.\n"
 # Declared fields of the endpoint answers that DeclaredEndpointAnswers' flows never answer, each with where the server
 # adds it.
 ENDPOINT_UNSEEN = {
-    "RevisionsAnswer.reason": "a document with more history files than HISTORY_PATHS_MAX (limn.revisions.core)",
+    "RevisionsAnswer.reason": "a document with more history files than HISTORY_PATHS_MAX (limn.revisions.pathspec_service)",
     "RevisionsAnswer.limit": "the same: too_many_files names HISTORY_PATHS_MAX",
+    "RevisionsAnswer.shallow": "a clone made with --depth, whose history ends where it was cut off (revision_history)",
     "RevisionsAnswer.overlay": "a figure document's history, whose two builds the viewer lays one over the other",
     "RevisionDiff.merge_base": "a range whose base is on another line than its commit (range_ends)",
     "RevisionSources.merge_base": "the same, for both sides of a browser-drawn document",
@@ -525,12 +561,12 @@ class DeclaredEndpointAnswers(AccessBase):
     gives it: the pin writes and their 409s, the source and snippet reads, the build hold, rebuild and outline labels,
     the version, and the history, diff, sides and comparison builds of a small Git repository.
 
-    Two documents over one manuscript folder that is a Git repository: ms (main.tex, with a published build, its page
-    images and its .aux) and nt (plan.md, which the browser draws). Two commits: the second edits a pin's line and
+    Three documents over one manuscript folder that is a Git repository: ms (main.tex, with a published build, its page
+    images and its .aux), nt (plan.md, which the browser draws) and wd (report.docx, compared by its paragraphs). Two commits: the second edits a pin's line and
     another line of main.tex and plan.md, and the pin is closed with that commit, so its scope is a part of it."""
 
     def setUp(self):
-        """The two documents, the build of ms, and the repository with its two commits."""
+        """The documents, the build of ms, and the repository with its two commits."""
         super().setUp()
         if not shutil.which("git"):
             self.skipTest("git not available")
@@ -539,7 +575,10 @@ class DeclaredEndpointAnswers(AccessBase):
         self.md = self.src / "plan.md"
         self.md.write_text(PLAN, encoding="utf-8")
         ms = Doc("ms", "본문", "tex", self.src, self.main, paths=ps.APP.C.paths)
-        ps.APP.set_docs([ms, Doc("nt", "계획", "markdown", self.src, self.md, paths=ps.APP.C.paths)])
+        self.word = self.src / "report.docx"
+        self.word.write_bytes(helpers_office.docx("Scope", "Alpha."))
+        nt = Doc("nt", "계획", "markdown", self.src, self.md, paths=ps.APP.C.paths)
+        ps.APP.set_docs([ms, nt, Doc("wd", "보고서", "word", self.src, self.word, paths=ps.APP.C.paths)])
         self.addCleanup(ps.APP.set_docs, None)
         pages = ms.dir / "pages-20260101000000"
         pages.mkdir(parents=True, exist_ok=True)
@@ -675,7 +714,7 @@ class DeclaredEndpointAnswers(AccessBase):
         self.answer("RevisionDiff", "GET", "/api/revision-diff?doc=ms&%s&base=%s" % (commit, self.first))
         self.answer("RevisionSources", "GET", "/api/revision-source?doc=nt&" + commit)
         self.answer("RevisionSources", "GET", "/api/revision-source?doc=nt&%s&base=%s" % (commit, self.first))
-        with mock.patch.object(revisions_core, "REVISION_SOURCE_MAX", 8):
+        with mock.patch.object(source_service, "REVISION_SOURCE_MAX", 8):
             self.answer("RevisionSources", "GET", "/api/revision-source?doc=nt&" + commit)
         self.answer("RevisionBuildStatus", "GET", "/api/revision-build?doc=ms&" + commit)
         with mock.patch.object(revision_execution, "revision_compile", side_effect=fake_compile):
@@ -692,6 +731,21 @@ class DeclaredEndpointAnswers(AccessBase):
         (self.src / "plot-64.png").write_bytes(PAGE_PNG)
         self.commit("Add the figure past the limit")
         self.answer("RevisionsAnswer", "GET", "/api/revisions?doc=nt&images=1")
+        self.paragraph_flows()
+
+    def paragraph_flows(self):
+        """The Word document's diffs that have no words: a commit that changed only what its paragraphs do not hold, and
+        versions of it that cannot be read, on both sides of a commit, one of them for its size."""
+        diff = "/api/revision-diff?doc=wd&commit="
+        self.word.write_bytes(helpers_office.docx("Scope", "Alpha.", extra={"word/theme.xml": "<t/>"}))
+        self.answer("RevisionDiff", "GET", diff + self.commit("Change the theme"))
+        self.word.write_bytes(b"not a document")
+        self.commit("Damage the report")
+        self.word.write_bytes(helpers_office.docx("Scope", "Alpha, reworded."))
+        healed = self.commit("Write the report again")
+        self.answer("RevisionDiff", "GET", diff + healed)
+        with mock.patch.object(paragraph_service, "FILE_LIMIT", 20):
+            self.answer("RevisionDiff", "GET", diff + healed)
 
     def access_flows(self):
         """The owner's access screen: the read of an unmanaged and of a managed instance (with and without a tailnet
@@ -821,7 +875,7 @@ class DeclaredEndpointAnswers(AccessBase):
         for name, body in self.seen:
             collect(body, name)
         names = {name for name, _ in self.seen} | {"OutlineLabelRow", "RevisionPinScope", "RevisionCommitScope"}
-        names |= {"RangeFile", "RevisionSide", "RevisionImage"}
+        names |= {"RangeFile", "RevisionSide", "RevisionImage", "UnreadSides", "UnreadSide"}
         missing = sorted("%s.%s" % (n, f) for n in names for f in self.shapes[n] if f not in seen.get(n, set()))
         self.assertEqual([m for m in missing if m not in ENDPOINT_UNSEEN], [])
         self.assertEqual(sorted(set(ENDPOINT_UNSEEN) - set(missing)), [])

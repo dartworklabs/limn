@@ -19,7 +19,7 @@ from limn.web.connection_policy import (
     reserve,
     stop,
 )
-from limn.web.handler import Server, Server6
+from limn.web.handler import Server
 
 ClientAddress = tuple[str, int] | tuple[str, int, int, int]
 
@@ -30,7 +30,7 @@ class FatalConnectionStart(SystemExit):
     def __init__(self, original: BaseException) -> None:
         """Keep the initiating failure independently of later listener-cleanup faults."""
         super().__init__(1)
-        self.original = original
+        self.original: BaseException = original
 
 
 class BoundedServer(Server):
@@ -44,10 +44,10 @@ class BoundedServer(Server):
         max_connections: int,
     ) -> None:
         """Validate capacity before binding; own admission even if stdlib startup closes a partial listener."""
-        self._admission_lock = threading.Lock()
-        self._admission = AdmissionState(max_connections, object())
+        self._admission_lock: threading.Lock = threading.Lock()
+        self._admission: AdmissionState = AdmissionState(max_connections, object())
         self._fatal: BaseException | None = None
-        self._fatal_reported = False
+        self._fatal_reported: bool = False
         super().__init__(server_address, handler)
 
     def process_request(
@@ -209,5 +209,7 @@ class BoundedServer(Server):
         super().server_close()
 
 
-class BoundedServer6(BoundedServer, Server6):
-    """The same bounded ownership on the existing IPv6 listener's binding and backlog policy."""
+class BoundedServer6(BoundedServer):
+    """The same bounded listener on an IPv6 --bind address."""
+
+    address_family: int = socket.AF_INET6

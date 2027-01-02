@@ -2,7 +2,7 @@
 import { documentTreePath } from '../documents/state.ts';
 import { DOC, DOCS } from '../app/state.ts';
 import type { RenderContext } from './state.ts';
-import { linkAction, assetUrl } from './rules-tree.ts';
+import { linkAction, assetUrl, shownAddress } from './rules-tree.ts';
 import { countedElement } from './view-elements.ts';
 import { markHiddenPlain } from '../platform/hidden-chars.ts';
 import { translateTemplate } from '../platform/i18n.ts';
@@ -62,7 +62,7 @@ function drawLink(href: unknown, context: RenderContext): HTMLElement {
   }
   // A link that does not open: a disabled link to assistive technology, reachable by Tab (the focus shows its
   // description, as a hover does), and a tap shows the description instead of picking the block (pickSelection).
-  const shown = markHiddenPlain(target.href),
+  const shown = markHiddenPlain(shownAddress(target.href)),
     inert = countedElement('span', context),
     tip =
       target.why === 'out'

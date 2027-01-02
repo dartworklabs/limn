@@ -206,6 +206,8 @@ class LoadUiMessages(unittest.TestCase):
             self.assertEqual(assemble.load_ui_messages(path), {})
             path.write_text("{not json", encoding="utf-8")
             self.assertEqual(assemble.load_ui_messages(path), {})
+            path.write_text('["가"]', encoding="utf-8")
+            self.assertEqual(assemble.load_ui_messages(path), {}, "JSON, but no table")
 
     def test_only_strings_and_well_formed_plural_forms_are_kept(self):
         """Empty keys or values, non-string values and plural forms without a string "other" are dropped."""
@@ -228,7 +230,8 @@ class Independence(unittest.TestCase):
     """The assembly takes everything as arguments or from its own folder: no server state, no HTTP layer."""
 
     def test_imports_only_the_standard_library(self):
-        """assemble.py imports the standard library, the pure mark (limn.viewer.mark, for the served icons' type) and the
+        """assemble.py imports the standard library, two pure readers of JSON values (limn.platform.json_parse and
+        limn.platform.text, for the message table), the pure mark (limn.viewer.mark, for the served icons' type) and the
         package's version string (limn.__version__, for [더보기]'s foot - a constant like PDFJS_VERSION) - never server.py,
         limn.web or settings."""
         tree = ast.parse(Path(assemble.__file__).read_text(encoding="utf-8"))
@@ -246,6 +249,8 @@ class Independence(unittest.TestCase):
                 "pathlib",
                 "typing",
                 "limn",
+                "limn.platform.json_parse",
+                "limn.platform.text",
                 "limn.viewer.mark",
             },
         )
@@ -326,6 +331,36 @@ class ServedPage(unittest.TestCase):
         """The viewer's language script has the one run-time placeholder __UI_LANG__ (index.html's <head>)."""
         head = (assemble.VIEWER_DIR / "index.html").read_text(encoding="utf-8").split("<body>")[0]
         self.assertEqual(head.count("__UI_LANG__"), 1)
+
+
+class StylesheetComments(unittest.TestCase):
+    """without_css_comments(css): the page's stylesheet without what only the reader of the sources needs."""
+
+    def test_a_comment_goes_and_a_line_of_its_own_goes_with_it(self):
+        """The rules keep their lines and indentation; a comment beside a rule leaves no trailing space."""
+        css = "/* tokens */\n:root{\n  /* ink,\n     paper */\n  --a:1px; /* why */\n}\n\n/**/\n.b{}\n"
+        self.assertEqual(assemble.without_css_comments("a{}\n" + css), "a{}\n:root{\n  --a:1px;\n}\n\n.b{}\n")
+
+    def test_a_string_or_an_address_that_looks_like_a_comment_is_kept(self):
+        """What a string or a url() holds is no comment, an escaped quote and an apostrophe in a comment included."""
+        css = """a::before{content:"/* \\" */";b:'/*'}c{d:url(data:x/*y*/z)}\n"""
+        self.assertEqual(assemble.without_css_comments(css + "/* it's */\n" + css), css + css)
+
+    def test_two_names_a_comment_parted_stay_parted(self):
+        """`.a/* x */.b` is one element with both classes: no space comes in and the two names are not joined."""
+        self.assertEqual(assemble.without_css_comments(".a/* x */.b /* y */ .c{}"), ".a/**/.b  .c{}")
+
+    def test_a_licence_notice_stays(self):
+        """/*! and @license, @preserve and @copyright are notices, as in the script's build."""
+        css = "/*! Kit | ISC */\n/* @license MIT */\n"
+        self.assertEqual(assemble.without_css_comments(css + "/* ours */\n"), css)
+
+    def test_the_page_holds_no_comment_of_its_stylesheets(self):
+        """The assembled page, from the packaged folder: every rule's text without one comment."""
+        page = assemble.load_viewer_html(assemble.VIEWER_DIR)
+        style = page[page.index("<style>") : page.index("</style>")]
+        self.assertIn("--primary", style)
+        self.assertNotIn("/*", style)
 
 
 if __name__ == "__main__":

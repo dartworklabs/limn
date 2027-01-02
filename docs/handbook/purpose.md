@@ -1,10 +1,10 @@
 # 목적과 범위
 
-Limn은 LaTeX·Typst 원고와 벡터 그래픽을 PDF로 띄우고 Markdown 문서와 텍스트 문서(일반 텍스트·소스 코드)는 원문에서 바로 그려, 그 위에 핀을 찍는 리뷰 도구다. 사람이 브라우저에서 PDF나 그린 문서 위에 핀(메모)을 찍으면, 에이전트(또는 다른 사람)가 그 핀을 보고 원고나 그림의 해당 자리를 고치고 핀을 닫는다. 범위를 LaTeX 원고와 벡터 그래픽으로 둔 결정은 [ADR-0011](../adr/0011-figure-documents.md) D1이고, 여기에 Markdown 문서를 더한 결정은 [ADR-0025](../adr/0025-html-document-surface.md) D1, 텍스트 문서를 더한 결정은 [ADR-0029](../adr/0029-text-documents.md) D1·D2다.
+Limn은 LaTeX·Typst 원고, HWP·Word 문서, 벡터 그래픽을 PDF로 띄우고 Markdown 문서와 텍스트 문서(일반 텍스트·소스 코드)는 원문에서 바로 그려, 그 위에 핀을 찍는 리뷰 도구다. 사람이 브라우저에서 PDF나 그린 문서 위에 핀(메모)을 찍으면, 에이전트(또는 다른 사람)가 그 핀을 보고 원고나 그림의 해당 자리를 고치고 핀을 닫는다. 범위를 LaTeX 원고와 벡터 그래픽으로 둔 결정은 [ADR-0011](../adr/0011-figure-documents.md) D1이고, 여기에 Markdown 문서를 더한 결정은 [ADR-0025](../adr/0025-html-document-surface.md) D1, 텍스트 문서를 더한 결정은 [ADR-0029](../adr/0029-text-documents.md) D1·D2, HWP·Word 문서를 더한 결정은 [ADR-0090](../adr/0090-office-documents.md)이다.
 
 ## 줄이는 비용
 
-- **위치 찾기 비용.** "3쪽 둘째 문단 수식 아래"를 사람이 설명하고 에이전트가 TeX 소스에서 헤매는 시간을 줄인다. LaTeX는 SyncTeX로, Typst는 배치 지도로 PDF 좌표를 원본 파일과 줄 번호로 바꾼다.
+- **위치 찾기 비용.** "3쪽 둘째 문단 수식 아래"를 사람이 설명하고 에이전트가 TeX 소스에서 헤매는 시간을 줄인다. LaTeX는 SyncTeX로, Typst는 배치 지도로 PDF 좌표를 원본 파일과 줄 번호로 바꾼다. HWP·Word에서는 줄 번호 대신 문단 번호를 쓴다.
 - **맥락 전달 비용.** 에이전트가 작업할 때 이전 코멘트와 해결 상태(`open`·`closed`·`acknowledged`)를 `pins.md` 파일 하나로 한눈에 읽을 수 있게 한다.
 - **협업 마찰.** 사람과 사람, 사람과 에이전트가 같은 뷰어에서 핀을 보고, @멘션으로 알림을 주고받으며, 누가 작업 중인지(`assignee`, `claimed_by`)를 드러낸다.
 
@@ -18,6 +18,7 @@ Limn은 LaTeX·Typst 원고와 벡터 그래픽을 PDF로 띄우고 Markdown 문
 
 - Typst 원고는 [전용 컴파일러](build-sync.md#typst-빌드)로 PDF와 위치 지도를 함께 만든다.
 - LaTeX 원고: `latexmk` 또는 `pdflatex`/`xelatex`/`lualatex` 기반 빌드. SyncTeX(`.synctex.gz`)가 나오는 환경.
+- HWP·Word 문서: `.hwp`·`.hwpx`·`.docx` 파일 하나. 화면은 rhwp나 LibreOffice가 그리고 핀은 문단을 가리킨다([build-sync.md](build-sync.md#hwpword-문서)). 원본은 사람이 한글·Word로 고치거나 에이전트가 `limn para`로 고친다([operations.md](operations.md#문단-고치기-limn-para)).
 - 벡터 그래픽: 그림 저장소가 그림을 PDF(그림 한 장이 한 쪽)로 렌더하고 요소 지도(`.limnmap.json`)를 함께 낸 그림. Limn은 렌더하지 않고 두 파일을 가져온다([build-sync.md](build-sync.md) §그림 문서). 인스턴스 소유자가 빌드 명령을 정한 그림 문서는 그 명령을 돌린 뒤 가져온다([build-sync.md](build-sync.md) §그림 문서의 빌드 명령). 지도 형식은 [api.md](api.md) §그림 요소 지도 (`limn-figure-map/1`)에 있다.
 - Markdown 문서: `.md` 파일 하나. 빌드도 변환도 없이 뷰어가 원문을 그리고(CommonMark와 GFM의 표·취소선, 문서 맨 앞의 YAML 머리 정보는 원문 줄 그대로, TeX 수식은 KaTeX로, 흐름도와 시퀀스 다이어그램은 Mermaid로), 핀은 그 파일의 줄을 가리킨다([viewer.md](viewer.md) §Markdown 화면). 원문은 1 MiB까지 그린다.
 - 텍스트 문서: 닫힌 확장자 목록(`.txt`·`.py`·`.json`·`.yaml`·`.bib` 등 48개, [instances.md](instances.md) §여러 문서 (`DOCS=`))에 드는 파일 하나. 파싱도 구문 강조도 없이 뷰어가 원문 줄을 그대로 고정폭으로 보이고, 핀은 그 파일의 줄을 가리킨다([viewer.md](viewer.md) §텍스트 화면). 원문은 1 MiB까지 그린다.
@@ -30,6 +31,7 @@ Limn은 LaTeX·Typst 원고와 벡터 그래픽을 PDF로 띄우고 Markdown 문
 - SyncTeX가 없는 LaTeX 빌드: PDF 좌표에서 TeX 소스 위치를 역변환할 수 없다. 핀은 찍히지만 파일·줄 정보가 빈다.
 - 사용자가 이미 파일과 줄 번호를 알고 있다면 서버를 띄우는 비용이 낭비다. 바로 고친다.
 - Typst의 외부 패키지 자동 설치와 변경 비교 PDF는 지원하지 않는다.
+- 옛 Word 형식 `.doc`, 암호가 걸린 문서, 배포용 HWP 문서는 받지 않는다. HWP·Word의 화면은 한글이나 Word와 줄바꿈이 다를 수 있어 조판을 확인하는 데에는 맞지 않는다.
 - 요소 지도가 없는 그림(사진, 받은 래스터 그림)은 그림 문서가 아니다. 보기 전용 PDF로 띄운다.
 - Markdown 문서의 원시 HTML, 원격·트리 밖 그림, 각주 같은 확장은 그리지 않는다. 수식은 그리지만, 그리지 못하는 수식은 TeX 원문으로 보인다([ADR-0036](../adr/0036-markdown-drawn-math.md) D2). 머리 정보의 YAML은 파싱하지 않는다. Quarto·R Markdown·AsciiDoc·Org·reStructuredText·Jupyter는 받지 않는다([ADR-0032](../adr/0032-markdown-front-matter.md)).
 - 확장자가 목록에 없는 파일과 확장자 없는 파일(`Makefile`, `LICENSE`)은 문서로 받지 않는다. 따로 화면이 생길 수 있는 `.ipynb` 와 흔히 비밀을 담는 `.env`·`.pem`·`.key` 도 목록에 없다.

@@ -4,8 +4,9 @@
 // its headings) - the document view's MARKDOWN_VIEW is never touched. The changes view's rendered compare draws its two
 // sides this way (revisions/view-rendered-compare.ts), and so does the side pane (split/view-source.ts). Each keeps a
 // parser of its own (newApartParser), so a parse of one never ends the other's.
+import { at } from '../platform/base.ts';
 import { MARKDOWN_LIMITS, newRenderContext, keepRenderContext } from './state.ts';
-import { advanceMarkdownSequence, jobAnswer } from './flow-parse.ts';
+import { advanceMarkdownSequence, jobAnswer, noteWorkerReady, parseTimer } from './flow-parse.ts';
 import { OVER_ELEMENT_LIMIT, yieldToBrowser } from './view-elements.ts';
 import { renderTokens } from './view-blocks.ts';
 import type { MarkdownParse, MarkdownParseJob, MarkdownParseQuestion, MarkdownToken } from './flow-parse.ts';
@@ -24,15 +25,17 @@ function newApartParser(): ApartParser {
 // stopApartParse ended it. A parse still waiting is ended first.
 function parseApart(parser: ApartParser, text: string): Promise<MarkdownParse | null> {
   stopApartParse(parser, null);
+  const stop = (answer: { ok: false; limit: string }) => stopApartParse(parser, answer);
   return new Promise((resolve) => {
     let worker = parser.worker;
     try {
       if (!worker) {
-        worker = new Worker('/md-parse.mjs', { type: 'module' });
-        parser.worker = worker;
+        const started = new Worker(at('/md-parse.mjs'), { type: 'module' });
+        worker = parser.worker = started;
         worker.onmessage = (message: MessageEvent<unknown>) => {
-          const job = parser.job,
-            answer = job && jobAnswer(job, message.data);
+          const job = parser.job;
+          if (noteWorkerReady(started, message.data, job, stop)) return;
+          const answer = job && jobAnswer(job, message.data);
           if (!job || !answer) return;
           clearTimeout(job.t);
           parser.job = null;
@@ -40,7 +43,7 @@ function parseApart(parser: ApartParser, text: string): Promise<MarkdownParse | 
         };
         worker.onerror = (event) => {
           event.preventDefault();
-          stopApartParse(parser, { ok: false, limit: MARKDOWN_LIMIT.LOAD });
+          stop({ ok: false, limit: MARKDOWN_LIMIT.LOAD });
         };
       }
     } catch (error) {
@@ -51,7 +54,7 @@ function parseApart(parser: ApartParser, text: string): Promise<MarkdownParse | 
     parser.job = {
       id,
       resolve,
-      t: setTimeout(() => stopApartParse(parser, { ok: false, limit: MARKDOWN_LIMIT.TIME }), MARKDOWN_LIMITS.ms),
+      t: parseTimer(worker, stop),
     };
     const question: MarkdownParseQuestion = {
       id,

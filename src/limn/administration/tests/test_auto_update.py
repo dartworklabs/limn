@@ -1,6 +1,9 @@
 """The account timer, isolated package swap and interrupted rollback."""
 
+import errno
+import fcntl
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -130,6 +133,100 @@ def test_corrupt_rollback_never_installs_and_stops_retries(fake_account, monkeyp
     assert not log
 
 
+@pytest.mark.parametrize(
+    "fault",
+    [subprocess.CalledProcessError(2, ["/usr/bin/uv", "tool"]), subprocess.TimeoutExpired(["/usr/bin/uv"], 180)],
+)
+def test_a_recovery_uv_could_not_make_is_made_by_the_next_check(fake_account, monkeypatch, fault):
+    """A full disk or a killed uv once ended the recovery for good, with the account's servers down."""
+    state, tools, log = fake_account
+
+    def broken(*args):
+        """uv replaces nothing now."""
+        raise fault
+
+    with monkeypatch.context() as patch:
+        patch.setattr(swap, "install", broken)
+        with pytest.raises(RuntimeError, match=r"0\.4\.79 is not back yet \(uv .*the next check tries again"):
+            swap.run_update(state, tools, "0.4.79")
+    assert "/usr/bin" not in (state / "last").read_text() and not log
+    swap.run_update(state, tools, "0.4.79")
+    assert log == [("install", "0.4.79", "0.4.79"), (["paper", "review"], "0.4.79", True)]
+    assert not (state / "pending.json").exists()
+
+
+def test_a_recovery_that_failed_for_good_says_what_to_do(fake_account, monkeypatch, capsys):
+    """The status names every command of the way back, for the instances that were running."""
+    state, tools, _ = fake_account
+
+    def fail(*args, **kwargs):
+        """No server comes back, on either version."""
+        raise RuntimeError("no server")
+
+    monkeypatch.setattr(swap, "restart_fleet", fail)
+    with pytest.raises(RuntimeError, match="recovery failed"):
+        swap.run_update(state, tools, "0.4.79")
+    schedule._status(state, "0.4.79")
+    said = capsys.readouterr().out
+    for step in ("limn@v0.4.79; limn start paper; limn start review;", f"mv {state} {state}.failed"):
+        assert step in said
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux user timer")
+def test_an_update_cut_off_by_a_power_failure_is_recovered_at_the_start_of_systemd(fake_account, monkeypatch):
+    """The servers were down until the timer's next hour. An account that enabled the timer before gets the unit by a check."""
+    state, tools, _ = fake_account
+    schedule.private_dir(state)
+    calls = []
+    monkeypatch.setattr(schedule, "_systemctl", lambda *args: calls.append(args) or "enabled")
+    monkeypatch.setattr(schedule, "reload_units", lambda: calls.append("reload"))
+    monkeypatch.setattr(swap, "latest_version", lambda: "0.4.79")
+    schedule._run(state, tools, "0.4.79")
+    unit = schedule.user_units() / schedule.RECOVERY
+    text = unit.read_text()
+    assert f"ConditionPathExists={state}/pending.json\n" in text and "WantedBy=default.target" in text
+    assert f'"{state}/runner.pyz"' in text
+    assert calls[-2:] == ["reload", ("enable", schedule.RECOVERY)]
+    (unit.parent / "default.target.wants").mkdir()
+    (unit.parent / "default.target.wants" / unit.name).symlink_to(unit)
+    calls.clear()
+    schedule._run(state, tools, "0.4.79")
+    assert calls == [("is-enabled", schedule.TIMER)]
+
+
+def test_a_check_during_a_manual_update_is_no_failure(fake_account, monkeypatch, capsys):
+    """The timer's unit was failed with a traceback when somebody ran `limn update` at that minute."""
+    state, tools, _ = fake_account
+    monkeypatch.setattr(sys, "argv", ["runner.pyz", str(tools.limn), str(tools.uv)])
+    monkeypatch.setattr(os, "execv", lambda *args: pytest.fail("checked beside another update"))
+    with account_lock(state):
+        schedule.scheduled()
+    assert "the next check comes within an hour" in capsys.readouterr().out
+
+
+def test_the_recovery_unit_looks_for_no_release(fake_account, monkeypatch):
+    """The timer's check may finish the cut-off update first. The recovery unit then ends, and does not go on to a check
+    of its own, which an account that turned the updates off would find failed."""
+    state, tools, _ = fake_account
+    schedule.private_dir(state)
+    unit = schedule.recovery_unit(tools, state)
+    [name] = re.findall(r"^Environment=(LIMN_\w+)=1$", unit, re.MULTILINE)
+    assert name not in schedule._units(tools, state)[schedule.SERVICE]
+    monkeypatch.setenv(name, "1")
+    monkeypatch.setattr(sys, "argv", ["runner.pyz", str(tools.limn), str(tools.uv)])
+    monkeypatch.setattr(os, "execv", lambda *args: pytest.fail("checked for a release"))
+    schedule.scheduled()
+
+
+def test_a_check_without_a_limn_command_says_how_to_get_it_back(fake_account, monkeypatch):
+    """The Python the tool was made with was removed: each hour left a traceback that names no cause and no way out."""
+    state, tools, _ = fake_account
+    schedule.private_dir(state)
+    monkeypatch.setattr(sys, "argv", ["runner.pyz", str(tools.limn.parent / "gone"), str(tools.uv)])
+    with pytest.raises(SystemExit, match=r"gone does not run .*uv tool install --force git\+https://github.com/"):
+        schedule.scheduled()
+
+
 def test_lock_and_unsafe_state(fake_account, tmp_path):
     state, _, _ = fake_account
     with account_lock(state), pytest.raises(RuntimeError, match="another"), account_lock(state):
@@ -190,14 +287,16 @@ def test_enable_twice_disable_and_check_do_not_change_the_fleet(fake_account, mo
     assert not log
 
 
+@pytest.mark.parametrize("name", [schedule.TIMER, schedule.RECOVERY])
 @pytest.mark.parametrize("symlink", [False, True])
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux user timer")
-def test_never_replaces_a_foreign_timer(fake_account, monkeypatch, symlink, tmp_path):
+def test_never_replaces_a_foreign_unit(fake_account, monkeypatch, symlink, name, tmp_path):
+    """A unit of the person's own under one of the updater's names is kept, and nothing is written beside it."""
     _, tools, _ = fake_account
     monkeypatch.setattr(schedule, "_tools", lambda binary: tools)
     monkeypatch.setattr(schedule, "verify_installed", lambda *args: None)
     monkeypatch.setattr(schedule, "_systemctl", lambda *args: pytest.fail("unexpected systemctl"))
-    timer = schedule.user_units() / schedule.TIMER
+    timer = schedule.user_units() / name
     timer.parent.mkdir(parents=True)
     if symlink:
         timer.symlink_to(tmp_path / "other")
@@ -258,6 +357,7 @@ def test_busy_is_a_normal_deferral_even_at_the_last_check(fake_account, monkeypa
     state, tools, log = fake_account
     schedule.private_dir(state)
     monkeypatch.setattr(schedule, "_systemctl", lambda *args: "enabled")
+    monkeypatch.setattr(schedule, "reload_units", lambda: None)
 
     def busy(version):
         raise schedule.FleetDeferred("paper: busy")
@@ -292,6 +392,55 @@ def test_manual_update_respects_timer_lock_and_interrupted_swap(fake_account):
         pytest.fail("manual update during recovery")
 
 
+def test_a_dollar_sign_is_doubled_in_the_arguments_of_a_unit_and_not_in_its_program(tmp_path):
+    """systemd expands $ in the arguments only: `systemd-analyze verify` finds no program at a path with $$."""
+    tools = swap.Tools(tmp_path / "$u" / "uv", tmp_path / "$l" / "limn", tmp_path / "$p" / "python")
+    lines = [
+        next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+        for unit in (schedule._units(tools, tmp_path / "$s")[schedule.SERVICE], schedule.viewer_unit(tools, tmp_path))
+    ]
+    assert lines == [
+        f'ExecStart="{tmp_path}/$p/python" "-I" "{tmp_path}/$$s/runner.pyz" "{tmp_path}/$$l/limn" "{tmp_path}/$$u/uv"',
+        f'ExecStart="{tmp_path}/$l/limn" auto-update _viewer',
+    ]
+
+
+@pytest.mark.parametrize("name", ['q"', "q'", "q\\"])
+def test_a_program_systemd_cannot_start_gets_no_unit(tmp_path, name):
+    """It takes no executable whose path has a quote or a backslash, so the timer would fail every hour."""
+    tools = swap.Tools(tmp_path / "uv", tmp_path / "limn", tmp_path / name / "python")
+    with pytest.raises(ValueError, match="cannot start"):
+        schedule._units(tools, tmp_path)
+
+
+def test_two_manual_updates_exclude_each_other_without_the_timer(fake_account, monkeypatch, tmp_path):
+    """One would restart servers while the other replaces their package. No update folder is made for that."""
+    from limn.administration.update_journal_store import UpdateInProgress, manual_update_lock
+
+    state, _, _ = fake_account
+    monkeypatch.delenv("LIMN_CONFIG_DIR", raising=False)
+    (tmp_path / "config" / "limn").mkdir(parents=True)
+    with manual_update_lock(), pytest.raises(UpdateInProgress), manual_update_lock():
+        pytest.fail("second manual update during the first")
+    with manual_update_lock():
+        assert not state.exists()
+
+
+def test_a_manual_update_goes_on_where_the_config_folder_takes_no_locks(fake_account, monkeypatch, tmp_path):
+    """Some network file systems have none. Such an account could otherwise never update."""
+    from limn.administration.update_journal_store import manual_update_lock
+
+    def without_locks(_file, _operation):
+        """fcntl.flock on such a file system."""
+        raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+
+    monkeypatch.delenv("LIMN_CONFIG_DIR", raising=False)
+    (tmp_path / "config" / "limn").mkdir(parents=True)
+    monkeypatch.setattr(fcntl, "flock", without_locks)
+    with manual_update_lock():
+        pass
+
+
 def test_readiness_failure_prevents_swap_and_is_reported_by_check(fake_account, monkeypatch):
     state, tools, log = fake_account
     attempts = []
@@ -321,7 +470,7 @@ def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatc
     state, tools, log = fake_account
     targets = {"paper": os.getpid(), "review": 456}
     people = state / "people.json"
-    monkeypatch.setattr(viewer, "running_fleet", lambda: targets)
+    monkeypatch.setattr(viewer, "running_fleet", lambda **_options: targets)
     monkeypatch.setattr(viewer, "systemctl", lambda *args: "enabled")
     monkeypatch.setattr(viewer, "release_commit", lambda *args: "a" * 40)
     monkeypatch.setattr(viewer, "reload_units", lambda: None)

@@ -3,8 +3,9 @@ line in one block at most, blank and comment lines in none."""
 
 import random
 import re
+from dataclasses import replace
 
-from limn.pins.pairing.block_rules import LIST_ENVS, WRAPPER_ENVS, blocks_of, overlapping
+from limn.pins.pairing.block_rules import LIST_ENVS, WRAPPER_ENVS, BlockLines, blocks_of, overlapping
 from limn.pins.pairing.model import (
     Block,
     BodyRange,
@@ -17,6 +18,8 @@ from limn.pins.pairing.model import (
     SourceLine,
     Span,
 )
+
+from helpers_cpu import within_cpu
 
 FILE = FileRel("paper.tex")
 LEVELS = {"section": 2, "subsection": 3}
@@ -134,6 +137,24 @@ def test_body_text_on_a_wrapper_or_list_line_is_kept():
     assert shape(split(text)) == [("item", 2, 3)]
 
 
+def test_a_wrapper_written_on_one_line_is_text_of_its_paragraph():
+    """It parts nothing: the lines around it and it are one paragraph."""
+    assert shape(split("Before.\n\\begin{center}Text.\\end{center}\nAfter.")) == [("para", 1, 3)]
+
+
+def test_an_item_counts_inside_a_wrapper_in_a_list_and_nowhere_else_in_a_wrapper():
+    """Outside a list, \\item on a wrapper's own line is text like the lines beside it."""
+    text = "\\begin{itemize}\n\\begin{center}\n\\item a\n\\item b\n\\end{center}\n\\end{itemize}"
+    assert shape(split(text)) == [("item", 3, 3), ("item", 4, 4)]
+    assert shape(split("\\begin{center}\\item a\nb\n\\end{center}")) == [("para", 1, 2)]
+    assert shape(split("\\begin{center}\na\n\\item b\\end{center}")) == [("para", 2, 3)]
+
+
+def test_the_document_itself_is_no_block():
+    """A body that shares its lines with the document's \\begin and \\end is split all the same."""
+    assert shape(split("\\begin{document} One.\n\nTwo.\n\\end{document}")) == [("para", 1, 1), ("para", 3, 4)]
+
+
 def test_only_a_list_takes_options_and_reading_a_file_is_no_body_text():
     """A bracket after a wrapper's \\begin is printed text; a list's option may hold a bracket in braces; a wrapper's
     own line that only reads files stays out of every block, so the file read there is spliced where the line stands
@@ -152,7 +173,7 @@ def test_list_options_end_at_their_own_bracket():
     options; an option left open is text (PR #605 stop-time review)."""
     text = "\\begin{enumerate}[label={\\textbf{\\arabic*.}}]\n\\item First.\n\\end{enumerate}"
     assert shape(split(text)) == [("item", 2, 2)]
-    for options in ("[label={\\textbf{[\\arabic*]}}]", " [a] [b={\\x{]}}] ", "[label=\\]x]"):
+    for options in ("[label={\\textbf{[\\arabic*]}}]", " [a] [b={\\x{]}}] ", "[label=\\]x]", "[a}]"):
         text = "\\begin{itemize}%s\\item First.\n\\item Second.\n\\end{itemize}" % options
         assert shape(split(text)) == [("item", 1, 1), ("item", 2, 2)], options
     text = "\\begin{itemize}[open {x}\n\\item First.\n\\end{itemize}"
@@ -236,9 +257,9 @@ def test_display_math_after_text_without_a_blank_line_is_its_own_block():
     body = BodyRange(LineNo(124), LineNo(len(lines)))
     blocks = blocks_of(FILE, lines, facts, spans, body, frozenset())
     assert shape(blocks) == [("para", 124, 124), ("env", 125, 128), ("para", 129, 129)]
-    assert overlapping(blocks, Span(FILE, LineNo(124), LineNo(129))) == (0, 1, 2)
-    assert overlapping(blocks, Span(FILE, LineNo(126), LineNo(126))) == (1,)
-    assert overlapping(blocks, Span(FileRel("other.tex"), LineNo(124), LineNo(129))) == ()
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(124), LineNo(129))) == (0, 1, 2)
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(126), LineNo(126))) == (1,)
+    assert overlapping(BlockLines(blocks), Span(FileRel("other.tex"), LineNo(124), LineNo(129))) == ()
 
 
 def test_a_float_block_is_marked_floating():
@@ -288,12 +309,51 @@ def test_no_line_is_in_two_blocks():
             assert before.hi < after.lo
 
 
+def test_the_blocks_of_a_range_are_the_ones_with_a_text_line_in_it():
+    """For random bodies and any range, also one past the end: a block counts when one of the range's lines is a text
+    line of it, and a block of another file never does."""
+    rng = random.Random(11)
+    for _ in range(200):
+        lines = generated(rng)
+        blocks = split("\n".join(lines))
+        lo = rng.randint(1, len(lines) + 2)
+        hi = lo + rng.randint(0, 6)
+        text = {n for n, line in enumerate(lines, 1) if line and not line.startswith("%")}
+        expected = [i for i, b in enumerate(blocks) if text & {*range(lo, hi + 1)} & {*range(b.lo, b.hi + 1)}]
+        other = tuple(replace(b, file=FileRel("other.tex")) for b in blocks)
+        assert list(overlapping(BlockLines(blocks), Span(FILE, LineNo(lo), LineNo(hi)))) == expected
+        assert overlapping(BlockLines(other + blocks), Span(FILE, LineNo(lo), LineNo(hi))) == tuple(
+            i + len(other) for i in expected
+        )
+
+
+def test_many_ranges_in_a_long_document_are_looked_up_in_time():
+    """300 pins in a file of 20,000 paragraphs: only the blocks a range reaches are read, not a line test set up for
+    each of them."""
+    blocks = split("text\n\n" * 20_000)
+    with within_cpu(0.9):
+        by_line = BlockLines(blocks)
+        found = [overlapping(by_line, Span(FILE, LineNo(n), LineNo(n + 2))) for n in range(1, 40_000, 134)]
+    assert found[1] == (67, 68)
+
+
+def test_a_file_whose_blocks_another_file_splits_is_looked_up_on_both_sides():
+    """An input in the middle of a file puts its blocks between the file's own: a range that spans the input line finds
+    the blocks before and after it, by their place in reading order, and none of the input's."""
+    own = split("before\n\n\n\nafter\n\nlast")
+    read = tuple(replace(b, file=FileRel("input.tex")) for b in split("one\n\ntwo"))
+    by_line = BlockLines(own[:1] + read + own[1:])
+    assert overlapping(by_line, Span(FILE, LineNo(1), LineNo(5))) == (0, 3)
+    assert overlapping(by_line, Span(FILE, LineNo(6), LineNo(9))) == (4,)
+    assert overlapping(by_line, Span(FileRel("input.tex"), LineNo(2), LineNo(5))) == (2,)
+
+
 def test_a_range_over_only_blank_or_comment_lines_overlaps_no_block():
     """Spec §3: blank and comment lines are in no block, so a range of them alone overlaps none - also a comment line
     a paragraph keeps whole, or a blank or comment line inside an environment."""
     blocks = split("가\n% note\n나\n\n\\begin{equation}\na\n\n% c\n\\end{equation}")
     assert shape(blocks) == [("para", 1, 3), ("env", 5, 9)]
-    assert overlapping(blocks, Span(FILE, LineNo(2), LineNo(2))) == ()
-    assert overlapping(blocks, Span(FILE, LineNo(7), LineNo(8))) == ()
-    assert overlapping(blocks, Span(FILE, LineNo(2), LineNo(3))) == (0,)
-    assert overlapping(blocks, Span(FILE, LineNo(6), LineNo(6))) == (1,)
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(2), LineNo(2))) == ()
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(7), LineNo(8))) == ()
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(2), LineNo(3))) == (0,)
+    assert overlapping(BlockLines(blocks), Span(FILE, LineNo(6), LineNo(6))) == (1,)

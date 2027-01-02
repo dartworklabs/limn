@@ -9,7 +9,7 @@ they are known (server.start): the template (ViewerFiles) and the served page (S
 nothing here runs at import.
 
 Placeholders filled in the page (viewer_html):
-- __APP_CSS__: the stylesheets in STYLESHEETS, joined in order (load_viewer_html).
+- __APP_CSS__: the stylesheets in STYLESHEETS, joined in order without their comments (load_viewer_html).
 - __VIEWER_JS_KEY__: the content key of the script (script_key), the ?v= of the page's one <script src="/viewer.js">.
 - __PDFJS_VERSION__: the vendored PDF.js version, the ?v= that busts the browser cache for /vendor/pdfjs/.
 - __KATEX_VERSION__: the vendored KaTeX version, the ?v= of every /vendor/katex/ URL the Markdown surface asks for.
@@ -37,16 +37,19 @@ import hashlib
 import html
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypeAlias
 
 from limn import __version__
+from limn.platform.json_parse import is_object
+from limn.platform.text import is_text
 from limn.viewer.mark import FILES as BRAND_FILES, Brand, Icon, brand
 
 # One entry of the message table: an English string, or plural forms {"one": ..., "other": ...} for a key with {n}.
 Message: TypeAlias = str | dict[str, str]
+_loads: Callable[[str], object] = json.loads
 # The bundled libraries GET /vendor/<library>/<file> serves: PDF.js (default_pdfjs_dir), the Pretendard font
 # (default_pretendard_dir), markdown-it (default_markdown_it_dir) and KaTeX (default_katex_dir), plus the Mermaid worker.
 # Lucide's icons are inlined in the page, never served.
@@ -81,10 +84,9 @@ def default_pretendard_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "vendor" / "pretendard"
 
 
-def read_brand(directory: Path | None = None) -> Brand:
+def read_brand() -> Brand:
     """Read packaged logo files; missing or malformed assets refuse startup."""
-    directory = directory or BRAND_DIR
-    return brand({name: (directory / name).read_bytes() for name in sorted(BRAND_FILES)})
+    return brand({name: (BRAND_DIR / name).read_bytes() for name in sorted(BRAND_FILES)})
 
 
 def read_viewer() -> "ViewerFiles":
@@ -149,11 +151,11 @@ SERVICE_WORKER = "sw.js"
 MD_WORKER = "md-parse.mjs"
 
 # PDF.js renders the PDF as vectors in the viewer (vendor/pdfjs/README.md). The version is also the ?v= value that busts the browser cache.
-PDFJS_VERSION = "6.3.289"
+PDFJS_VERSION = "6.5.438"
 
 # markdown-it parses a Markdown document in the parse worker (vendor/markdown-it/README.md). The version is the ?v= the
 # worker imports it with, which busts the browser cache.
-MARKDOWN_IT_VERSION = "15.0.3"
+MARKDOWN_IT_VERSION = "15.2.1"
 
 # KaTeX draws a Markdown document's math in the page (vendor/katex/README.md, ADR-0036 D1). The version is the ?v= of
 # the module the page imports, of the stylesheet it links and of every font that stylesheet names, so a cached copy never
@@ -169,6 +171,7 @@ PRETENDARD_VERSION = "1.3.9"
 # (e.g. hourglass, chevron, moon, pencil) are avoided since they render differently across devices and fonts.
 LUCIDE_VERSION = "1.47.0"
 LUCIDE = {
+    "arrow-left": '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
     "arrow-left-right": '<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>',
     "bell": '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 '
     '13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
@@ -186,6 +189,7 @@ LUCIDE = {
     "columns-2": '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>',
     "copy": '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>'
     '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    "diff": '<path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/>',
     "download": '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
     "at-sign": '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
     "pin": '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
@@ -202,6 +206,7 @@ LUCIDE = {
     '<path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"/>'
     '<line x1="8" x2="8" y1="2" y2="5"/><line x1="2" x2="5" y1="8" y2="8"/>'
     '<line x1="16" x2="16" y1="19" y2="22"/><line x1="19" x2="22" y1="16" y2="16"/>',
+    "file-text": '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
     "files": '<path d="M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8"/>'
     '<path d="M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z"/>'
     '<path d="M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1"/>',
@@ -271,28 +276,67 @@ def load_ui_messages(path: Path) -> dict[str, Message]:
     A missing or unreadable file gives an empty table; an entry that is neither a non-empty string nor
     well-formed plural forms is dropped."""
     try:
-        d = json.loads(path.read_text(encoding="utf-8"))
+        table = _loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    if not is_object(table):
+        return {}
+    found = {key: ui_message(value) for key, value in table.items() if key}
+    return {key: message for key, message in found.items() if message is not None}
 
-    def ok(v: object) -> bool:  # a string, or plural forms {"one": ..., "other": ...} for a template key with {n}
-        """Whether v is a usable table value: a non-empty string, or plural forms with a string "other"."""
-        if isinstance(v, str):
-            return bool(v)
-        return (
-            isinstance(v, dict)
-            and set(v) <= {"one", "other"}
-            and isinstance(v.get("other"), str)
-            and all(isinstance(x, str) and x for x in v.values())
-        )
 
-    return {k: v for k, v in d.items() if isinstance(k, str) and k and ok(v)}
+def ui_message(value: object) -> Message | None:
+    """The table value a page can show: a string that is not empty, or the plural forms {"one": ..., "other": ...} of a
+    template key with {n}, "other" always there and no form empty. None for anything else."""
+    if is_text(value):
+        return value or None
+    if not is_object(value):
+        return None
+    forms = {name: text for name, text in value.items() if name in ("one", "other") and is_text(text) and text}
+    return forms if "other" in forms and len(forms) == len(value) else None
+
+
+# A comment of a stylesheet, or a token that may hold what looks like one: a string, or a url() with no quotes.
+_CSS_COMMENT = re.compile(
+    r"""(/\*.*?\*/)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|url\([^"')]*\)""",
+    re.S,
+)
+# A comment that must stay: a licence notice, as the script's build reads one (tools/strip_comments.mjs).
+_NOTICE = re.compile(r"/\*!|.*@(?:licen[sc]e|preserve|copyright)\b", re.S)
+
+
+def without_css_comments(css: str) -> str:
+    """The stylesheet without its comments but the licence notices: they are for the reader of the source, and the page is
+    sent whole at every load. A line of nothing but a comment goes with it; between two characters that are no white
+    space an empty comment is left, which parts them as the one before did. Strings and url() keep what they hold."""
+    kept: list[str] = []
+    at = 0
+    for found in _CSS_COMMENT.finditer(css):
+        comment = found[1]
+        if comment is None or _NOTICE.match(comment):
+            continue
+        start, end = found.span()
+        before = css[at:start]
+        line = before[before.rfind("\n") + 1 :]
+        line_end = css.find("\n", end)
+        ends_line = line_end >= 0 and not css[end:line_end].strip()
+        opens_line = not line.strip() and (len(line) < len(before) or css[at - 1 : at] in ("", "\n"))
+        if ends_line and opens_line:
+            before, end = before[: len(before) - len(line)], line_end + 1
+        elif ends_line:
+            before, end = before.rstrip(" \t"), line_end
+        elif not css[start - 1 : start].isspace() and not css[end : end + 1].isspace() and start > 0 and end < len(css):
+            before += "/**/"
+        kept.append(before)
+        at = end
+    return "".join(kept) + css[at:]
 
 
 def load_viewer_html(directory: Path) -> str:
-    """Inline the stylesheets in cascade order. The page loads its classic script from the same origin."""
+    """Inline the stylesheets in cascade order, without their comments (without_css_comments). The page loads its classic
+    script from the same origin."""
     page = (directory / "index.html").read_text(encoding="utf-8")
-    css = "".join((directory / name).read_text(encoding="utf-8") for name in STYLESHEETS)
+    css = without_css_comments("".join((directory / name).read_text(encoding="utf-8") for name in STYLESHEETS))
     if page.count(CSS_MARKER) != 1 or "__APP_JS__" in page or any(m in css for m in (CSS_MARKER, "__APP_JS__")):
         raise ValueError("invalid viewer template marker in index.html or its stylesheets")
     return page.replace(CSS_MARKER, css)
@@ -344,8 +388,8 @@ def service_worker(directory: Path) -> str:
     It shows the viewer's browser notifications (showNotification - Chrome on Android blocks the page's own new
     Notification()) and, on a click, brings the viewer tab forward and opens that pin - or, for the [되살리기] action
     on a 'dropped' notification, asks the tab to restore it; with no tab open, the new window's link carries
-    &act=restore. It has no fetch handler, so app data and page images are never cached. A missing file is a
-    packaging defect and raises OSError, like the page's parts."""
+    &act=restore. It also keeps the copies a tab opens from with no network (docs/handbook/viewer.md
+    §끊긴 채 보기와 핀 쌓기). A missing file is a packaging defect and raises OSError, like the page's parts."""
     return (directory / SERVICE_WORKER).read_text(encoding="utf-8")
 
 
@@ -403,7 +447,7 @@ class ViewerFiles:
     template: str
     service_worker: str
     messages: dict[str, Message]
-    icons: Mapping[str, Icon] = field(default_factory=dict)
+    icons: Mapping[str, Icon] = field(default_factory=dict[str, Icon])
     md_worker: str = ""
     script: str = ""
 
@@ -414,36 +458,58 @@ class ServedViewer:
     label and accent, run_page), the service worker GET /sw.js serves, the message table a refused browser's page reads and the icon
     each favicon route serves (by GET path; the same for every run - the tile is never the instance colour) and the
     Markdown parse worker GET /md-parse.mjs serves (empty: none, 404) and the script GET /viewer.js serves (empty: none,
-    404) - the same for every run."""
+    404) - the same for every run - and the base path the run is reached under (run_page), for the one script a route
+    writes itself (page_again_answer)."""
 
     page: str
     service_worker: str
     messages: dict[str, Message]
-    icons: Mapping[str, Icon] = field(default_factory=dict)
+    icons: Mapping[str, Icon] = field(default_factory=dict[str, Icon])
     md_worker: str = ""
     script: str = ""
+    base: str = ""
 
 
-def run_page(template: str, label: str, accent: str, ui_lang: str | None) -> str:
+# A part of the page only a viewer with a base path has, and one only a viewer without has (index.html marks them).
+WITH_BASE = re.compile(r"<!--with-base-->(.*?)<!--/with-base-->", re.DOTALL)
+WITHOUT_BASE = re.compile(r"<!--without-base-->(.*?)<!--/without-base-->", re.DOTALL)
+# An address in the page's own markup that starts at this server's root: a file (/viewer.js). The root itself ("/", the
+# list of papers the back link opens) is no file of this server's.
+ROOT_FILE = re.compile(r'(\s(?:href|src)=")(?=/\w)')
+
+
+def at_base(page: str, base: str) -> str:
+    """page (index.html, its parts still marked) for a viewer reached under base: the parts of the other kind of viewer
+    gone and the marks with them. With a base, <html> names it (data-base, which platform/base.ts reads) and every file
+    the markup loads is asked for below it."""
+    if not base:
+        return WITHOUT_BASE.sub(r"\1", WITH_BASE.sub("", page))
+    page = WITH_BASE.sub(r"\1", WITHOUT_BASE.sub("", page))
+    return ROOT_FILE.sub(r"\g<1>" + base, page).replace("<html ", '<html data-base="%s" ' % base, 1)
+
+
+def run_page(template: str, label: str, accent: str, ui_lang: str | None, base: str = "") -> str:
     """The page GET / serves: template (viewer_html) with the run-time placeholders filled in - __UI_LANG__ with the
     instance's interface language (ko or en, --ui-lang; the empty string without it, and the head script then skips
     that step), then __LABEL__ with the HTML-escaped label, then __ACCENT__ with the accent (#rrggbb, startup.run_accent
     checks it), for the instance colour (--brand: the stripe, [더보기]'s label dot). The favicons do not depend on the run: tabs of different instances
-    are told apart by their title."""
-    out = template.replace("__UI_LANG__", ui_lang or "")
+    are told apart by their title. base is the path the browser reaches this run under when a front server takes it off
+    the requests ("/p/<id>", no slash at its end), or "" for a run at its origin's root (at_base)."""
+    out = at_base(template, base).replace("__UI_LANG__", ui_lang or "")
     out = out.replace("__LABEL__", html.escape(label, quote=True))
     return out.replace("__ACCENT__", accent)
 
 
-def serve_viewer(files: ViewerFiles, label: str, accent: str, ui_lang: str | None) -> ServedViewer:
-    """What a run labelled `label` in `accent` with interface language ui_lang (None = the browser's) serves from the
-    viewer files: the filled page (run_page), and the service worker, the message table, the icons, the Markdown
-    parse worker and the script as read."""
+def serve_viewer(files: ViewerFiles, label: str, accent: str, ui_lang: str | None, base: str = "") -> ServedViewer:
+    """What a run labelled `label` in `accent` with interface language ui_lang (None = the browser's), reached under base
+    ("" = the root), serves from the viewer files: the filled page (run_page), the Markdown parse worker, whose one
+    import is asked for below base too, and the service worker, the message table, the icons and the script as read."""
     return ServedViewer(
-        run_page(files.template, label, accent, ui_lang),
+        run_page(files.template, label, accent, ui_lang, base),
         files.service_worker,
         files.messages,
         files.icons,
-        files.md_worker,
+        files.md_worker.replace("from '/vendor/", "from '%s/vendor/" % base),
         files.script,
+        base,
     )

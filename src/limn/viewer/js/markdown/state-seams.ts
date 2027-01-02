@@ -30,6 +30,8 @@ function textSurface(): TextSurface {
 interface LinePick {
   /** Show the quick note next to the chosen lines. */
   openPopover(anchor: HTMLElement): void;
+  /** Stands the open quick note by the chosen lines of a new drawing, or leaves it where it is when there are none. */
+  movePopover(anchor: HTMLElement | null): void;
   /** Draws the re-placing banner's comparison of the old and the new place. */
   compare(): void;
   /** Shows the composer as waiting for an answer, or not. */
@@ -54,6 +56,8 @@ function linePick(): LinePick {
 interface LineMarks {
   /** Whether the card or composer is showing its full source context. */
   quoteOpen(key?: string): boolean;
+  /** The name of a pin's badge. */
+  badgeName(pin: Pin): string;
   /** Draws the pins' marks on the document. */
   draw(): void;
 }

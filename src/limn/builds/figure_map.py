@@ -12,23 +12,26 @@ src.file and impl.file are judged by their shape only (canonical relative paths)
 document's folder or not, readable or not - is decided by its reader when the pick opens it (read_source in
 limn.pins.location.figure), so a script that links out costs only its own elements. impl.file is data: a pin
 stores it and pins.md prints it, and nothing opens it, so its shape is all that is ever checked. The top-level pdf is
-placed by the import (limn.builds.artifacts.figure_pdf).
+placed by the import (limn.builds.published_maps.figure_pdf).
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, TypeAlias
+from functools import partial
+from typing import Literal, TypeAlias
 
+from limn.platform.json_parse import is_list, is_object
+from limn.platform.text import is_canonical_path, is_text
 from limn.platform.values import is_finite_num, is_int
 
 MAP_FORMAT = "limn-figure-map/1"
 
 # The largest map read. A figure repository of about fifty figures and fourteen thousand elements writes about 4 MB,
 # so this leaves room for one that keeps every element of its candidates. The watch reads and hashes the map on every
-# tick (a few ms at this size) and parses it only when it changes; limn.builds.artifacts.BuildMapCache bounds what
+# tick (a few ms at this size) and parses it only when it changes; limn.builds.published_maps.BuildMapCache bounds what
 # the parses held by a run add up to.
 MAP_MAX_BYTES = 16 * 1024 * 1024
 MAP_MAX_ELEMENTS = 5000  # per page
@@ -38,7 +41,10 @@ MAP_MAX_LINE = 1_000_000  # the highest lo or hi of src and impl: a pin stores i
 MAP_MAX_DEPTH = 64  # ids from a page's root down to an element, both counted: a pin stores them as its path
 Frac: TypeAlias = tuple[float, float, float, float]  # x, y, w, h; top-left origin; page fractions
 
-FRAC_EPS = 1e-6  # how far past the page edge a producer's float rounding may put x + w or y + h
+FRAC_EPS = 1e-6  # how far past a page edge a producer's float rounding may put x, y, x + w or y + h
+# The width or height given to a box that has none: an axis, a grid line or a threshold is a line without an extent to the
+# program that drew it, and has a stroke on the page. About a pixel on a phone, and far below PICK_MIN_SIDE.
+LINE_THICKNESS = 0.001
 FULL_PAGE: Frac = (0.0, 0.0, 1.0, 1.0)  # the root element's box: the whole page
 DETAIL_TEXT_MAX = 80  # how much of the map's own text a rejection's detail quotes
 _HEX = frozenset("0123456789abcdef")
@@ -180,28 +186,28 @@ def parse_map(raw: bytes) -> FigureMap | MapRejected:
     part, label - are at most MAP_MAX_TEXT characters (bad_shape), src and impl paths at most MAP_MAX_PATH characters
     and canonical, their lines at most MAP_MAX_LINE (_source), and an element at most MAP_MAX_DEPTH ids from its
     root (_tree_rejection). pdf is relative to the map's folder and may climb out of it with '..': where it lands is
-    the import's check (limn.builds.artifacts.figure_pdf), not the parser's; likewise a canonical src.file or impl.file
+    the import's check (limn.builds.published_maps.figure_pdf), not the parser's; likewise a canonical src.file or impl.file
     is kept whatever it would lead to (a link out of the folder, a dot-named folder, a file that does not exist):
     src.file's reader decides when it opens the script, and impl.file is never opened. The verdict depends on raw alone.
     Unknown keys are ignored everywhere. Never raises."""
     if len(raw) > MAP_MAX_BYTES:
         return MapRejected("too_large", "%d bytes > %d" % (len(raw), MAP_MAX_BYTES))
     try:
-        top = json.loads(raw.decode("utf-8"), object_pairs_hook=_object)
+        top = _loads(raw.decode("utf-8"))
     except (ValueError, RecursionError) as e:
         return MapRejected("not_json", str(e)[:200])
-    if not isinstance(top, dict):
+    if not is_object(top):
         return MapRejected("bad_shape", "the map is not a JSON object")
     if top.get("format") != MAP_FORMAT:
         return MapRejected("bad_format", "format is %s, not %r" % (_short(top.get("format")), MAP_FORMAT))
-    pdf = _text(top.get("pdf"))
-    if not pdf or len(pdf) > MAP_MAX_PATH:
+    pdf = top.get("pdf")
+    if not is_text(pdf) or not pdf or len(pdf) > MAP_MAX_PATH:
         return MapRejected("bad_shape", "pdf must be a non-empty string of at most %d characters" % MAP_MAX_PATH)
     sha = top.get("pdf_sha256")
     if not (isinstance(sha, str) and len(sha) == 64 and set(sha) <= _HEX):
         return MapRejected("bad_shape", "pdf_sha256 must be 64 lowercase hex digits")
     raw_pages = top.get("pages")
-    if not isinstance(raw_pages, list):
+    if not is_list(raw_pages):
         return MapRejected("bad_shape", "pages must be a list")
     pages: list[MapPage] = []
     numbers: set[int] = set()
@@ -214,15 +220,18 @@ def parse_map(raw: bytes) -> FigureMap | MapRejected:
     return FigureMap(pdf, sha, tuple(pages))
 
 
-def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     """json's object hook: a JSON object as a dict. A repeated key raises ValueError, which parse_map answers
     not_json - which of two values a reader keeps is ambiguous."""
-    out: dict[str, Any] = {}
+    out: dict[str, object] = {}
     for key, value in pairs:
         if key in out:
             raise ValueError("repeated key %r" % key[:DETAIL_TEXT_MAX])
         out[key] = value
     return out
+
+
+_loads: Callable[[str], object] = partial(json.loads, object_pairs_hook=_object)
 
 
 def _short(v: object) -> str:
@@ -233,41 +242,22 @@ def _short(v: object) -> str:
     return type(v).__name__
 
 
-def _text(v: object) -> str | None:
-    """v when it is a string UTF-8 can encode, else None. json.loads lets an escaped lone surrogate through, and such
-    a string could never be written to pins.md."""
-    if not isinstance(v, str):
-        return None
-    try:
-        v.encode("utf-8")
-    except UnicodeEncodeError:
-        return None
-    return v
-
-
 def _name(v: object) -> str | None:
-    """v when it is a non-empty string UTF-8 can encode (_text) of at most MAP_MAX_TEXT characters - a figure id or
+    """v when it is a non-empty string UTF-8 can encode (is_text) of at most MAP_MAX_TEXT characters - a figure id or
     an element id, which pins store - else None."""
-    text = _text(v)
-    return text if text and len(text) <= MAP_MAX_TEXT else None
+    return v if is_text(v) and 0 < len(v) <= MAP_MAX_TEXT else None
 
 
 def _opt_text(v: object, where: str) -> str | None | MapRejected:
     """An optional name a person sees (title, part, label): None when absent or null, the string when it is one
-    (_text) of at most MAP_MAX_TEXT characters, else bad_shape."""
+    (is_text) of at most MAP_MAX_TEXT characters, else bad_shape."""
     if v is None:
         return None
-    text = _text(v)
-    if text is None or len(text) > MAP_MAX_TEXT:
+    if not is_text(v) or len(v) > MAP_MAX_TEXT:
         return MapRejected(
             "bad_shape", "%s must be a string of at most %d characters, or absent" % (where, MAP_MAX_TEXT)
         )
-    return text
-
-
-def _int(v: object) -> int | None:
-    """v when it is a JSON integer (not a boolean), else None."""
-    return v if is_int(v) else None
+    return v
 
 
 def _page(v: object, where: str, numbers: set[int], ids: set[str]) -> MapPage | MapRejected:
@@ -279,13 +269,11 @@ def _page(v: object, where: str, numbers: set[int], ids: set[str]) -> MapPage | 
     verdict key is a hint for the viewer, never a rejection: JSON false says the page takes no verdict, and any other
     value is as if it were absent (limn-figure-map/1 ignores what it does not know). numbers and ids collect what this
     page uses, for the pages after it."""
-    if not isinstance(v, dict):
+    if not is_object(v):
         return MapRejected("bad_shape", "%s is not an object" % where)
-    number = _int(v.get("page"))
-    if number is None or number < 1 or number in numbers:
-        return MapRejected(
-            "bad_page", "%s.page must be an unused integer >= 1, not %s" % (where, _short(v.get("page")))
-        )
+    number = v.get("page")
+    if not is_int(number) or number < 1 or number in numbers:
+        return MapRejected("bad_page", "%s.page must be an unused integer >= 1, not %s" % (where, _short(number)))
     numbers.add(number)
     figure = _name(v.get("figure"))
     if figure is None:
@@ -296,7 +284,7 @@ def _page(v: object, where: str, numbers: set[int], ids: set[str]) -> MapPage | 
     if isinstance(title, MapRejected):
         return title
     raw_elements = v.get("elements")
-    if not isinstance(raw_elements, list):
+    if not is_list(raw_elements):
         return MapRejected("bad_shape", "%s.elements must be a list" % where)
     if len(raw_elements) > MAP_MAX_ELEMENTS:
         return MapRejected(
@@ -322,50 +310,69 @@ def _element(v: object, where: str, ids: set[str]) -> MapElement | MapRejected:
     characters (bad_shape) not used earlier in the map (duplicate_id); parent absent, null or a non-empty string
     (bad_shape); frac (_frac: bad_frac); src and impl (_source: bad_shape, path_outside for a path that is not
     canonical); part and label absent or strings of at most MAP_MAX_TEXT characters (bad_shape). The id is added to
-    ids."""
-    if not isinstance(v, dict):
+    ids. Once the id is read, a rejection ends with it: a map is generated, so its author knows the id and not the
+    index."""
+    if not is_object(v):
         return MapRejected("bad_shape", "%s is not an object" % where)
     el_id = _name(v.get("id"))
     if el_id is None:
         return MapRejected(
             "bad_shape", "%s.id must be a non-empty string of at most %d characters" % (where, MAP_MAX_TEXT)
         )
+
+    def named(broken: MapRejected) -> MapRejected:
+        """The rejection with this element's id after its detail."""
+        return MapRejected(broken.reason, "%s (element %r)" % (broken.detail, el_id[:DETAIL_TEXT_MAX]))
+
     if el_id in ids:
-        return MapRejected("duplicate_id", "%s.id %r is used earlier in the map" % (where, el_id[:DETAIL_TEXT_MAX]))
+        return named(MapRejected("duplicate_id", "%s.id is used earlier in the map" % where))
     ids.add(el_id)
-    parent: str | None = None
-    if v.get("parent") is not None:
-        parent = _text(v.get("parent"))
-        if not parent:
-            return MapRejected("bad_shape", "%s.parent must be a non-empty string or absent" % where)
+    parent = v.get("parent")
+    if parent is not None and (not is_text(parent) or not parent):
+        return named(MapRejected("bad_shape", "%s.parent must be a non-empty string or absent" % where))
     frac = _frac(v.get("frac"), where + ".frac")
     if isinstance(frac, MapRejected):
-        return frac
+        return named(frac)
     src = _source(v.get("src"), where + ".src")
     if isinstance(src, MapRejected):
-        return src
+        return named(src)
     impl = _source(v.get("impl"), where + ".impl")
     if isinstance(impl, MapRejected):
-        return impl
+        return named(impl)
     part = _opt_text(v.get("part"), where + ".part")
     if isinstance(part, MapRejected):
-        return part
+        return named(part)
     label = _opt_text(v.get("label"), where + ".label")
     if isinstance(label, MapRejected):
-        return label
+        return named(label)
     return MapElement(el_id, parent, frac, src, impl, part, label)
 
 
 def _frac(v: object, where: str) -> Frac | MapRejected:
     """[x, y, w, h] as page fractions with the origin at the top left, or bad_frac: four finite JSON numbers
-    (limn.platform.values.is_finite_num) with 0 <= x, 0 <= y, w > 0, h > 0, x + w <= 1 + FRAC_EPS and
-    y + h <= 1 + FRAC_EPS."""
-    if not (isinstance(v, list) and len(v) == 4 and all(is_finite_num(n) for n in v)):
+    (limn.platform.values.is_finite_num) of a box with an area whose four edges lie on the page, each at most FRAC_EPS
+    past it. A left or top edge past it is put on it, the opposite edge staying where it is: what a pin stores starts
+    at 0 (limn.pins.editing.location.parse_frac). A box without a width or without a height, but not without both, is
+    a straight line and gets LINE_THICKNESS there (_stroke)."""
+    numbers = [float(n) for n in v if is_finite_num(n)] if is_list(v) and len(v) == 4 else []
+    if len(numbers) != 4:
         return MapRejected("bad_frac", "%s must be four finite numbers" % where)
-    x, y, w, h = float(v[0]), float(v[1]), float(v[2]), float(v[3])
-    if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > 1 + FRAC_EPS or y + h > 1 + FRAC_EPS:
+    x, y, w, h = numbers
+    left, top = max(0.0, x), max(0.0, y)
+    on_page = x >= -FRAC_EPS and y >= -FRAC_EPS and x + w <= 1 + FRAC_EPS and y + h <= 1 + FRAC_EPS
+    if not on_page or w < 0 or h < 0 or w + h <= 0 or x + w < 0 or y + h < 0:
         return MapRejected("bad_frac", "%s = [%g, %g, %g, %g] is not a box on the page" % (where, x, y, w, h))
-    return x, y, w, h
+    left, width = _stroke(left, w if left == x else x + w - left)
+    top, height = _stroke(top, h if top == y else y + h - top)
+    return left, top, width, height
+
+
+def _stroke(start: float, extent: float) -> tuple[float, float]:
+    """One axis of a box, unchanged when it has an extent; else LINE_THICKNESS around start, moved onto the page where
+    the line runs along its edge."""
+    if extent > 0:
+        return start, extent
+    return min(max(0.0, start - LINE_THICKNESS / 2), 1.0 - LINE_THICKNESS), LINE_THICKNESS
 
 
 def _source(v: object, where: str) -> SourceRef | None | MapRejected:
@@ -376,11 +383,16 @@ def _source(v: object, where: str) -> SourceRef | None | MapRejected:
     opened)."""
     if v is None:
         return None
-    if not isinstance(v, dict):
+    if not is_object(v):
         return MapRejected("bad_shape", "%s must be an object {file, lo, hi}" % where)
-    file = _text(v.get("file"))
-    lo, hi = _int(v.get("lo")), _int(v.get("hi"))
-    if not file or len(file) > MAP_MAX_PATH or lo is None or hi is None or not 1 <= lo <= hi <= MAP_MAX_LINE:
+    file, lo, hi = v.get("file"), v.get("lo"), v.get("hi")
+    if (
+        not is_text(file)
+        or not 0 < len(file) <= MAP_MAX_PATH
+        or not is_int(lo)
+        or not is_int(hi)
+        or not 1 <= lo <= hi <= MAP_MAX_LINE
+    ):
         return MapRejected(
             "bad_shape",
             "%s must be {file, lo, hi} with a file of at most %d characters and 1 <= lo <= hi <= %d"
@@ -405,14 +417,6 @@ def _rooted(elements: list[MapElement], figure: str, where: str) -> tuple[MapEle
         )
     root = roots[0]
     return (root,) + tuple(el for el in elements if el is not root)
-
-
-def is_canonical_path(path: str) -> bool:
-    """Whether path is a canonical relative POSIX path, the only form a pin stores: no leading or trailing '/', no
-    empty, '.' or '..' part, and no backslash or NUL. Where it leads is not asked here: src.file's reader asks
-    (read_source in limn.pins.location.figure), and impl.file is never opened. The rule a map's src.file and
-    impl.file are parsed by, and a request's el.impl.file (limn.pins.editing.location.parse_el) is held to."""
-    return "\\" not in path and "\x00" not in path and all(part not in ("", ".", "..") for part in path.split("/"))
 
 
 def _tree_rejection(elements: tuple[MapElement, ...], where: str) -> MapRejected | None:
@@ -531,7 +535,7 @@ def _common_ancestor(page: MapPage, els: Sequence[MapElement]) -> MapElement:
     root is in every chain, and it is in the intersection at the latest. The pick tests cover the case where the root
     is the only shared ancestor, on a map made by parse_map."""
     chains = [(e, *page.ancestors(e)) for e in els]
-    shared = set.intersection(*({a.id for a in chain} for chain in chains))
+    shared = {a.id for a in chains[0]}.intersection(*({a.id for a in chain} for chain in chains[1:]))
     return next(a for a in chains[0] if a.id in shared)
 
 

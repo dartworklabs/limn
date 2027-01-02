@@ -12,7 +12,7 @@ class BoundedDiagnostics:
     def __init__(self) -> None:
         """Keep only fixed-size digests; untrusted messages cannot grow the retained keys."""
         self._seen: set[bytes] = set()
-        self._lock = threading.Lock()
+        self._lock: threading.Lock = threading.Lock()
 
     def emit(self, cause: str, message: Callable[[], str]) -> None:
         """Emit a capped diagnostic for a new cause, suppressing duplicates and excess distinct causes."""

@@ -66,9 +66,9 @@ jobs:
       - name: Ruff format
         run: uv run ruff format --check
       - name: ShellCheck
-        run: uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/test_instances.sh
+        run: uv run shellcheck src/limn/administration/instances.sh src/limn/administration/instance_*.sh src/limn/administration/tests/*.sh src/limn/builds/office_image/make.sh
       # basedpyright as Linux and as macOS, where the standard library declares fewer names (os.sched_getaffinity),
-      # so a checkout is clean on both. A recorded error that is gone fails too until the lowered baseline is committed.
+      # so a checkout is clean on both. No error may be recorded instead of repaired.
       - name: Types
         run: uv run python tools/check_types.py
       - name: Feature boundaries
@@ -343,8 +343,20 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.23"
+      # The suite runs on 3.10 and 3.12. A module that another version cannot load would stop every server there.
+      - name: Load every module on each supported Python
+        run: |
+          for python in 3.10 3.11 3.12 3.13 3.14; do
+            uv run --no-project --python "$python" python -W error tools/check_imports.py
+          done
       - name: Install as a uv tool from the checkout
         run: uv tool install .
+      # The trial `limn update` makes of a release before it installs it, so that no release can stop the servers it replaces.
+      - name: Serve a document with the installed version
+        run: |
+          "$(uv tool dir)/dartwork-limn/bin/python" -I -c 'import sys
+          from limn.administration.update_trial_service import main
+          sys.exit(main(sys.argv[1:]))' "$(command -v uv)" "$PWD"
       - name: Smoke-test the installed command
         run: |
           limn version
@@ -356,7 +368,9 @@ jobs:
           for f in vendor/pdfjs/pdf.min.mjs vendor/pretendard/LICENSE vendor/pretendard/pretendard.css \
                    vendor/pretendard/PretendardVariable.subset.0.woff2 administration/systemd/limn@.service administration/instances.sh \
                    administration/instance_update.sh administration/instance_documents.sh \
-                   administration/instance_lifecycle.sh administration/instance_inspection.sh administration/skill_editions.txt \
+                   administration/instance_lifecycle.sh administration/instance_inspection.sh \
+                   administration/instance_home.sh home_server.py home/page/index.html home/page/home.js home/page/home_en.json \
+                   administration/skill_editions.txt \
                    vendor/mermaid/SHA256SUMS \
                    viewer/index.html viewer/css/tokens.css viewer/dist/viewer.js \
                    viewer/brand/SHA256SUMS viewer/brand/favicon.ico viewer/brand/favicon-16.png viewer/brand/favicon-32.png viewer/brand/apple-touch-icon.png \
@@ -399,7 +413,7 @@ jobs:
               APP_NAME = 'Limn'
               def viewer(self): return v
           class Request:
-              path = '/viewer.js'
+              path, query = '/viewer.js', {}
           reply = routes.get(Request(), App())
           assert reply.code == 200 and reply.body == v.script.encode() and reply.ctype.startswith('text/javascript')
           print('viewer script served without node:', len(reply.body), 'bytes, key', key)
@@ -448,11 +462,15 @@ jobs:
         # (src/limn/pins/location/tests/test_paragraph_ends.py).
         # texlive-lang-korean holds kotex, which the source paper of the made-up translation pair loads
         # (tests/data/pair-corpus/made-up/paper_kr.tex, built by src/limn/pins/location/tests/test_pair_place_tex.py).
+        # texlive-lang-chinese holds ctexhook, which xeCJK (texlive-xetex) loads: a comparison of a manuscript set with
+        # xeCJK is tried on it (src/limn/revisions/tests/test_comparison_engine.py).
+        # texlive-bibtex-extra holds biblatex, and biber sorts its entries: a drag on a printed bibliography is tried on
+        # both ways of making one (src/limn/pins/location/tests/test_entry_pick.py).
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             latexmk texlive-latex-base texlive-plain-generic texlive-xetex texlive-luatex texlive-publishers \
-            texlive-fonts-recommended texlive-lang-korean latexdiff poppler-utils bubblewrap
+            texlive-fonts-recommended texlive-lang-korean texlive-lang-chinese texlive-bibtex-extra biber latexdiff poppler-utils bubblewrap
       - name: Let bwrap create user namespaces
         # Ubuntu 24.04 (kernel.apparmor_restrict_unprivileged_userns=1) denies unprivileged user namespaces to any
         # program without an AppArmor profile that grants them, and bwrap then fails at its first step ("loopback:
@@ -503,7 +521,7 @@ jobs:
           export PATH="$PWD/typst/target/debug:$PATH"
           for tool in limn-typst pdftotext pdftoppm pdfinfo; do command -v "$tool"; done
           uv sync --group dev --locked
-          uv run pytest -q -rs -n 0 -o faulthandler_timeout=600 src/limn/builds/tests/test_typst.py
+          uv run pytest -q -rs -n 0 -o faulthandler_timeout=600 src/limn/builds/tests/test_typst.py src/limn/builds/tests/test_sealed_containers.py
       - name: Install Chromium for the compiled manuscript
         timeout-minutes: 5
         run: uv run playwright install --with-deps chromium
@@ -537,7 +555,37 @@ jobs:
       - name: Container tests
         env:
           LIMN_TEST_TEX_IMAGE: limn-tex:ci
-        run: uv run pytest -q -rs -n 2 -o faulthandler_timeout=600 src/limn/builds/tests/test_tex_container.py
+        run: >-
+          uv run pytest -q -rs -n 2 -o faulthandler_timeout=600
+          src/limn/builds/tests/test_tex_container.py src/limn/builds/tests/test_sealed_containers.py
+
+  office-container:
+    needs: tree
+    if: github.event_name == 'pull_request' || needs.tree.outputs.reuse != 'true'
+    # Limn's own image for HWP and Word documents from the Dockerfile the package ships, and the tests that draw documents
+    # in containers started from it (LIMN_TEST_OFFICE_IMAGE), edited ones too. Everywhere else these tests skip.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.23"
+          python-version: "3.12"
+      - name: Install dev dependencies
+        run: uv sync --group dev --locked
+      - name: Make the image
+        timeout-minutes: 15
+        run: docker build -t limn-office:ci - < src/limn/builds/office_image/Dockerfile
+      - name: Container tests
+        env:
+          LIMN_TEST_OFFICE_IMAGE: limn-office:ci
+        run: >-
+          uv run pytest -q -rs -n 2 -o faulthandler_timeout=600
+          src/limn/builds/tests/test_office_container.py src/limn/builds/tests/test_sealed_containers.py
+          src/limn/paragraph_edit/tests/test_edited_documents.py
 
   # GitHub records the checkout tree in a job name, tied to this run and its head SHA.
   # Only the complete PR suite can produce a successful record. The installation
@@ -545,7 +593,7 @@ jobs:
   verified:
     name: Verified ${{ needs.tree.outputs.tree }} on ${{ github.event.pull_request.base.sha }}
     if: always() && github.event_name == 'pull_request' && github.base_ref == 'main'
-    needs: [tree, lint, test, browser-result-3-12, macos, macos-browser, instances, install, tex, tex-container, typst]
+    needs: [tree, lint, test, browser-result-3-12, macos, macos-browser, instances, install, tex, tex-container, office-container, typst]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

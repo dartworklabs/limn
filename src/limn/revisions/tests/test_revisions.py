@@ -1,13 +1,14 @@
-"""limn.revisions.core through the server: manuscript history, the pin-scoped diff, comparison builds in the sandbox, and
+"""limn.revisions through the server: manuscript history, the pin-scoped diff, comparison builds in the sandbox, and
 the outline of a revision's snapshot, over the server's revision context and its HTTP routes.
 
-The module's boundaries, the refusal values and the attribution rules of pin scoping are src/limn/pins/tests/test_scope.py. Here the revision services run against a real temporary git repository wired as server.py wires
+The modules' boundaries, the refusal values and the attribution rules of pin scoping are src/limn/pins/tests/test_scope.py. Here the revision services run against a real temporary git repository wired as server.py wires
 them (revision_context), and the routes are driven through the handler; the classes at the end are the pin-scoped
 source diff and comparison PDF of v0.3 (issue #9, docs/adr/0005-pin-scoped-changes.md).
 
 Run: uv run pytest src/limn/revisions/tests/test_revisions.py
 """
 
+import contextlib
 import errno
 import fcntl
 import json
@@ -22,21 +23,32 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import document_build_queries, engine as build_engine
+from limn.builds import document_build_queries, page_publication_service
 from limn.documents import reads as limn_meta
 from limn.pins.lifecycle import input as lifecycle_input
 from limn.pins.lifecycle.rules import CloseRequest
-from limn.pins.location.mapping import anchor_of
-from limn.pins.store import find_pin
+from limn.pins.location.line_anchors import anchor_of
 from limn.revisions import (
-    core as revisions,
+    close_ref_service,
+    commit_scope,
+    comparison,
+    comparison_spec,
     execution as revision_execution,
+    git_service,
+    history_access_service,
     input as revision_input,
     jobs as revision_jobs,
+    pathspec_service,
+    range_service,
+    refusal_values,
     scope as scoping,
+    source_diff,
+    window_service,
 )
 from limn.revisions.answer import scope_http_error
-from limn.revisions.core import revision_history
+from limn.revisions.scope import ScopeMeta
+from limn.revisions.status_parse import FailedComparison, IdleComparison, ReadyComparison
+from limn.revisions.window_service import revision_history
 from limn.runtime.documents import Doc
 from limn.security.access import LOCAL_ACTOR
 from limn.web.errors import InputRejected
@@ -45,6 +57,7 @@ from helpers import (
     TEX,
     Base,
     extract_js_fn,
+    find_pin,
     minimal_pdf,
     needs_tex,
     ps,
@@ -58,6 +71,19 @@ from helpers import (
 )
 from helpers_access import REPO_NEW as NEW, REPO_OLD as OLD, AccessBase, ScopedRepo, join_revision_workers, talk_to
 from helpers_authority import post_authority
+
+# The revision modules that ask git, through limn.platform.git's git() or the bounded git_exec().
+GIT_READERS = (
+    close_ref_service,
+    commit_scope,
+    comparison_spec,
+    git_service,
+    history_access_service,
+    pathspec_service,
+    range_service,
+    source_diff,
+    window_service,
+)
 
 # Issue #162 (synthetic): a short reply letter. Its opening paragraph is running text; the second sits in a macro that
 # typesets its argument after a label, the third in a macro that sets its argument, a list, in a quote.
@@ -120,7 +146,7 @@ class ManuscriptRevisions(Base):
         self.latest = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
 
     def test_latest_revision_diff_is_real_and_scoped(self):
-        history = revisions.revision_history(ps.APP.docs[0])
+        history = window_service.revision_history(ps.APP.docs[0])
         self.assertTrue(history["available"])
         self.assertEqual(history["revisions"][0]["id"], self.latest)
         d = ps.APP.revision_requests.diff(ps.APP.docs[0], self.latest)
@@ -135,8 +161,8 @@ class ManuscriptRevisions(Base):
         pdf = self.src / "review.pdf"
         pdf.write_bytes(b"%PDF-1.4\n")
         rv = Doc("rv", "리뷰", "pdf", src=self.src, main=pdf, paths=ps.APP.C.paths)
-        self.assertEqual(revisions.revision_history(rv), {"available": False, "revisions": []})
-        self.assertTrue(revisions.revision_history(ps.APP.docs[0])["available"])
+        self.assertEqual(window_service.revision_history(rv), {"available": False, "revisions": []})
+        self.assertTrue(window_service.revision_history(ps.APP.docs[0])["available"])
 
     def test_http_revision_endpoints(self):
         code, _, raw = split_resp(self.talk(req("GET", "/api/revisions")))
@@ -170,7 +196,7 @@ class ManuscriptRevisions(Base):
         """The source diff of a merge is the first-parent diff, like the comparison PDF (it was empty: `git show`
         gives a merge a combined diff)."""
         merge = self.merge_of_two_tex_branches()
-        self.assertIn(merge, [r["id"] for r in revisions.revision_history(ps.APP.docs[0])["revisions"]])
+        self.assertIn(merge, [r["id"] for r in window_service.revision_history(ps.APP.docs[0])["revisions"]])
         code, _, raw = split_resp(self.talk(req("GET", "/api/revision-diff?commit=" + merge)))
         self.assertEqual(code, 200)
         out = json.loads(raw)
@@ -199,7 +225,7 @@ class ManuscriptRevisions(Base):
                 revision_input.parse_commit(commit), InputRejected("올바른 커밋 ID가 아닙니다.", "bad_commit")
             )
         for commit in ("HEAD", "a" * 40, "--help"):
-            self.assertEqual(ps.APP.revision_requests.diff(ps.APP.docs[0], commit), revisions.CommitNotRecent())
+            self.assertEqual(ps.APP.revision_requests.diff(ps.APP.docs[0], commit), refusal_values.CommitNotRecent())
 
     def test_shared_build_root_keeps_document_histories_separate(self):
         heads = {"ms": self.main}
@@ -216,21 +242,21 @@ class ManuscriptRevisions(Base):
             heads[key] = path
         docs = [Doc(k, k, src=self.repo, main=path, paths=ps.APP.C.paths) for k, path in heads.items()]
         for d in docs:
-            history = revisions.revision_history(d)
+            history = window_service.revision_history(d)
             self.assertTrue(history["available"])
             self.assertEqual(
                 history["revisions"][0]["subject"], "manuscript update" if d.key == "ms" else d.key + " update"
             )
-        hl_head = revisions.revision_history(docs[1])["revisions"][0]["id"]
-        self.assertEqual(ps.APP.revision_requests.diff(docs[0], hl_head), revisions.CommitNotRecent())
+        hl_head = window_service.revision_history(docs[1])["revisions"][0]["id"]
+        self.assertEqual(ps.APP.revision_requests.diff(docs[0], hl_head), refusal_values.CommitNotRecent())
 
     def test_main_path_outside_document_source_is_unavailable(self):
         bad = Doc("bad", "bad", src=self.src, main=self.secret, paths=ps.APP.C.paths)
-        self.assertFalse(revisions.revision_history(bad)["available"])
+        self.assertFalse(window_service.revision_history(bad)["available"])
         link = self.src / "linked.tex"
         link.symlink_to(self.secret)
         linked = Doc("linked", "linked", src=self.src, main=link, paths=ps.APP.C.paths)
-        self.assertFalse(revisions.revision_history(linked)["available"])
+        self.assertFalse(window_service.revision_history(linked)["available"])
 
     def large_revision(self):
         """Commit a real UTF-8 change exceeding the production response limit."""
@@ -251,7 +277,7 @@ class ManuscriptRevisions(Base):
         """A truncated streamed diff terminates Git's whole session, including any subprocess it started."""
         commit = self.large_revision()
         processes = []
-        open_git = revisions.open_git
+        open_git = source_diff.open_git
 
         def observed_git(args, cwd):
             """Run the real owned process adapter and retain its OS handle for the exit oracle."""
@@ -259,7 +285,7 @@ class ManuscriptRevisions(Base):
             processes.append(process)
             return process
 
-        with mock.patch.object(revisions, "open_git", side_effect=observed_git):
+        with mock.patch.object(source_diff, "open_git", side_effect=observed_git):
             result = ps.APP.revision_requests.diff(ps.APP.docs[0], commit)
 
         self.assertTrue(result["truncated"])
@@ -281,19 +307,19 @@ class ManuscriptRevisions(Base):
             )
 
         with (
-            mock.patch.object(revisions, "GIT_TIMEOUT", 0.05),
-            mock.patch.object(revisions, "open_git", side_effect=silent_git),
-            mock.patch.object(revisions.os, "killpg", wraps=os.killpg) as kill_group,
+            mock.patch.object(source_diff, "GIT_TIMEOUT", 0.05),
+            mock.patch.object(source_diff, "open_git", side_effect=silent_git),
+            mock.patch.object(source_diff.os, "killpg", wraps=os.killpg) as kill_group,
         ):
             result = ps.APP.revision_requests.diff(ps.APP.docs[0], self.latest)
 
-        self.assertEqual(result, revisions.DiffUnavailable())
+        self.assertEqual(result, refusal_values.DiffUnavailable())
         kill_group.assert_called_once()
 
     def test_revision_spec_uses_first_parent_and_rejects_root(self):
         spec = revision_spec(self.latest)
         self.assertEqual((spec.base, spec.head), (self.first, self.latest))
-        self.assertEqual(revision_spec(self.first), revisions.NoParent())
+        self.assertEqual(revision_spec(self.first), refusal_values.NoParent())
 
     def test_revision_snapshot_uses_git_and_rejects_symlinks(self):
         self.main.write_text("uncommitted secret")
@@ -308,7 +334,7 @@ class ManuscriptRevisions(Base):
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
         self.assertEqual(
             revision_execution.revision_snapshot(revision_spec(head), head, self.repo / "bad-snapshot"),
-            revisions.StepFailed("unsafe_snapshot"),
+            refusal_values.StepFailed("unsafe_snapshot"),
         )
 
     def test_outline_uses_only_current_pdf_aux_and_balanced_tex_groups(self):
@@ -368,7 +394,7 @@ class ManuscriptRevisions(Base):
             entered.set()
             release.wait(3)
             (jobdir / "revision.pdf").write_bytes(b"%PDF-1.4\nrevision")
-            return revisions.ComparisonBuilt(["test warning"])
+            return comparison.ComparisonBuilt(["test warning"])
 
         body = json.dumps({"commit": self.latest}).encode()
         request = req("POST", "/api/revision-build", body, {"Content-Type": "application/json"})
@@ -393,17 +419,19 @@ class ManuscriptRevisions(Base):
         self.assertEqual(marker.read_text(), "pages-20260924000000")
         self.assertEqual(ps.APP.docs[0].bstate, before)
         with mock.patch.object(
-            revisions.WindowCache, "rows", return_value=[]
+            window_service.WindowCache, "rows", return_value=[]
         ):  # the window lists nothing: no commit may be read
             self.assertEqual(split_resp(self.talk(req("GET", "/api/revision-pdf?commit=" + self.latest)))[0], 404)
-            self.assertEqual(ps.APP.revision_requests.status(ps.APP.docs[0], self.latest), revisions.CommitNotRecent())
+            self.assertEqual(
+                ps.APP.revision_requests.status(ps.APP.docs[0], self.latest), refusal_values.CommitNotRecent()
+            )
 
     def test_revision_failure_has_no_pdf_and_can_retry(self):
         """A retry publishes its new compiler outcome instead of reusing a cached failure."""
         with mock.patch.object(
             revision_execution,
             "revision_compile",
-            side_effect=[revisions.StepFailed("timeout"), revisions.StepFailed("size")],
+            side_effect=[refusal_values.StepFailed("timeout"), refusal_values.StepFailed("size")],
         ):
             ps.APP.revision_requests.start(
                 ps.APP.docs[0],
@@ -412,7 +440,9 @@ class ManuscriptRevisions(Base):
             )
             status = self._wait_revision()
             self.assertEqual((status["state"], status["reason"]), ("error", "timeout"))
-            self.assertEqual(ps.APP.revision_requests.pdf(ps.APP.docs[0], self.latest), revisions.RevisionNotReady())
+            self.assertEqual(
+                ps.APP.revision_requests.pdf(ps.APP.docs[0], self.latest), refusal_values.RevisionNotReady()
+            )
             ps.APP.revision_requests.start(
                 ps.APP.docs[0],
                 self.latest,
@@ -420,7 +450,9 @@ class ManuscriptRevisions(Base):
             )
             retried = self._wait_revision()
             self.assertEqual((retried["state"], retried["reason"]), ("error", "size_limit"))
-            self.assertEqual(ps.APP.revision_requests.pdf(ps.APP.docs[0], self.latest), revisions.RevisionNotReady())
+            self.assertEqual(
+                ps.APP.revision_requests.pdf(ps.APP.docs[0], self.latest), refusal_values.RevisionNotReady()
+            )
 
     def test_revision_requests_enforce_origin_allowlist_and_field_validation(self):
         body = json.dumps({"commit": self.latest}).encode()
@@ -462,7 +494,7 @@ class ManuscriptRevisions(Base):
         with mock.patch.object(revision_execution, "REVISION_FILE_MAX", 1):
             self.assertEqual(
                 revision_execution.revision_snapshot(spec, self.latest, self.repo / "large"),
-                revisions.StepFailed("snapshot_size"),
+                refusal_values.StepFailed("snapshot_size"),
             )
         for cmd in (
             ["git", "update-index", "--add", "--cacheinfo", "160000," + self.first + ",ms/sub"],
@@ -472,7 +504,7 @@ class ManuscriptRevisions(Base):
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip()
         self.assertEqual(
             revision_execution.revision_snapshot(spec, head, self.repo / "submodule-snapshot"),
-            revisions.StepFailed("unsafe_snapshot"),
+            refusal_values.StepFailed("unsafe_snapshot"),
         )
 
     def commit_files(self, files: dict[str, bytes]) -> str:
@@ -531,7 +563,7 @@ class ManuscriptRevisions(Base):
         """A blank file is still a file: the count of files is the limit it was, whatever they hold."""
         head = self.commit_files({"main.tex": b"text", "a.pdf": b"x", "b.pdf": b"x"})
         with mock.patch.object(revision_execution, "REVISION_FILES_MAX", 2):
-            self.assertEqual(self.snapshot_files(head), revisions.StepFailed("snapshot_size"))
+            self.assertEqual(self.snapshot_files(head), refusal_values.StepFailed("snapshot_size"))
 
     def test_a_build_root_within_the_limits_is_written_whole(self):
         """A name found in the sources is a guess, so it is used only where the whole would be refused: a picture named by a
@@ -540,14 +572,48 @@ class ManuscriptRevisions(Base):
         head = self.commit_files({"main.tex": tex, "fig1.pdf": b"used"})
         self.assertEqual(self.snapshot_files(head), {"fig1.pdf": 4, "main.tex": len(tex)})
 
+    def test_a_snapshot_of_many_files_starts_few_git_processes(self):
+        """A process for each file made a folder of hundreds of figures cost seconds a side, and its 60 seconds on a busy
+        machine. Files are read many at a time and each still gets its own bytes: an empty one, two alike, one without a
+        final newline, a binary one, and one past what a single read takes, whose neighbours are read apart from it."""
+        files = {"part%02d.tex" % n: b"part %d\n" % n for n in range(40)}
+        files |= {
+            "empty.tex": b"",
+            "copy.tex": files["part07.tex"],
+            "open.tex": b"no newline",
+            "a.bin": bytes(range(256)),
+        }
+        files |= {"main.tex": b"text\n", "big.dat": b"\0big" * 1024}
+        head = self.commit_files(files)
+        dest = self.repo / "snapshot"
+        spec = revision_spec(self.latest)
+        with (
+            mock.patch.object(revision_execution, "SNAPSHOT_READ_MAX", 4096),
+            mock.patch.object(git_service, "git_exec", wraps=git_service.git_exec) as asked,
+        ):
+            self.assertIsNone(revision_execution.revision_snapshot(spec, head, dest))
+        self.assertEqual({p.name: p.read_bytes() for p in dest.iterdir()}, files)
+        self.assertLessEqual(asked.call_count, 5)  # the list of files, and the files in at most four reads
+
+    def test_a_snapshot_refuses_a_file_git_cannot_read_whole(self):
+        """An object whose stored file is cut short (a full disk) is a step failure, not a short or a shifted snapshot."""
+        damaged = os.urandom(8192)
+        head = self.commit_files({"main.tex": b"text\n", "damaged.png": damaged, "other.tex": b"other\n"})
+        oid = self.git("rev-parse", head + ":ms/damaged.png").strip()
+        stored = self.repo / ".git" / "objects" / oid[:2] / oid[2:]
+        kept = stored.read_bytes()[:4096]
+        stored.unlink()
+        stored.write_bytes(kept)
+        self.assertEqual(self.snapshot_files(head), refusal_values.StepFailed("snapshot_blob"))
+
     def test_a_build_root_stays_refused_where_the_named_files_are_past_the_limits(self):
         """What the build reads is not left out: named files over the limit refuse the snapshot, as does a source over it."""
         head = self.commit_files({"main.tex": rb"\includegraphics{big}", "big.pdf": b"x" * 4096})
         with mock.patch.object(revision_execution, "REVISION_TREE_MAX", 4096):
-            self.assertEqual(self.snapshot_files(head), revisions.StepFailed("snapshot_size"))
+            self.assertEqual(self.snapshot_files(head), refusal_values.StepFailed("snapshot_size"))
         head = self.commit_files({"main.tex": b"y" * 8192, "big.pdf": b"x"})
         with mock.patch.object(revision_execution, "REVISION_TREE_MAX", 4096):
-            self.assertEqual(self.snapshot_files(head, "source"), revisions.StepFailed("snapshot_size"))
+            self.assertEqual(self.snapshot_files(head, "source"), refusal_values.StepFailed("snapshot_size"))
 
     def test_the_new_side_keeps_what_the_old_side_and_a_pins_blocks_name(self):
         """latexdiff can carry a deleted figure into the new side, and a pin's blocks write text over the old side: what those
@@ -598,7 +664,7 @@ class ManuscriptRevisions(Base):
         self.assertEqual(revision_execution.names_found(b"\0fig1.pdf", {b"fig1.pdf"}, forever), set())
         self.assertEqual(
             revision_execution.names_found(data, {b"fig1.pdf"}, time.monotonic() - 1),
-            revisions.StepFailed("snapshot_timeout"),
+            refusal_values.StepFailed("snapshot_timeout"),
         )
 
     def test_revision_jobs_are_bounded_and_cache_expires(self):
@@ -612,7 +678,7 @@ class ManuscriptRevisions(Base):
                         ps.APP.revision_requests, dict(LOCAL_ACTOR), "revision-build", ps.APP.docs[0]
                     ),
                 ),
-                revisions.AllSlotsBusy(),
+                refusal_values.AllSlotsBusy(),
             )
         spec = revision_spec(self.latest)
         root = revision_jobs.revision_cache_root(ps.APP.docs[0], create=True)
@@ -627,14 +693,20 @@ class ManuscriptRevisions(Base):
         for i in range(8):
             (root / ("%064x" % i)).mkdir()
         revision_jobs.revision_prune(root, spec.key, ps.APP.RT.revision_jobs.active)
-        self.assertLessEqual(sum(p.is_dir() for p in root.iterdir()), revisions.REVISION_CACHE_KEEP)
+        self.assertLessEqual(sum(p.is_dir() for p in root.iterdir()), comparison.REVISION_CACHE_KEEP)
 
     def test_corrupt_revision_cache_is_a_miss(self):
+        """A status file that holds anything but a finished comparison is as good as none: the PDF can be made again. The
+        deep one is what json refuses with RecursionError up to Python 3.13, within the size that is read at all; the
+        last ones hold what no answer can, half a surrogate pair and a number that is not JSON."""
         spec = revision_spec(self.latest)
         root = revision_jobs.revision_cache_root(ps.APP.docs[0], create=True)
         jobdir = root / spec.key
         jobdir.mkdir()
-        for content in ("[]", "null", "1", "bad JSON", '{"state":"running"}', '{"state":"ready"}'):
+        for content in (
+            *("[]", "null", "1", "bad JSON", '{"state":"running"}', '{"state":"ready"}', "[" * 30000),
+            *('{"state":"error","error":"\\ud83d"}', '{"state":"error","error":NaN}'),
+        ):
             (jobdir / "status.json").write_text(content)
             self.assertEqual(ps.APP.revision_requests.status(ps.APP.docs[0], self.latest)["state"], "idle")
 
@@ -642,19 +714,21 @@ class ManuscriptRevisions(Base):
         with mock.patch.object(shutil, "which", return_value=None):
             self.assertEqual(
                 revision_execution.revision_sandbox(self.repo, Path("."), "latexmk", []),
-                revisions.StepFailed("sandbox_tools"),
+                refusal_values.StepFailed("sandbox_tools"),
             )
         with self.assertRaises(ValueError):
             revision_execution.revision_sandbox(self.repo, Path("."), "sh", [])
 
     def test_revision_exec_bounds_output_and_time(self):
+        """A command that never stops writing ends at the output limit, one that never writes at the time limit. Neither can
+        end any other way: the time limit of the first stands far off, so how long its program takes to start says nothing."""
         self.assertEqual(
-            revisions.revision_exec(["python3", "-c", "print('x' * 10000)"], self.repo, 2, 100),
-            revisions.StepFailed("size"),
+            git_service.revision_exec(["sh", "-c", "while :; do echo xxxxxxxxxx; done"], self.repo, 600, 100),
+            refusal_values.StepFailed("size"),
         )
         self.assertEqual(
-            revisions.revision_exec(["python3", "-c", "import time; time.sleep(20)"], self.repo, 0.1),
-            revisions.StepFailed("timeout"),
+            git_service.revision_exec(["sh", "-c", "while :; do sleep 20; done"], self.repo, 0.1),
+            refusal_values.StepFailed("timeout"),
         )
 
     def test_revision_exec_keeps_its_answer_when_the_group_holds_only_exited_processes(self):
@@ -664,13 +738,13 @@ class ManuscriptRevisions(Base):
         still what revision_exec gives. Before the fix the PermissionError escaped, and GET /api/revision-diff?pin=
         answered 500 "Operation not permitted" under load (the ScopedViewer flake)."""
         eperm = PermissionError(errno.EPERM, "Operation not permitted")
-        with mock.patch.object(revisions.os, "killpg", side_effect=eperm) as killpg:
+        with mock.patch.object(git_service.os, "killpg", side_effect=eperm) as killpg:
             self.assertEqual(
-                revisions.revision_exec(["python3", "-c", "print('ok')"], self.repo, 10), (0, b"ok\n", b"")
+                git_service.revision_exec(["python3", "-c", "print('ok')"], self.repo, 10), (0, b"ok\n", b"")
             )
             self.assertEqual(
-                revisions.revision_exec(["python3", "-c", "print('x' * 10000)"], self.repo, 10, 100),
-                revisions.StepFailed("size"),
+                git_service.revision_exec(["python3", "-c", "print('x' * 10000)"], self.repo, 10, 100),
+                refusal_values.StepFailed("size"),
             )
         self.assertEqual(killpg.call_count, 2)
 
@@ -693,7 +767,7 @@ class ManuscriptRevisions(Base):
             "/etc/alternatives",
         )
         present = {"/usr", "/bin", "/lib", "/etc/alternatives", "/etc/fonts", "/var/lib/texmf"}
-        real_which, real_exists, real_exec = shutil.which, Path.exists, revisions.revision_exec
+        real_which, real_exists, real_exec = shutil.which, Path.exists, git_service.revision_exec
         calls = []
 
         def which(name, *args, **kwargs):
@@ -734,13 +808,17 @@ class ManuscriptRevisions(Base):
         with (
             mock.patch.object(shutil, "which", side_effect=which),
             mock.patch.object(Path, "exists", exists),
-            mock.patch.object(revisions, "revision_exec", side_effect=run),
+            mock.patch.object(git_service, "revision_exec", side_effect=run),
         ):
             built = revision_execution.revision_compile(revision_spec(self.latest), jobdir, 30)
-        self.assertIsInstance(built, revisions.ComparisonBuilt)
+        self.assertIsInstance(built, comparison.ComparisonBuilt)
         work = calls[0][1]
+        arrays = (
+            "ARRENV=tabularx;tabular;tabular[*];d?r?cases[*]?;[pbvBV]?matrix[*];[pbvBV]smallmatrix[*]?;smallmatrix[*];"
+            "alignedat;[pbvBV]?NiceMatrix;[pbvBV]?NiceArray;ytableau"
+        )
         latexdiff = [
-            "--encoding=utf8", "--flatten", "--math-markup=off", "--add-to-config", "ARRENV=tabularx;tabular;tabular[*]",
+            "--encoding=utf8", "--flatten", "--math-markup=off", "--add-to-config", arrays,
             "--label", self.first[:8], "--label", self.latest[:8], "/work/old/main.tex", "/work/new/main.tex",
         ]  # fmt: skip
         latexmk = [
@@ -754,8 +832,8 @@ class ManuscriptRevisions(Base):
         self.assertEqual(
             calls,
             [
-                (sandbox(work, "latexdiff", latexdiff), work, 60, None),
-                (sandbox(work, "latexmk", latexmk), work, 30, None),
+                (sandbox(work, "latexdiff", latexdiff), work, 60, {}),
+                (sandbox(work, "latexmk", latexmk), work, 30, {}),
             ],
         )
 
@@ -788,7 +866,7 @@ class ManuscriptRevisions(Base):
                         ps.APP.revision_requests, dict(LOCAL_ACTOR), "revision-build", ps.APP.docs[0]
                     ),
                 ),
-                revisions.DocumentBusy(),
+                refusal_values.DocumentBusy(),
             )
         self.assert_claims_freed()
         jobdir = root / revision_spec(self.latest).key
@@ -799,7 +877,7 @@ class ManuscriptRevisions(Base):
                 self.latest,
                 authority=post_authority(ps.APP.revision_requests, dict(LOCAL_ACTOR), "revision-build", ps.APP.docs[0]),
             ),
-            revisions.UnsafeCache(),
+            refusal_values.UnsafeCache(),
         )
         self.assert_claims_freed()
         jobdir.unlink()
@@ -814,7 +892,7 @@ class ManuscriptRevisions(Base):
             )
         self.assert_claims_freed()
         with (
-            mock.patch.object(revisions.threading.Thread, "start", side_effect=RuntimeError("can't start")),
+            mock.patch.object(revision_jobs.threading.Thread, "start", side_effect=RuntimeError("can't start")),
             self.assertRaises(RuntimeError),
         ):
             ps.APP.revision_requests.start(
@@ -823,7 +901,9 @@ class ManuscriptRevisions(Base):
                 authority=post_authority(ps.APP.revision_requests, dict(LOCAL_ACTOR), "revision-build", ps.APP.docs[0]),
             )
         self.assert_claims_freed()
-        with mock.patch.object(revision_execution, "revision_compile", return_value=revisions.StepFailed("timeout")):
+        with mock.patch.object(
+            revision_execution, "revision_compile", return_value=refusal_values.StepFailed("timeout")
+        ):
             self.assertEqual(
                 ps.APP.revision_requests.start(
                     ps.APP.docs[0],
@@ -869,13 +949,30 @@ class ManuscriptRevisions(Base):
             return subprocess.CompletedProcess(cmd, 0, out, b"")
 
         with mock.patch.object(subprocess, "run", side_effect=render):
-            pages = build_engine.render_pages(ps.APP.docs[0], pdf, [aux], ps.APP.C.dpi)
+            pages = page_publication_service.render_pages(ps.APP.docs[0], pdf, [aux], ps.APP.C.dpi)
         self.assertIsInstance(pages, Path, pages)
         (ps.APP.C.state / "pages.cur").write_text(pages.name)
         aux.write_text("changed by a failed next build")
         self.assertEqual(
             limn_meta.outline_labels(ps.APP.docs[0], document_build_queries())["labels"][0]["title"], "Before"
         )
+
+    @needs_tex("bwrap", "latexmk")
+    def test_no_process_in_the_sandbox_holds_the_servers_environment(self):
+        """What the server was started with stands nowhere in the sandbox's /proc: not with the tool, and not with bwrap,
+        which stays in there as the first process."""
+        command = revision_execution.revision_sandbox(self.repo, Path("."), "latexmk", [])
+        assert isinstance(command, list)
+        (self.repo / "new").mkdir()
+        ask = "for p in /proc/[0-9]*/environ; do tr '\\0' '\\n' <$p; echo; done"
+        with mock.patch.dict(os.environ, {"LIMN_TEST_MARK": "of the server"}):
+            said = revision_execution._in_sandbox(
+                [*command[: command.index("--") + 1], "/bin/sh", "-c", ask], self.repo, 20
+            )
+        assert isinstance(said, tuple)
+        self.assertEqual(said[0], 0)
+        # yes or no alone: a failure must not print the environment it found
+        self.assertEqual([name in said[1] for name in (b"openin_any=p", b"LIMN_TEST_MARK")], [True, False])
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_actual_sandbox_build_tracks_changed_input_and_preserves_sources(self):
@@ -892,7 +989,7 @@ class ManuscriptRevisions(Base):
         dest = self.repo / "actual-job"
         dest.mkdir()
         status = revision_execution.revision_compile(revision_spec(head), dest, 30)
-        self.assertIsInstance(status, revisions.ComparisonBuilt)
+        self.assertIsInstance(status, comparison.ComparisonBuilt)
         text = subprocess.check_output(["pdftotext", str(dest / "revision.pdf"), "-"], text=True)
         self.assertIn("Old", text)
         self.assertIn("New", text)
@@ -912,7 +1009,7 @@ class ManuscriptRevisions(Base):
         dest = self.repo / ("job-" + head[:8])
         dest.mkdir()
         built = revision_execution.revision_compile(revision_spec(head), dest, 60)
-        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertIsInstance(built, comparison.ComparisonBuilt, built)
         return subprocess.check_output(["pdftotext", str(dest / "revision.pdf"), "-"], text=True)
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
@@ -968,7 +1065,7 @@ class ManuscriptRevisions(Base):
                     self.commit_main(doc % (read + " oldword"), "read it")
                     head = self.commit_main(doc % (read + " newword"), "a word")
                     built, _ = self.build_comparison(head)
-                    self.assertEqual(built, revisions.StepFailed("compile_failed"))
+                    self.assertEqual(built, refusal_values.StepFailed("compile_failed"))
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_folder_of_past_comparisons_with_a_bibliography_builds_its_comparison(self):
@@ -999,6 +1096,529 @@ class ManuscriptRevisions(Base):
         return revision_execution.revision_compile(revision_spec(head), dest, 60, **seam), dest
 
     @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_changed_program_listing_never_prints_the_marks_of_the_comparison(self):
+        """In an environment that prints its text as written and that latexdiff does not know - a package's, or one the
+        document defines - the comparison printed \\DIFdelbegin \\DIFdel{...} on the page as if the program held it, and no
+        warning said so. The new program now stands there clean and the warnings name the environment; the running text
+        around it keeps its marks."""
+        doc = (
+            "\\documentclass{article}\n\\usepackage{fancyvrb,listings,verbatim}\n%s\n\\begin{document}\nThe %s sentence.\n"
+            "\\begin{%s}\nvalue = %s\nsame = line\n\\end{%s}\n\\end{document}\n"
+        )
+        for name, defined in (
+            ("Verbatim", ""),
+            ("program", "\\lstnewenvironment{program}{\\lstset{language=C,columns=fullflexible}}{}"),
+            ("shell", "\\DefineVerbatimEnvironment{shell}{Verbatim}{fontsize=\\small}"),
+            ("source", "\\newenvironment{source}{\\small\\verbatim}{\\endverbatim}"),
+        ):
+            with self.subTest(environment=name):
+                self.commit_main(doc % (defined, "oldword", name, "before", name), name)
+                built, job = self.build_comparison(
+                    self.commit_main(doc % (defined, "newword", name, "after", name), "change the program")
+                )
+                self.assertIsInstance(built, comparison.ComparisonBuilt, built)
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                self.assertNotIn("DIF", text)
+                for word in ("oldword", "newword", "value = after", "same = line"):
+                    self.assertIn(word, text)
+                self.assertIn(revision_execution.UNMARKED_TEXT_NOTE % name, built.warnings)
+
+    def reworded_text(self, preamble: str, body: str) -> str:
+        """The text of the comparison that turns oldword into newword in a document of this preamble and body, whose every
+        WORD is that word."""
+        doc = "\\documentclass{article}\n" + preamble + "\n\\begin{document}\n" + body + "\n\\end{document}\n"
+        self.commit_main(doc.replace("WORD", "oldword"), "first")
+        return self.comparison_text(self.commit_main(doc.replace("WORD", "newword"), "a word"))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_empty_line_added_to_a_listing_prints_no_sign_of_latexdiff(self):
+        """latexdiff marks the lines of a verbatim or lstlisting block with "%DIF >", which its listing style hides, but not on
+        a line that is empty or blank: the page then showed the sign as a line of the program."""
+        doc = "\\documentclass{article}\n%s\\begin{document}\n\\begin{%s}\none\n%stwo\n\\end{%s}\n\\end{document}\n"
+        for name, load in (("lstlisting", "\\usepackage{listings}\n"), ("verbatim", "")):
+            for line in ("\n", "    \n", "\nnewline\n"):
+                with self.subTest(environment=name, line=line):
+                    self.commit_main(doc % (load, name, "", name), "first " + name + repr(line))
+                    text = self.comparison_text(self.commit_main(doc % (load, name, line, name), "a line"))
+                    self.assertNotIn("DIF", text)
+                    for word in ("one", "two", *line.split()):
+                        self.assertIn(word, "".join(text.split()))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_only_the_chapters_the_document_sets_are_compared(self):
+        """latexdiff reads \\includeonly on one line without spaces, and reads one in a comment too. With any other the
+        comparison held every chapter, with the ones that are not in the document's PDF, as if they were there, or the
+        changed chapter without a mark."""
+        doc = "\\documentclass{article}\n%s\n\\begin{document}\n\\include{one}\n\\include{two}\n\\include{three}\n\\end{document}\n"
+        for name, only, there in (
+            ("lines", "\\includeonly{%\n  one,\n  % two,\n  three, % last\n}", ("oldword", "newword", "Third")),
+            ("spaces", "\\includeonly{three, one}", ("oldword", "newword", "Third")),
+            ("a comment", "% \\includeonly{two}", ("oldword", "newword", "Second", "Third")),
+        ):
+            with self.subTest(name=name):
+                files = {"main.tex": (doc % only).encode(), "two.tex": b"Second.\n", "three.tex": b"Third.\n"}
+                self.commit_files({**files, "one.tex": b"The %s oldword.\n" % name.encode()})
+                text = self.comparison_text(self.commit_files({"one.tex": b"The %s newword.\n" % name.encode()}))
+                for word in ("oldword", "newword", "Second", "Third"):
+                    (self.assertIn if word in there else self.assertNotIn)(word, text)
+        with self.subTest(name="another choice"):
+            files = {"one.tex": b"First.\n", "two.tex": b"Second.\n", "three.tex": b"Third.\n"}
+            self.commit_files({**files, "main.tex": (doc % "\\includeonly{one, two}").encode()})
+            text = self.comparison_text(self.commit_files({"main.tex": (doc % "\\includeonly{one, three}").encode()}))
+            for word in ("First", "Second", "Third"):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_part_whose_name_a_command_gives_is_left_to_tex(self):
+        """latexdiff finds no file for \\subfile{chapters/\\name}, which TeX reads. The comparison comes, and its warnings
+        name the part when its change has no mark."""
+        main = (
+            "\\documentclass{article}\n\\usepackage{subfiles}\n\\newcommand\\name{one}\n\\begin{document}\nThe %s.\n"
+            "\\subfile{chapters/\\name.tex}\n\\end{document}\n"
+        )
+        part = "\\documentclass[../main]{subfiles}\n\\begin{document}\nPart %s.\n\\end{document}\n"
+        self.commit_files({"main.tex": (main % "oldword").encode(), "chapters/one.tex": (part % "before").encode()})
+        built, job = self.build_comparison(
+            self.commit_files({"main.tex": (main % "newword").encode(), "chapters/one.tex": (part % "after").encode()})
+        )
+        self.assertIsInstance(built, comparison.ComparisonBuilt, built)
+        self.assertIn(revision_execution.UNMARKED_FILES_NOTE % "chapters/one.tex", built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword", "after"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk")
+    def test_a_missing_subfile_ends_the_comparison(self):
+        """latexdiff writes \\subfile{} for a \\subfile{part.tex} it does not find, which TeX passes over: the comparison
+        would come without the part and without a word of it."""
+        main = (
+            "\\documentclass{article}\n\\usepackage{subfiles}\n\\begin{document}\nThe %s.\n"
+            "\\subfile{chapters/one.tex}\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": (main % "oldword").encode()})
+        built, _ = self.build_comparison(self.commit_files({"main.tex": (main % "newword").encode()}))
+        self.assertEqual(built, refusal_values.StepFailed("diff_failed"))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_line_goes_on_behind_an_import_that_tex_reads(self):
+        """latexdiff writes a comment behind an \\import whose file it does not find, so the rest of the line was lost, with
+        the closing brace when the \\import stands in a command's definition."""
+        main = (
+            "\\documentclass{article}\n\\usepackage{import}\n\\newcommand\\name{one}\n"
+            "\\newcommand{\\fig}[1]{\\import{parts/}{#1.tex}}\n\\begin{document}\nThe %s.\n\n"
+            "\\import{parts/}{\\name} Behind the import %s.\n\n\\fig{two}\n\\end{document}\n"
+        )
+        self.commit_files(
+            {
+                "main.tex": (main % ("oldword", "before")).encode(),
+                "parts/one.tex": b"Part one.\n",
+                "parts/two.tex": b"Part two.\n",
+            }
+        )
+        text = self.comparison_text(self.commit_files({"main.tex": (main % ("newword", "after")).encode()}))
+        for word in ("oldword", "newword", "Part one", "Part two", "Behind the import", "before", "after"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "bibtex", "pdftotext")
+    def test_an_error_in_the_bibliography_is_the_manuscripts_own(self):
+        """TeX meets an error of the bibliography on its second pass only. The manuscript alone was set in one, so its error
+        counted as the comparison's, which did not come."""
+        main = (
+            "\\documentclass{article}\n\\begin{document}\nThe %s cites \\cite{a}.\n\\bibliographystyle{plain}\n"
+            "\\bibliography{refs}\n\\end{document}\n"
+        )
+        bib = b"@book{a, author={A. Writer}, title={On \\nosuchcommand things}, publisher={P}, year=2020}\n"
+        self.commit_files({"main.tex": (main % "oldword").encode(), "refs.bib": bib})
+        built, job = self.build_comparison(self.commit_files({"main.tex": (main % "newword").encode()}))
+        self.assertIsInstance(built, comparison.ComparisonBuilt, built)
+        self.assertTrue(any("nosuchcommand" in w for w in built.warnings), built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword", "Writer"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_new_or_deleted_sentence_with_an_array_in_its_formula(self):
+        """latexdiff boxes a formula with an array it knows. One sentence with any other, a package's or the document's own,
+        stopped the whole comparison."""
+        doc = (
+            "\\documentclass{article}\n\\usepackage{mathtools}\n"
+            "\\newenvironment{smat}{\\begin{smallmatrix}}{\\end{smallmatrix}}\n\\begin{document}\nThe %s environment.\n\n%s"
+            "Same end.\n\\end{document}\n"
+        )
+        sentence = "The %s map \\(x = \\begin{%s} f & 0 \\\\ 0 & g \\end{%s} : V\\) is linear.\n\n"
+        for name in ("smat", "psmallmatrix", "dcases"):
+            with self.subTest(name=name):
+                new = doc % (name, sentence % ("newword", name, name))
+                self.commit_files({"main.tex": (doc % (name, "")).encode()})
+                added = self.comparison_text(self.commit_files({"main.tex": new.encode()}))
+                deleted = self.comparison_text(self.commit_files({"main.tex": (doc % (name, "")).encode()}))
+                for text in (added, deleted):
+                    self.assertIn("newword", text)
+                    self.assertIn("linear.", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_formula_that_starts_with_a_bracket_or_a_group_stays_whole(self):
+        """latexdiff read a bracket or a group right behind the start of a display formula as arguments of an environment.
+        It then wrote a command TeX does not know, so no comparison came, or kept only the last of several groups, so a
+        part of an unchanged formula was missing on the page and nothing said so."""
+        for formula, printed in (
+            ("$$[A,B]=C$$", "[A, B] = C"),
+            ("\\[[A,B]=C\\]", "[A, B] = C"),
+            ("$${A}{B}{C}=D$$", "ABC = D"),
+            ("\\begin{equation*}{A}{B}[C]=D\\end{equation*}", "AB[C] = D"),
+            ("\\begin{align*}{A}{B}=D\\end{align*}", "AB = D"),
+        ):
+            with self.subTest(formula=formula):
+                text = self.reworded_text("\\usepackage{amsmath}", "The WORD sentence.\n" + formula + "\nThe end.")
+                for words in ("oldword", "newword", printed):
+                    self.assertIn(words, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_picture_inside_another_one_stays_whole(self):
+        """latexdiff ended a picture at the first \\end of that name, the inner one's. It compared what followed as running
+        text and wrote it back torn, so no comparison came of a document with such a picture anywhere."""
+        picture = (
+            "\\begin{tikzpicture}\\node at (0,0) {\\begin{tikzpicture}\\node {inner};\\end{tikzpicture}};\n"
+            "{\\node at (0,2) {behind WORD};}\\end{tikzpicture}"
+        )
+        text = self.reworded_text("\\usepackage{tikz}", "The WORD sentence.\n\n" + picture)
+        for words in ("oldword", "newword", "inner", "behind newword"):
+            self.assertIn(words, text)
+        self.assertNotIn("behind oldword", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_document_that_loads_ulem_its_own_way_is_compared(self):
+        """latexdiff's preamble loads ulem with an option. A document that had loaded the package without it, or with
+        another one, ended every comparison in LaTeX's "Option clash"."""
+        for option in ("", "[normalbf]", "[normalem]"):
+            with self.subTest(option=option):
+                text = self.reworded_text("\\usepackage" + option + "{ulem}", "The \\uline{same} WORD sentence.")
+                for word in ("oldword", "newword", "same"):
+                    self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_the_manuscripts_own_error_does_not_cost_its_comparison(self):
+        """A manuscript with a TeX error has a PDF on the screen, as TeX goes on behind the error; its comparison stopped at
+        it, so no commit had a picture until the error was gone. The picture comes and its warnings name the error."""
+        for name, broken, error in (
+            ("unknown command", "\\gone{} ", "Undefined control sequence \\gone"),
+            ("missing picture", "\\includegraphics{gone} ", "LaTeX Error: File `gone' not found."),
+        ):
+            with self.subTest(name=name):
+                doc = (
+                    "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n%sThe %s.\n\\end{document}\n"
+                )
+                self.commit_main(doc % (broken, "oldword"), "first")
+                built, job = self.build_comparison(self.commit_main(doc % (broken, "newword"), "a word"))
+                self.assertIsInstance(built, comparison.ComparisonBuilt, built)
+                self.assertIn(revision_execution.OWN_ERRORS_NOTE % error, built.warnings)
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                for word in ("oldword", "newword"):
+                    self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_error_in_the_words_a_commit_took_away_does_not_cost_its_comparison(self):
+        """The commit that repairs an error shows the old words, which bring the error back into the comparison. It is the old
+        side's own, so the picture comes and names it."""
+        doc = "\\documentclass{article}\n\\begin{document}\nThe %s.\n\\end{document}\n"
+        self.commit_main(doc % "zero\u200bwidth oldword", "first")
+        built, job = self.build_comparison(self.commit_main(doc % "newword", "repair"))
+        self.assertIsInstance(built, comparison.ComparisonBuilt, built)
+        self.assertTrue(any("U+200B" in warning for warning in built.warnings), built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk")
+    def test_an_error_the_marks_bring_still_ends_the_comparison(self):
+        """Marks where TeX takes none are an error the manuscript does not have. Whether or not it has another one of its
+        own, such a picture is not shown."""
+        for own in ("", "\\gone{} "):
+            with self.subTest(own=own):
+                doc = "\\documentclass{article}\n\\begin{document}\n%s\\rule{%s}{1cm} The %s.\n\\end{document}\n"
+                self.commit_main(doc % (own, "1cm", "oldword"), "first")
+                head = self.commit_main(doc % (own, "2cm", "newword"), "a word")
+                work = Path(tempfile.mkdtemp(prefix="work-", dir=self.repo))
+                spec = revision_spec(head)
+                for side, commit in (("old", spec.base), ("new", spec.head)):
+                    self.assertIsNone(revision_execution.revision_snapshot(spec, commit, work / side))
+                (work / "names.txt").write_text("rule\n")
+                force = ["--append-textcmd=/work/names.txt", "--append-context2cmd=rule"]
+                built = revision_execution._diff_and_build(spec, work, work, 60, force, "")
+                self.assertEqual(built, refusal_values.StepFailed("compile_failed"))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_document_whose_numbers_never_settle_is_compared(self):
+        """latexmk gives up on a document that writes other references on every pass, though each pass makes a PDF."""
+        flip = "\\makeatletter\\@ifundefined{flip}{\\immediate\\write\\@auxout{\\gdef\\string\\flip{}}}{}\\makeatother "
+        doc = "\\documentclass{article}\n\\begin{document}\n" + flip + "The %s.\n\\end{document}\n"
+        self.commit_main(doc % "oldword", "first")
+        built, _ = self.build_comparison(self.commit_main(doc % "newword", "a word"))
+        self.assertIsInstance(built, comparison.ComparisonBuilt, built)
+        self.assertIn(revision_execution.UNSETTLED_NOTE, built.warnings)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_length_in_plain_tex_is_not_torn(self):
+        """latexdiff split \\vskip0.3cm behind the 0 and marked ".3cm" as new words, so a commit that added such a length
+        had no comparison."""
+        for length in ("\\vskip0.3cm", "\\hskip -1.5 em plus 2pt minus .5pt ", "\\kern.5\\baselineskip "):
+            with self.subTest(length=length):
+                doc = "\\documentclass{article}\n\\begin{document}\nThe %s\nsentence.\n\\end{document}\n"
+                self.commit_main(doc % "oldword", "first")
+                text = self.comparison_text(self.commit_main(doc % ("newword\n\n" + length + "more"), "a length"))
+                for word in ("oldword", "newword", "more"):
+                    self.assertIn(word, text)
+                self.assertNotIn("Limn", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_manuscript_with_one_file_in_another_encoding_is_compared(self):
+        """One old chapter in Latin-1 among UTF-8 ones, or a stray byte, stopped latexdiff, so the manuscript had no
+        comparison at all. Every file is compared and TeX reads its own bytes."""
+        main = (
+            "\\documentclass{article}\n\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}\n\\begin{document}\n"
+            "Déjà oldword.\n\n\\inputencoding{latin1}\n\\input{one}\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": main.encode(), "one.tex": "Le résumé earlyword.\n".encode("latin-1")})
+        files = {"main.tex": main.replace("oldword", "newword").encode()}
+        files["one.tex"] = "Le résumé très lastword.\n".encode("latin-1")
+        text = self.comparison_text(self.commit_files(files))
+        for word in ("Déjà", "oldword", "newword", "résumé", "très", "earlyword", "lastword"):
+            with self.subTest(word=word):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_included_chapter_the_commit_lacks_is_named(self):
+        """TeX only warns of an \\include it has no file for, so such a manuscript has a PDF without the chapter; it had no
+        comparison. The comparison comes, and its warnings name the chapter that is not in it."""
+        doc = "\\documentclass{article}\n\\begin{document}\nThe %s.\n\\include{parts/gone}\n\\end{document}\n"
+        self.commit_main(doc % "oldword", "first")
+        built, job = self.build_comparison(self.commit_main(doc % "newword", "a word"))
+        self.assertIsInstance(built, comparison.ComparisonBuilt, built)
+        self.assertIn(revision_execution.MISSING_FILES_NOTE % "parts/gone.tex", built.warnings)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_input_the_document_does_not_lack_is_left_to_tex(self):
+        """latexdiff --flatten finds no file for \\input{glyphtounicode}, which TeX has in its own tree, nor for an
+        \\input TeX never runs (a false branch, words set verbatim). The document is whole without them, so its
+        comparison builds and shows the change."""
+        doc = (
+            "\\documentclass{article}\n\\input{glyphtounicode}\n\\pdfgentounicode=1\n\\begin{document}\n"
+            "\\iffalse\n\\input{gone}\n\\fi\nThe %s sentence.\n"
+            "\\begin{verbatim}\n\\input{chapters/one}\n\\end{verbatim}\n\\end{document}\n"
+        )
+        self.commit_main(doc % "oldword", "first")
+        text = self.comparison_text(self.commit_main(doc % "newword", "a word"))
+        for word in ("oldword", "newword", "chapters/one"):
+            with self.subTest(word=word):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk")
+    def test_a_comparison_never_builds_without_a_file_the_document_reads(self):
+        """A file the document reads and its commit does not hold ends in diff_failed, whose text names a missing file,
+        and never in a PDF that is silently short of it: an \\input, and an \\input only the old side lacks, whose text
+        would all look new. (An \\include is a warning to TeX: test_an_included_chapter_the_commit_lacks_is_named.)"""
+        doc = "\\documentclass{article}\n\\begin{document}\n%s\n%s sentence.\n\\end{document}\n"
+        for name, read, files in (
+            ("input", "\\input{gone}", {}),
+            ("input the old side lacks", "\\input{late}", {"late.tex": b"Written later.\n"}),
+        ):
+            with self.subTest(name=name):
+                self.commit_main(doc % (read, "Old"), name)
+                for late, data in files.items():  # commit_main adds it to the second commit
+                    (self.src / late).write_bytes(data)
+                head = self.commit_main(doc % (read, "New"), "reword")
+                self.assertEqual(self.build_comparison(head)[0], refusal_values.StepFailed("diff_failed"))
+
+    def included_change(self, include: str, name: str):
+        """Build the comparison of a commit that rewords only the file name, which main.tex reads with include. Returns
+        the outcome and the PDF's text ("" without a PDF)."""
+        doc = "\\documentclass{article}\n\\newcommand\\parts{parts}\n\\begin{document}\nIntro.\n%s\n\\end{document}\n"
+        self.commit_files({"main.tex": (doc % include).encode(), name: b"The oldword here.\n"})
+        head = self.commit_files({name: b"The newword here.\n"})
+        built, job = self.build_comparison(head)
+        pdf = job / "revision.pdf"
+        text = subprocess.check_output(["pdftotext", str(pdf), "-"], text=True) if pdf.exists() else ""
+        return built, text
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_changed_file_only_tex_finds_is_named_as_unmarked(self):
+        """latexdiff does not put these files' text into what it compares, but TeX reads them: their new text is in the
+        PDF without a mark. The warnings say so for the file by name, and no longer that nothing is there to mark."""
+        for include, name in (
+            ("\\input{\\parts/one}", "parts/one.tex"),
+            ("\\InputIfFileExists{two}{}{}", "two.tex"),
+        ):
+            with self.subTest(include=include):
+                built, text = self.included_change(include, name)
+                self.assertIsInstance(built, comparison.ComparisonBuilt, built)
+                self.assertIn("newword", text)
+                self.assertNotIn("oldword", text)
+                self.assertEqual(built.warnings[1:], [revision_execution.UNMARKED_FILES_NOTE % name])
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_every_way_to_write_an_input_marks_the_change_in_its_file(self):
+        """An \\input without braces, with a quoted name, with a space before the brace, or before another one on its
+        line reads the file like \\input{one}: the old words stand beside the new ones and nothing is left unmarked."""
+        for number, (include, name) in enumerate(
+            (
+                ("\\input parts/bare\\par More.", "parts/bare.tex"),
+                ('\\input{"parts/quoted name"}', "parts/quoted name.tex"),
+                ('\\input "parts/quoted alone"', "parts/quoted alone.tex"),
+                ("\\input {parts/spaced}", "parts/spaced.tex"),
+                ("\\input{parts/first} \\input{parts/bare}", "parts/first.tex"),
+            )
+        ):
+            with self.subTest(include=include, number=number):
+                built, text = self.included_change(include, name)
+                self.assertEqual(built, comparison.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+                self.assertIn("oldword", text)
+                self.assertIn("newword", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_change_in_an_imported_file_is_marked(self):
+        """The import package's commands name a folder and a file in it, from the folder of the main file. The old words
+        come from the old side's file, not from the new side's, which would show the new text as if nothing changed."""
+        self.commit_files(
+            {"parts/second.tex": b"Second.\n", "parts/outer.tex": b"Outer.\n\n\\subimport{deep/}{inner}\n"}
+        )
+        for number, (include, name) in enumerate(
+            (
+                ("\\import{parts/}{plain}", "parts/plain.tex"),
+                ("\\import{parts/deep/} {spaced}", "parts/deep/spaced.tex"),
+                ("\\inputfrom{parts/}{from}", "parts/from.tex"),
+                ("\\import{./}{here}", "here.tex"),
+                ("\\import{parts/}{plain} \\import{parts/}{second}", "parts/plain.tex"),
+                ("\\import{parts/}{outer}", "parts/deep/inner.tex"),
+                ("\\subimport{parts/}{sub}", "parts/sub.tex"),
+            )
+        ):
+            with self.subTest(include=include, number=number):
+                built, text = self.included_change(include, name)
+                self.assertEqual(built, comparison.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+                self.assertIn("oldword", text)
+                self.assertIn("newword", text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_an_import_that_only_tex_reads_still_finds_its_folder(self):
+        """A file latexdiff does not expand is read by TeX as it stands in the snapshot. An \\import in it names the
+        folder the author wrote, so the comparison builds and the unchanged file is no unmarked change."""
+        doc = (
+            "\\documentclass{article}\n\\usepackage{import}\n\\newcommand\\parts{parts}\n\\begin{document}\n"
+            "The %s here.\n\n\\input{\\parts/one}\n\\end{document}\n"
+        )
+        self.commit_files(
+            {
+                "main.tex": (doc % "oldword").encode(),
+                "parts/one.tex": b"\\import{deep/}{two}\n",
+                "deep/two.tex": b"Deepest.\n",
+            }
+        )
+        built, job = self.build_comparison(self.commit_files({"main.tex": (doc % "newword").encode()}))
+        self.assertEqual(built, comparison.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        for word in ("oldword", "newword", "Deepest"):
+            self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_the_warnings_name_the_changes_that_have_no_mark(self):
+        """latexdiff takes a table as one piece and does not compare the macros of the preamble: the PDF has the new cell
+        and the macro's new text, the old ones are nowhere and no mark is drawn. The warnings say so of both."""
+        doc = (
+            "\\documentclass{article}\n\\newcommand\\size{%s}\n\\begin{document}\n"
+            "\\begin{tabular}{ll}Size & %s\\\\\\end{tabular}\n\nThe %s sentence, \\size.\n\\end{document}\n"
+        )
+        self.commit_main(doc % ("oldmacro", "oldcell", "oldword"), "first")
+        built, job = self.build_comparison(self.commit_main(doc % ("newmacro", "newcell", "newword"), "reword"))
+        self.assertIsInstance(built, comparison.ComparisonBuilt, built)
+        text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+        self.assertEqual([word in text for word in ("oldword", "oldmacro", "oldcell")], [True, False, False])
+        for kind in ("표", "매크로"):
+            with self.subTest(kind=kind):
+                self.assertIn(kind, built.warnings[0])
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_percent_sign_in_a_link_hides_no_change(self):
+        """TeX prints the percent sign of a link's address; latexdiff takes it for the start of a comment. The words after
+        such a link are compared, a new link builds, and every address is printed as the author wrote it, also with the
+        url package alone and in a file that only TeX reads."""
+        link = "\\url{http://a.example/a%20b}"
+        for name, package, old, new in (
+            ("words after a link", "hyperref", link + " The oldword.", link + " The newword."),
+            ("url package alone", "url", link + " The oldword.", link + " The newword."),
+            ("new url", "hyperref", "The oldword.", "The newword. See " + link + " for more."),
+            ("new href", "hyperref", link + " oldword.", link + " newword \\href{http://b.example/%7Ec}{here}."),
+            (
+                "link gone",
+                "hyperref",
+                link + " oldword \\href[page=2]{http://b.example/%7Ec}{here}.",
+                link + " newword.",
+            ),
+        ):
+            with self.subTest(name=name):
+                doc = (
+                    "\\documentclass{article}\n\\usepackage{%s}\n\\newcommand\\parts{parts}\n\\begin{document}\n"
+                    "%s\n\n\\input{\\parts/one}\n\\end{document}\n"
+                )
+                self.commit_files(
+                    {"main.tex": (doc % (package, old)).encode(), "parts/one.tex": b"\\url{http://c.example/%28d}\n"}
+                )
+                built, job = self.build_comparison(self.commit_files({"main.tex": (doc % (package, new)).encode()}))
+                self.assertEqual(built, comparison.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                for word in ("oldword", "newword", "http://a.example/a%20b", "http://c.example/%28d"):
+                    self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_marked_change_in_a_listing_is_not_called_no_difference(self):
+        """latexdiff marks the changed lines of a verbatim or lstlisting block, the old line above the new one. When
+        nothing else changed, the warnings do not say that the comparison has no difference to show."""
+        for kind in ("verbatim", "lstlisting"):
+            with self.subTest(kind=kind):
+                doc = (
+                    "\\documentclass{article}\n\\usepackage{listings}\n\\begin{document}\nThe code:\n"
+                    "\\begin{%s}\nlimit = %%s\nkept = 1\n\\end{%s}\n\\end{document}\n"
+                ) % (kind, kind)
+                self.commit_main(doc % "oldvalue", kind)
+                built, job = self.build_comparison(self.commit_main(doc % "newvalue", "reword"))
+                self.assertIsInstance(built, comparison.ComparisonBuilt, built)
+                text = subprocess.check_output(["pdftotext", str(job / "revision.pdf"), "-"], text=True)
+                letters = "".join(text.split())  # listings sets each letter in a column of its own
+                self.assertEqual([word in letters for word in ("oldvalue", "newvalue")], [True, True])
+                self.assertNotIn(revision_execution.NO_MARKS_NOTE, built.warnings)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_manuscript_in_an_eight_bit_encoding_is_compared(self):
+        """latexdiff reads UTF-8 unless told otherwise, and stops at the first accented letter of a Latin-1 file. The
+        comparison of such a manuscript, its chapter in a file of its own, builds with its accents."""
+        main = (
+            "\\documentclass{article}\n\\usepackage[latin1]{inputenc}\n\\usepackage[T1]{fontenc}\n"
+            "\\begin{document}\n\\input{one}\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": main.encode(), "one.tex": "Le résumé oldword déjà vu.\n".encode("latin-1")})
+        text = self.comparison_text(
+            self.commit_files({"one.tex": "Le résumé newword déjà très vu.\n".encode("latin-1")})
+        )
+        for word in ("résumé", "oldword", "newword", "déjà", "très"):
+            with self.subTest(word=word):
+                self.assertIn(word, text)
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
+    def test_a_file_tex_wrote_or_nobody_changed_is_no_unmarked_change(self):
+        """TeX also reads files the commit does not hold, which it wrote itself in this build, and files both sides hold
+        alike. Neither is a change of the manuscript, so the comparison has no warning but its standing note."""
+        doc = (
+            "\\documentclass{article}\n\\newwrite\\w\n\\begin{document}\n\\immediate\\openout\\w=made.tex\n"
+            "\\immediate\\write\\w{Made.}\\immediate\\closeout\\w\n\\InputIfFileExists{made}{}{}\n"
+            "\\InputIfFileExists{same}{}{}\nThe %s here.\n\\end{document}\n"
+        )
+        self.commit_files({"main.tex": (doc % "oldword").encode(), "same.tex": b"Same.\n"})
+        built, _ = self.build_comparison(self.commit_files({"main.tex": (doc % "newword").encode()}))
+        self.assertEqual(built, comparison.ComparisonBuilt([revision_execution.COMPARISON_NOTE]))
+
+    @needs_tex("bwrap", "latexdiff", "latexmk", "pdftotext")
     def test_a_text_command_that_breaks_the_build_falls_back_to_plain_latexdiff(self):
         """A comparison that built before issue #162's fix never stops building because of the text-command list. The
         classifier is strict enough that no accepted macro was found whose marked argument breaks the build, so this
@@ -1011,7 +1631,7 @@ class ManuscriptRevisions(Base):
             "point at the other section",
         )
         built, dest = self.build_comparison(head, forced=("see",))
-        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertIsInstance(built, comparison.ComparisonBuilt, built)
         self.assertEqual(
             built.warnings[:2], [revision_execution.COMPARISON_NOTE, revision_execution.TEXT_COMMANDS_FALLBACK_NOTE]
         )
@@ -1030,7 +1650,7 @@ class ManuscriptRevisions(Base):
             REPLY_LETTER.replace("oldsecond", "newsecond").replace("oldthird", "newthird"), "reword the replies"
         )
         built, dest = self.build_comparison(head)
-        self.assertIsInstance(built, revisions.ComparisonBuilt, built)
+        self.assertIsInstance(built, comparison.ComparisonBuilt, built)
         self.assertNotIn(revision_execution.TEXT_COMMANDS_FALLBACK_NOTE, built.warnings)
         self.assertFalse((dest / "build.log").read_text().startswith(revision_execution.TEXT_COMMANDS_FALLBACK_LOG))
         text = subprocess.check_output(["pdftotext", str(dest / "revision.pdf"), "-"], text=True)
@@ -1039,15 +1659,15 @@ class ManuscriptRevisions(Base):
 
     @needs_tex("bwrap", "latexdiff", "latexmk")
     def test_a_comparison_that_does_not_build_is_retried_only_after_a_text_command_run(self):
-        """A new side that does not compile fails either way. Without text commands the one run is already plain
+        """A new side that TeX makes no PDF of (it asks the terminal, an error it cannot pass) fails either way. Without text commands the one run is already plain
         latexdiff's, so it is not repeated (no fallback line in the log); with a list the plain run follows, and its
         failure, compile_failed, is the answer."""
         self.commit_main(SEE_ALSO, "cross-reference")
-        head = self.commit_main(SEE_ALSO.replace("oldopening", "\\undefinedcommand newopening"), "break the build")
+        head = self.commit_main(SEE_ALSO.replace("oldopening", "\\read -1 to \\x newopening"), "break the build")
         for forced, retried in (((), False), (("see",), True)):
             with self.subTest(forced=forced):
                 built, dest = self.build_comparison(head, forced=forced)
-                self.assertEqual(built, revisions.StepFailed("compile_failed"))
+                self.assertEqual(built, refusal_values.StepFailed("compile_failed"))
                 log = (dest / "build.log").read_text()
                 self.assertEqual(log.startswith(revision_execution.TEXT_COMMANDS_FALLBACK_LOG), retried)
 
@@ -1346,10 +1966,10 @@ class MergeCommitPins(AccessBase):
         self.assertEqual(code, 200, d)
         return d
 
-    def refused(self, query):
-        """Assert that GET /api/revision-diff with query answers 404 commit_not_recent."""
+    def refused(self, query, reason="commit_not_recent"):
+        """Assert that GET /api/revision-diff with query answers 404 with reason."""
         code, d = self.call("GET", "/api/revision-diff?" + query)
-        self.assertEqual((code, d.get("reason")), (404, "commit_not_recent"), d)
+        self.assertEqual((code, d.get("reason")), (404, reason), d)
 
     def two_pins_merged(self):
         """PR #42 changes Alpha and Beta and is merged; main then edits a line beside Alpha. Returns the merge."""
@@ -1429,7 +2049,7 @@ class MergeCommitPins(AccessBase):
     def test_a_merge_older_than_the_history_window_is_refused_like_its_commits(self):
         """A merge is as old as the commit it brought: once that one leaves the window, so does the merge."""
         merge = self.two_pins_merged()
-        with mock.patch.object(revisions, "REVISION_HISTORY_MAX", 1):
+        with mock.patch.object(window_service, "REVISION_HISTORY_MAX", 1):
             self.assertEqual(self.listed(), [self.later])
             self.refused("commit=" + merge)
 
@@ -1437,7 +2057,7 @@ class MergeCommitPins(AccessBase):
         """A number deeper than the first rows is another pull request's, as among the rows; a hash still names it."""
         merge = self.two_pins_merged()
         by_number, by_hash = self.closed("number", "PR #42"), self.closed("hash", merge[:7])
-        with mock.patch.object(revisions, "REVISION_RECENT", 1):
+        with mock.patch.object(close_ref_service, "REVISION_RECENT", 1):
             self.refused("pin=%d" % by_number)
             self.assertEqual(self.shown("pin=%d" % by_hash)["id"], merge)
 
@@ -1479,7 +2099,7 @@ class MergeCommitPins(AccessBase):
         self.assertIn("+Alpha paragraph talks about apples.", self.shown("commit=" + merge)["diff"])
         self.edit("Filler one.", "Filler 1.")
         later = self.commit("Later")
-        with mock.patch.object(revisions, "REVISION_HISTORY_MAX", 1):  # the merged commit has left the window
+        with mock.patch.object(window_service, "REVISION_HISTORY_MAX", 1):  # the merged commit has left the window
             self.assertEqual(self.listed(), [later])
             self.refused("commit=" + merge)
 
@@ -1502,11 +2122,14 @@ class MergeCommitPins(AccessBase):
         lost, named = self.closed("lost", "PR #999"), self.closed("alpha", "PR #42")
 
         def polled(query):
-            """The git commands one GET /api/revision-build runs in the core."""
-            with (
-                mock.patch.object(revisions, "git", wraps=revisions.git) as ran,
-                mock.patch.object(revisions, "git_exec", wraps=revisions.git_exec) as read,
-            ):
+            """The git commands one GET /api/revision-build runs in the revision modules."""
+            ran = mock.Mock(wraps=git_service.git)
+            read = mock.Mock(wraps=git_service.git_exec)
+            with contextlib.ExitStack() as patched:
+                for module in GIT_READERS:
+                    for name, double in (("git", ran), ("git_exec", read)):
+                        if hasattr(module, name):
+                            patched.enter_context(mock.patch.object(module, name, double))
                 self.assertEqual(self.call("GET", "/api/revision-build?" + query)[0], 200)
             return [call.args[0][0] for call in ran.call_args_list + read.call_args_list]
 
@@ -1521,17 +2144,87 @@ class MergeCommitPins(AccessBase):
         self.assertEqual(self.shown("pin=%d" % lost)["id"], self.git("rev-parse", "HEAD"))
 
     def test_an_answer_git_could_not_give_is_asked_again(self):
-        """A read that timed out refuses the merge once; it is not remembered as no merge."""
+        """A read that timed out refuses the merge once, as unreadable and not as a commit of no history; it is not
+        remembered as no merge."""
         merge = self.two_pins_merged()
-        real = revisions.git
+        real = history_access_service.git
 
         def slow(args, *rest):
             """git, whose diff times out."""
             return (None, "", "") if args[0] == "diff" else real(args, *rest)
 
-        with mock.patch.object(revisions, "git", slow):
-            self.refused("commit=" + merge)
+        with mock.patch.object(history_access_service, "git", slow):
+            self.refused("commit=" + merge, "diff_unreadable")
+            self.refused("pin=%d" % self.closed("alpha", merge), "diff_unreadable")
         self.shown("commit=" + merge)
+
+    def test_a_git_that_was_killed_has_not_said_that_there_is_no_merge(self):
+        """git ended by a signal, at the merge's parents or at the hash a pin was closed with, is no answer: the request
+        is refused as unreadable, and the next one is asked again."""
+        merge = self.two_pins_merged()
+        pin = self.closed("alpha", merge)
+        real = git_service.git
+        for word, asker, query in (
+            ("--parents", history_access_service, "commit=" + merge),
+            ("--quiet", close_ref_service, "pin=%d" % pin),
+        ):
+
+            def killed(args, *rest, word=word):
+                """git, killed when word is among its arguments."""
+                return (-9, "", "") if word in args else real(args, *rest)
+
+            with self.subTest(word):
+                with mock.patch.object(asker, "git", killed):
+                    self.refused(query, "diff_unreadable")
+                self.shown(query)
+
+    def test_a_branch_without_a_commit_has_no_merge_in_its_history(self):
+        """A merge of another branch is not of the empty history of a new one: git, which knows no HEAD there, is not
+        asked, and has not failed."""
+        merge = self.two_pins_merged()
+        self.git("checkout", "--quiet", "--orphan", "fresh")
+        self.refused("commit=" + merge, "commit_not_recent")
+        self.has_no_pdf(merge)
+
+    def test_a_history_git_could_not_list_says_nothing_about_a_commit(self):
+        """When the repository, HEAD or the list of commits cannot be read, a commit of the list and a merge outside it are refused as
+        unreadable, alone, as a range and for a pin, and so is the PDF. The next request asks git again."""
+        merge = self.two_pins_merged()
+        pin = self.closed("alpha", merge)
+        ask, run = git_service.git, git_service.git_exec
+
+        def no_name(args, *rest):
+            """git, which cannot tell the repository or HEAD in time."""
+            return (None, "", "") if "rev-parse" in args else ask(args, *rest)
+
+        def no_log(args, *rest):
+            """git, whose log times out."""
+            return refusal_values.StepFailed("timeout") if args[0] == "log" else run(args, *rest)
+
+        for asker, name, slow in (
+            (pathspec_service, "git", no_name),
+            (window_service, "git", no_name),
+            (window_service, "git_exec", no_log),
+        ):
+            with self.subTest(asker=asker.__name__, name=name), mock.patch.object(asker, name, slow):
+                for commit in (merge, self.later):
+                    self.refused("commit=" + commit, "diff_unreadable")
+                    self.has_no_pdf(commit, "diff_unreadable")
+                self.refused("pin=%d" % pin, "diff_unreadable")
+                self.refused("commit=%s&base=%s" % (self.later, self.later), "diff_unreadable")
+        self.has_pdf(merge)
+        self.shown("pin=%d" % pin)
+
+    def test_a_repository_without_a_commit_has_an_empty_window(self):
+        """No commit yet is an answer, a folder git cannot read is none: the first has no rows, the second none to tell."""
+        cache = window_service.WindowCache()
+        with tempfile.TemporaryDirectory() as made:
+            folder = Path(made)
+            self.assertIsInstance(cache.rows(folder, ["a.tex"]), refusal_values.HistoryUnread)
+            subprocess.run(["git", "init", "--quiet", str(folder)], check=True)
+            self.assertEqual(cache.rows(folder, ["a.tex"]), [])
+            for ref in ("PR #12", "a" * 40):  # a pin closed there names no commit, which is no failure of git
+                self.assertEqual(close_ref_service.referenced_commit(folder, ["a.tex"], [], ref, cache), "")
 
     def test_a_pin_alone_needs_a_reference_and_a_document(self):
         """No reference is 404 commit_not_recent, an unknown pin 404 pin_not_in_doc, neither pin nor commit 400 - nor an
@@ -1573,11 +2266,11 @@ class MergeCommitPins(AccessBase):
 
     def test_only_a_full_commit_id_is_given_to_git_as_a_merge(self):
         """Any other word is no merge, and git - which could take it for an option or a branch - is not asked."""
-        line = revisions.MainLine(self.repo, "HEAD")
-        with mock.patch.object(revisions, "git", side_effect=AssertionError("git was asked")):
+        line, rows = history_access_service.MainLine(self.repo, "HEAD"), [{"id": "a" * 40}]
+        with mock.patch.object(history_access_service, "git", side_effect=AssertionError("git was asked")):
             for word in ("", "HEAD", "main", "--all", "-n1", "a" * 39, "A" * 40, "a" * 40 + "\n"):
                 with self.subTest(word):
-                    self.assertEqual(revisions.read_merged_source(line, ["ms"], [], word), "")
+                    self.assertEqual(history_access_service.read_merged_source(line, ["ms"], rows, word), "")
 
     def test_a_merge_subject_that_is_not_utf8_is_read(self):
         """One old merge titled in another encoding, with no header that says so, breaks no pin of the document."""
@@ -1618,8 +2311,8 @@ class MergeCommitPins(AccessBase):
         code, d = self.call("GET", "/api/revision-build?commit=" + commit)
         self.assertEqual(code, 200, d)
 
-    def has_no_pdf(self, commit):
-        """Assert that no request for the comparison PDF of commit gets one: 404 commit_not_recent, nothing built."""
+    def has_no_pdf(self, commit, reason="commit_not_recent"):
+        """Assert that no request for the comparison PDF of commit gets one: 404 with reason, nothing built."""
         for method, path, body in (
             ("POST", "/api/revision-build", {"commit": commit}),
             ("GET", "/api/revision-build?commit=" + commit, None),
@@ -1628,7 +2321,7 @@ class MergeCommitPins(AccessBase):
             with self.subTest(method + " " + path[:20]):
                 code, d = self.call(method, path, body)
                 join_revision_workers(self)
-                self.assertEqual((code, d.get("reason")), (404, "commit_not_recent"), d)
+                self.assertEqual((code, d.get("reason")), (404, reason), d)
 
     def test_a_range_never_ends_at_a_merge_the_list_leaves_out(self):
         """A merge outside the list is read alone, against its first parent. As the end of a range it is refused on
@@ -1728,12 +2421,48 @@ class MergeCommitPins(AccessBase):
         self.has_pdf(merge)
 
     def test_a_folder_git_could_not_list_has_no_pdf_until_it_can(self):
-        """A listing cut at its bound tells nothing about the folder: no PDF is given for it, and the refusal is not kept
-        for the next request."""
+        """A listing cut at its bound tells nothing about the folder: the PDF is refused as unreadable, not as a commit
+        of no history, and the refusal is not kept for the next request."""
         merge = self.two_pins_merged()
         for bound in ("READABLE_FILES_MAX", "FOLDER_FILES_MAX"):
-            with self.subTest(bound), mock.patch.object(revisions, bound, 1):
-                self.has_no_pdf(merge)
+            with self.subTest(bound), mock.patch.object(history_access_service, bound, 1):
+                self.has_no_pdf(merge, "diff_unreadable")
+        self.has_pdf(merge)
+
+    def test_a_merge_git_could_not_judge_has_no_pdf_until_it_can(self):
+        """Whichever git read of the merge times out, its PDF is refused as unreadable: neither a commit of no history
+        nor a first commit. The next request asks git again."""
+        merge = self.two_pins_merged()
+        real = history_access_service.git
+        for command, asked in (
+            ("is it a merge", ["rev-list", "--parents"]),
+            ("is it in HEAD", ["merge-base", "--is-ancestor"]),
+            ("main's line", ["rev-list", "--first-parent"]),
+            ("did it change the text", ["diff", "--quiet"]),
+            ("who wrote the text", ["rev-list", "-1"]),
+        ):
+
+            def slow(args, *rest, asked=asked):
+                """git, whose command asked times out."""
+                return (None, "", "") if list(args[:2]) == asked else real(args, *rest)
+
+            with self.subTest(command), mock.patch.object(history_access_service, "git", slow):
+                self.has_no_pdf(merge, "diff_unreadable")
+        self.has_pdf(merge)
+
+    def test_a_first_parent_git_could_not_read_is_no_first_commit(self):
+        """The merge is known already when the read of its parents times out: that is no commit without a parent."""
+        merge = self.two_pins_merged()
+        self.has_pdf(merge)
+        real = comparison_spec.git
+
+        def slow(args, *rest):
+            """git, which cannot list a commit's parents."""
+            return (None, "", "") if "--parents" in args else real(args, *rest)
+
+        with mock.patch.object(comparison_spec, "git", slow):
+            for commit in (merge, self.later):
+                self.has_no_pdf(commit, "diff_unreadable")
         self.has_pdf(merge)
 
     def test_a_folder_is_judged_apart_for_each_build_root(self):
@@ -1745,19 +2474,21 @@ class MergeCommitPins(AccessBase):
         self.git("merge", "--quiet", "--no-ff", "--no-commit", "topic")
         self.git("checkout", "topic", "--", "notes.txt")
         self.git("commit", "--quiet", "-m", "Merge pull request #54 from lab/topic")
-        merge, cache = self.git("rev-parse", "HEAD"), revisions.WindowCache()
-        repo, _, rows = revisions.revision_window(ps.APP.docs[0], windows=cache)
+        merge, cache = self.git("rev-parse", "HEAD"), window_service.WindowCache()
+        repo, _, rows = window_service.revision_window(ps.APP.docs[0], windows=cache)
         self.assertNotIn(merge, [row["id"] for row in rows])
-        self.assertTrue(revisions.folder_in_history(repo, "ms", rows, merge, cache))
-        self.assertFalse(revisions.folder_in_history(repo, ".", rows, merge, cache))
-        self.assertTrue(revisions.folder_in_history(repo, ".", rows, merge, cache, alone=True))  # it is the HEAD
+        self.assertTrue(history_access_service.folder_in_history(repo, "ms", rows, merge, cache))
+        self.assertFalse(history_access_service.folder_in_history(repo, ".", rows, merge, cache))
+        self.assertTrue(
+            history_access_service.folder_in_history(repo, ".", rows, merge, cache, alone=True)
+        )  # it is the HEAD
 
     def test_a_merge_is_judged_at_the_head_its_window_was_read_at(self):
         """HEAD is on another commit for a moment while the answer is worked out, and back: the merge is refused neither
         then nor for as long as HEAD stays."""
         merge = self.two_pins_merged()
         head, first = self.git("rev-parse", "HEAD"), self.git("rev-list", "--max-parents=0", "HEAD")
-        real = revisions.git
+        real = history_access_service.git
 
         def moving(args, *rest):
             """git, with HEAD on the first commit whenever it does more than read HEAD or list the window."""
@@ -1769,7 +2500,7 @@ class MergeCommitPins(AccessBase):
             finally:
                 self.git("update-ref", "HEAD", head)
 
-        with mock.patch.object(revisions, "git", moving):
+        with mock.patch.object(history_access_service, "git", moving):
             self.call("GET", "/api/revision-diff?commit=" + merge)
         self.shown("commit=" + merge)
 
@@ -1784,13 +2515,13 @@ class MergeCommitPins(AccessBase):
             self.branch(name, other="notes.txt")
             self.git("merge", "--quiet", "--no-ff", "-m", "Merge branch '%s'" % name, name)
         past, within = self.closed("past", "issue #12"), self.closed("within", "#12")
-        with mock.patch.object(revisions, "REVISION_MERGES_TRIED", 4):
-            with mock.patch.object(revisions, "git", wraps=revisions.git) as ran:
+        with mock.patch.object(close_ref_service, "REVISION_MERGES_TRIED", 4):
+            with mock.patch.object(history_access_service, "git", wraps=history_access_service.git) as ran:
                 self.refused("pin=%d" % past)
             asked = [call.args[0] for call in ran.call_args_list]
             self.assertEqual(sum("--parents" in args for args in asked), 4)
             self.assertEqual(sum("--first-parent" in args for args in asked), 1)
-        with mock.patch.object(revisions, "REVISION_MERGES_TRIED", 5):
+        with mock.patch.object(close_ref_service, "REVISION_MERGES_TRIED", 5):
             self.assertEqual(self.shown("pin=%d" % within)["id"], merge)
 
 
@@ -1886,13 +2617,13 @@ class ScopedErrorBodies(ScopedRepo):
         """When the pin's blocks cannot be re-read, do not all come back, or name an unsafe path, the build status says
         so with the same error text and reason as before."""
         revision_spec(self.fix, self.p2)  # warm the scope cache: the spec is not re-read below
-        real = revisions.revision_changes
+        real = commit_scope.revision_changes
         cases = (
             ("unreadable", lambda *a: None, "이 핀의 변경만 골라 적용하지 못했습니다.", "scope_failed"),
             ("mismatch", lambda *a: [], "이 핀의 변경을 커밋에서 다시 찾지 못했습니다.", "scope_failed"),
         )
         for name, fake, msg, reason in cases:
-            with self.subTest(case=name), mock.patch.object(revisions, "revision_changes", side_effect=fake):
+            with self.subTest(case=name), mock.patch.object(commit_scope, "revision_changes", side_effect=fake):
                 st = self.build_status(self.p2)
                 self.assertEqual((st["state"], st["error"], st["reason"]), ("error", msg, reason))
                 shutil.rmtree(revision_jobs.revision_cache_root(ps.APP.docs[0], create=True))
@@ -1900,8 +2631,8 @@ class ScopedErrorBodies(ScopedRepo):
         bad = ("ms/../evil.tex", "ms/../evil.tex", 0, 1, 0, 1)
         evil = scoping.FileChange(bad[0], bad[1], (b"x\n",), (b"y\n",), (scoping.Block(0, 1, 0, 1),), False)
         with (
-            mock.patch.object(revisions, "revision_spec", return_value=spec._replace(scope=(bad,))),
-            mock.patch.object(revisions, "revision_changes", return_value=[evil]),
+            mock.patch.object(comparison_spec, "revision_spec", return_value=spec._replace(scope=(bad,))),
+            mock.patch.object(commit_scope, "revision_changes", return_value=[evil]),
         ):
             st = self.build_status(self.p2)
         self.assertEqual(
@@ -1909,7 +2640,7 @@ class ScopedErrorBodies(ScopedRepo):
             ("error", "사본에 허용되지 않는 경로가 있습니다.", "unsafe_snapshot"),
         )
         self.assertFalse((self.repo / "evil.tex").exists())
-        self.assertIs(revisions.revision_changes, real)
+        self.assertIs(commit_scope.revision_changes, real)
 
 
 class ScopedPdf(ScopedRepo):
@@ -1948,7 +2679,7 @@ class ScopedPdf(ScopedRepo):
 
         def compile(spec, jobdir, timeout):
             (jobdir / "revision.pdf").write_bytes(minimal_pdf("x"))
-            return revisions.ComparisonBuilt([])
+            return comparison.ComparisonBuilt([])
 
         with mock.patch.object(revision_execution, "revision_compile", side_effect=compile):
             # shares the whole key
@@ -1963,9 +2694,9 @@ class ScopedPdf(ScopedRepo):
         for path in ("/api/revision-build?commit=%s" % self.solo,):
             code, d = self.call("GET", path)
             self.assertEqual(d["state"], "ready")
-            self.assertFalse(set(d) & set(revisions.SCOPE_META), d)
+            self.assertFalse(d.keys() & ScopeMeta.__annotations__.keys(), d)
         code, d = self.call("POST", "/api/revision-build", {"commit": self.solo})
-        self.assertFalse(set(d) & set(revisions.SCOPE_META), d)
+        self.assertFalse(d.keys() & ScopeMeta.__annotations__.keys(), d)
         code, d = self.call("GET", "/api/revision-build?commit=%s&pin=%d" % (self.solo, self.p4))
         self.assertEqual((d["scope"], d["pin"]), ("commit", self.p4))
 
@@ -1975,7 +2706,7 @@ class ScopedPdf(ScopedRepo):
 
         def fail(spec, jobdir, timeout):
             calls.append(spec.scope)
-            return revisions.StepFailed("compile_failed")
+            return refusal_values.StepFailed("compile_failed")
 
         with mock.patch.object(revision_execution, "revision_compile", side_effect=fail):
             for _ in range(2):
@@ -1998,7 +2729,7 @@ class ScopedPdf(ScopedRepo):
         def compile(spec, jobdir, timeout):
             seen.append(spec.scope)
             (jobdir / "revision.pdf").write_bytes(minimal_pdf("x"))
-            return revisions.ComparisonBuilt([])
+            return comparison.ComparisonBuilt([])
 
         with mock.patch.object(revision_execution, "revision_compile", side_effect=compile):
             code, d = self.call("POST", "/api/revision-build", {"commit": self.fix, "pin": self.p2})
@@ -2035,7 +2766,7 @@ class ScopedPdf(ScopedRepo):
         dest = self.repo / "job-beta"
         dest.mkdir()
         status = revision_execution.revision_compile(revision_spec(self.fix, self.p2), dest, 60)
-        self.assertIsInstance(status, revisions.ComparisonBuilt, status)
+        self.assertIsInstance(status, comparison.ComparisonBuilt, status)
         text = subprocess.check_output(["pdftotext", str(dest / "revision.pdf"), "-"], text=True)
         self.assertIn("blueberries", text)
         self.assertIn("bananas", text)
@@ -2071,12 +2802,12 @@ class ScopedPdf(ScopedRepo):
         dest.mkdir()
         self.assertIn(
             revision_execution.revision_compile(spec, dest, 60),
-            (revisions.StepFailed("compile_failed"), revisions.StepFailed("diff_failed")),
+            (refusal_values.StepFailed("compile_failed"), refusal_values.StepFailed("diff_failed")),
         )
         whole = self.repo / "job-both"
         whole.mkdir()
         self.assertIsInstance(
-            revision_execution.revision_compile(revision_spec(both), whole, 60), revisions.ComparisonBuilt
+            revision_execution.revision_compile(revision_spec(both), whole, 60), comparison.ComparisonBuilt
         )
 
 
@@ -2148,15 +2879,15 @@ class ScopeReviewRegressions(AccessBase):
         self.write(self.DOC.replace("Line 3 of", "Line THREE of").replace("Line 28 of", "Line 28x of"))
         X = self.commit("fix A and B")
         self.call("POST", "/api/pins/%d/close" % pa, {"ref": X[:8]})
-        real, calls = revisions.revision_exec, {"n": 0}
+        real, calls = git_service.revision_exec, {"n": 0}
 
         def flaky(cmd, *a, **k):
             if "--raw" in cmd and calls["n"] == 0:
                 calls["n"] += 1
-                return revisions.StepFailed("timeout")
+                return refusal_values.StepFailed("timeout")
             return real(cmd, *a, **k)
 
-        with mock.patch.object(revisions, "revision_exec", flaky):
+        with mock.patch.object(git_service, "revision_exec", flaky):
             first = self.scope(X, pa)["mode"]
         self.assertEqual((first, self.scope(X, pa)["mode"]), ("commit", "pin"))
 
@@ -2188,7 +2919,7 @@ class ScopeReviewRegressions(AccessBase):
         self.write(self.DOC.replace("Line 1 of", "Line ONE of"))
         X = self.commit("one change")
         base = self.git("rev-parse", X + "^").strip()
-        real, cond = revisions.revision_changes, threading.Condition()
+        real, cond = commit_scope.revision_changes, threading.Condition()
         state = {"inside": 0, "peak": 0, "started": 0, "released": False}
 
         def held(*a, **k):
@@ -2201,7 +2932,7 @@ class ScopeReviewRegressions(AccessBase):
                 state["inside"] -= 1
             return real(*a, **k)
 
-        repo, paths = revisions.revision_scope(ps.APP.docs[0])
+        repo, paths = pathspec_service.revision_scope(ps.APP.docs[0])
         revs = revision_history(ps.APP.docs[0])["revisions"]
 
         def request(pid):
@@ -2209,11 +2940,11 @@ class ScopeReviewRegressions(AccessBase):
             with cond:
                 state["started"] += 1
                 cond.notify_all()
-            revisions.revision_pin_scope(
+            commit_scope.revision_pin_scope(
                 ps.APP.docs[0], repo, tuple(paths), base, X, pid, revs, ps.APP.revision_context()
             )
 
-        with mock.patch.object(revisions, "revision_changes", side_effect=held):
+        with mock.patch.object(commit_scope, "revision_changes", side_effect=held):
             ts = [threading.Thread(target=request, args=(pid,)) for pid in pins]
             for t in ts:
                 t.start()
@@ -2245,16 +2976,38 @@ class ScopeReviewRegressions(AccessBase):
         """m4: pin-scoped cache entries have their own limit, so many pins do not push out the whole-commit PDFs."""
         root = revision_jobs.revision_cache_root(ps.APP.docs[0], create=True)
         whole = [root / ("%064x" % i) for i in range(3)]
-        scoped = [root / ("%064x" % (100 + i)) for i in range(revisions.REVISION_SCOPED_KEEP + 4)]
+        scoped = [root / ("%064x" % (100 + i)) for i in range(comparison.REVISION_SCOPED_KEEP + 4)]
         for i, d in enumerate(whole + scoped):
             d.mkdir()
             if d in scoped:
-                (d / revisions.SCOPED_MARK).write_text("")
+                (d / comparison.SCOPED_MARK).write_text("")
             t = time.time() - 1000 + (i if d in whole else 500 + i)  # every scoped entry is newer
             os.utime(d, (t, t))
         revision_jobs.revision_prune(root, "f" * 64, ps.APP.RT.revision_jobs.active)
         self.assertTrue(all(d.exists() for d in whole))
-        self.assertEqual(sum(d.exists() for d in scoped), revisions.REVISION_SCOPED_KEEP)
+        self.assertEqual(sum(d.exists() for d in scoped), comparison.REVISION_SCOPED_KEEP)
+
+    def test_a_new_pin_comparison_leaves_every_whole_commit_one(self):
+        """The six whole-commit comparisons a reader made are all still there after one of a pin's part is built, and
+        the pin's own are six with the new one."""
+        pid = self.add(lo=5, hi=5, note="A")
+        self.write(self.DOC.replace("Line 3 of", "Line THREE of").replace("Line 28 of", "Line 28x of"))
+        commit = self.commit("fix A and something else")
+        root = revision_jobs.revision_cache_root(ps.APP.docs[0], create=True)
+        whole = [root / ("%064x" % i) for i in range(comparison.REVISION_CACHE_KEEP)]
+        scoped = [root / ("%064x" % (100 + i)) for i in range(comparison.REVISION_SCOPED_KEEP)]
+        for d in whole + scoped:
+            d.mkdir()
+            if d in scoped:
+                (d / comparison.SCOPED_MARK).write_text("")
+        with mock.patch.object(
+            revision_execution, "revision_compile", return_value=refusal_values.StepFailed("timeout")
+        ):
+            code, started = self.call("POST", "/api/revision-build", {"commit": commit, "pin": pid})
+            self.assertEqual((code, started["scope"]), (202, "pin"), started)
+            join_revision_workers(self)
+        self.assertEqual([d.exists() for d in whole], [True] * len(whole))
+        self.assertEqual(sum((d / comparison.SCOPED_MARK).exists() for d in root.iterdir()), len(scoped))
 
     def test_a_synthetic_tree_that_cannot_be_written_is_a_scope_failure(self):
         """m5: an OSError while writing the synthetic tree is the ScopeUnwritable refusal, reported as scope_failed
@@ -2262,9 +3015,9 @@ class ScopeReviewRegressions(AccessBase):
         dest = Path(self.tmp.name) / "dest"
         dest.mkdir()
         (dest / "main.tex").write_text("x")
-        spec = revisions.RevisionSpec(self.repo, "ms", Path("main.tex"), "a" * 40, "b" * 40, "k" * 64)
+        spec = comparison.RevisionSpec(self.repo, "ms", Path("main.tex"), "a" * 40, "b" * 40, "k" * 64)
         with (
-            mock.patch.object(revisions, "revision_changes", return_value=[]),
+            mock.patch.object(commit_scope, "revision_changes", return_value=[]),
             mock.patch.object(
                 revision_execution, "plan_scope_writes", return_value=[scoping.ScopeWrite("main.tex/x.tex", b"x")]
             ),
@@ -2359,23 +3112,21 @@ class ComparisonStatusRules(unittest.TestCase):
     """answered_from_cache (when POST answers without building) and status_body (the JSON a status is answered
     with), both pure."""
 
-    SPEC = revisions.RevisionSpec(Path("/repo"), "ms", Path("main.tex"), "b" * 40, "c" * 40, "k" * 64)
+    SPEC = comparison.RevisionSpec(Path("/repo"), "ms", Path("main.tex"), "b" * 40, "c" * 40, "k" * 64)
     META = {"scope": "pin", "pin": 7, "source": "changes", "hunks": 1, "other": 2}
 
     def test_a_ready_pdf_is_answered_and_a_miss_builds(self):
         """A finished PDF is answered from the cache for any spec; no entry always builds."""
         for scoped in (False, True):
             with self.subTest(scoped=scoped):
-                self.assertTrue(
-                    revision_jobs.answered_from_cache(revision_jobs.ReadyComparison({"state": "ready"}), scoped)
-                )
-                self.assertFalse(revision_jobs.answered_from_cache(revision_jobs.IdleComparison(), scoped))
+                self.assertTrue(revision_jobs.answered_from_cache(ReadyComparison((), "pdflatex"), scoped))
+                self.assertFalse(revision_jobs.answered_from_cache(IdleComparison(), scoped))
 
     def test_only_a_pin_subsets_deterministic_failure_is_answered_from_the_cache(self):
         """compile_failed, diff_failed and scope_failed of a pin subset would fail again, so they are answered; the
         same failures of a whole commit, and any other failure of either, build again."""
         for reason in ("compile_failed", "diff_failed", "scope_failed", "timeout", "build_failed", None):
-            failed = revision_jobs.FailedComparison({"state": "error", "reason": reason})
+            failed = FailedComparison("text", reason)
             with self.subTest(reason=reason):
                 self.assertFalse(revision_jobs.answered_from_cache(failed, scoped=False))
                 self.assertEqual(
@@ -2383,31 +3134,39 @@ class ComparisonStatusRules(unittest.TestCase):
                     reason in revision_jobs.DETERMINISTIC_FAILURES,
                 )
 
-    def test_a_stored_status_is_answered_as_stored_with_the_specs_identity_over_it(self):
-        """A finished status keeps its stored fields and their order; the spec's identity replaces what the file says
-        and the request's pin fields come last."""
-        stored = {"z": 1, "state": "error", "job_id": "old", "reason": "timeout", "warnings": []}
-        body = revision_jobs.status_body(revision_jobs.FailedComparison(stored), self.SPEC._replace(meta=self.META))
-        self.assertEqual(
-            list(body.items()),
-            [("z", 1), ("state", "error"), ("job_id", "k" * 64), ("reason", "timeout"), ("warnings", [])]
-            + [("base", "b" * 40), ("head", "c" * 40), ("engine", "pdflatex")]
-            + list(self.META.items()),
-        )
+    def test_a_status_is_the_specs_identity_then_how_it_stands_then_what_the_request_asked(self):
+        """The text of every status, in its order: the identity, the state with its warnings, error and reason, and the
+        request's pin fields last - in an idle one before the state. engine is what set a finished PDF."""
+        identity = '{"job_id": "%s", "base": "%s", "head": "%s", ' % ("k" * 64, "b" * 40, "c" * 40)
+        pin = ', "scope": "pin", "pin": 7, "source": "changes", "hunks": 1, "other": 2'
+        for status, rest in (
+            (
+                ReadyComparison(("w",), "xelatex"),
+                '"engine": "xelatex", "state": "ready", "warnings": ["w"], "error": null, "reason": null%s}',
+            ),
+            (
+                FailedComparison("m", "timeout"),
+                '"engine": "pdflatex", "state": "error", "warnings": [], "error": "m", "reason": "timeout"%s}',
+            ),
+            (
+                revision_jobs.RunningComparison(),
+                '"engine": "pdflatex", "state": "running", "warnings": [], "error": null, "reason": null%s}',
+            ),
+            (
+                IdleComparison(),
+                '"engine": "pdflatex"%s, "state": "idle", "warnings": [], "error": null, "reason": null}',
+            ),
+        ):
+            with self.subTest(status=status):
+                body = revision_jobs.status_body(status, self.SPEC._replace(meta=self.META))
+                self.assertEqual(json.dumps(body), identity + rest % pin)
+                self.assertEqual(json.dumps(revision_jobs.status_body(status, self.SPEC)), identity + rest % "")
 
-    def test_a_miss_and_a_running_job_have_their_own_bodies(self):
-        """A miss is "idle" with the spec's identity; a running job's stored fields get only the request's pin
-        fields (a running status never carries another request's)."""
-        self.assertEqual(
-            revision_jobs.status_body(revision_jobs.IdleComparison(), self.SPEC),
-            {"job_id": "k" * 64, "base": "b" * 40, "head": "c" * 40, "engine": "pdflatex"}
-            | {"state": "idle", "warnings": [], "error": None, "reason": None},
-        )
-        running = revision_jobs.RunningComparison({"job_id": "k" * 64, "state": "running", "pin": 3})
-        self.assertEqual(
-            revision_jobs.status_body(running, self.SPEC._replace(meta=self.META)),
-            {"job_id": "k" * 64, "state": "running"} | self.META,
-        )
+    def test_a_range_from_the_merge_base_says_so_and_does_not_store_it(self):
+        """merge_base is of the request, not of the comparison, which other requests share."""
+        done, spec = ReadyComparison((), "pdflatex"), self.SPEC._replace(merge_base="d" * 40)
+        self.assertEqual(revision_jobs.status_body(done, spec)["merge_base"], "d" * 40)
+        self.assertEqual(revision_jobs.stored_status(done, spec), revision_jobs.status_body(done, self.SPEC))
 
 
 if __name__ == "__main__":

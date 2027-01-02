@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 import unittest
 from pathlib import Path
 
@@ -34,6 +33,7 @@ from helpers import (
 )
 from helpers_access import ALICE_ACTOR, BOB_ACTOR, AccessBase
 from helpers_authority import post_authority
+from helpers_cpu import within_cpu
 from helpers_pin_service import STAMP, ServiceBase
 
 
@@ -71,6 +71,33 @@ class AddAndEdit(ServiceBase):
             ],
         )
         self.assertEqual(self.add(), 2)
+
+    def test_a_pin_handed_to_an_agent_assigns_nobody(self):
+        """An agent is no person to tell: neither a new pin for one nor an edit that hands a person's pin to one makes an
+        assigned notice."""
+        place = LinePlace(
+            {"file": str(self.tex), "name": "main.tex", "lo": 2, "hi": 3, "page": 1},
+            frozenset({"file", "lo", "hi", "page"}),
+        )
+
+        def add(assignee: str) -> int:
+            """The id of a new pin handed to assignee."""
+            author = post_authority(self.ctx.store, ALICE_ACTOR, "add", self.doc)
+            request = AddRequest(place, "note", assignee=assignee)
+            return add_edit.add_pin(self.ctx, self.doc, request, author).record["id"]
+
+        def assigned() -> list[list[str]]:
+            """Whom the assigned notices of the last action go to."""
+            return [event["to"] for event in self.rec.emitted[-1] if event and event["type"] == "assigned"]
+
+        add("agent")
+        self.assertEqual(assigned(), [])
+        pid = add("bob@example.com")
+        self.assertEqual(assigned(), [["bob@example.com"]])
+        editor = post_authority(self.ctx.store, ALICE_ACTOR, "edit", pid)
+        add_edit.edit_pin(self.ctx, pid, EditRequest(base_rev=0, assignee="agent"), editor)
+        self.assertEqual(self.pin(pid)["assignee"], "agent")
+        self.assertEqual(assigned(), [])
 
     def python_script(self):
         """A drawing script figs/a.py in the manuscript folder whose lines 2 and 4 are # comments -> its LinePlace
@@ -594,6 +621,19 @@ class FollowedText(unittest.TestCase):
             edges = [moved.fields[key] for key in ("lo", "raw_lo", "raw_hi", "hi")]
             self.assertEqual(edges, sorted(edges))
 
+    def test_a_drag_past_the_range_is_followed_on_its_own(self):
+        """Dragged lines that reach past an edge of the range, as a drag does whose range was then made smaller, go where
+        their own text went. Lines inside the range that are found outside it now become its edges."""
+        down = {(4, 6): (5, 7), (3, 6): (4, 7), (4, 8): (5, 9), (4, 4): (1, 1), (6, 6): (9, 9), (4, 5): (5, 6)}
+        for raw, expected in (((3, 6), (4, 7)), ((4, 8), (5, 9)), ((4, 5), (5, 6)), ((4, 4), (5, 7)), ((6, 6), (5, 7))):
+            with self.subTest(raw=raw):
+                fields = {"file": "/ms/main.tex", "name": "main.tex", "lo": 4, "hi": 6, "page": 1}
+                fields.update(raw_lo=raw[0], raw_hi=raw[1])
+                place = LinePlace(fields, frozenset({"file", "lo", "hi"}), counted_in=1.0)
+                moved = moved_place(place, lambda span: LineSpan(span.file, *down[span.lo, span.hi]))
+                self.assertEqual((moved.lo, moved.hi), (5, 7))
+                self.assertEqual((moved.fields["raw_lo"], moved.fields["raw_hi"]), expected)
+
     def test_a_long_range_among_equal_lines_is_followed_without_reading_every_place(self):
         """A table of 30,000 equal rows around one label, picked down to the label, three of its rows since replaced by
         one: the picked lines could start at thousands of places, each read almost to its end. A save asks this while
@@ -602,9 +642,8 @@ class FollowedText(unittest.TestCase):
         now = text.splitlines()
         now[14_997:15_000] = ["9.9,"]
         follow = followed_from(text.splitlines(), now)
-        start = time.perf_counter()
-        self.assertEqual(follow(LineSpan("main.tex", 100, 15_001)), LineSpan("main.tex", 100, 14_999))
-        self.assertLess(time.perf_counter() - start, 0.5)
+        with within_cpu(0.5):
+            self.assertEqual(follow(LineSpan("main.tex", 100, 15_001)), LineSpan("main.tex", 100, 14_999))
 
     @given(st.integers(0, 6), st.integers(0, 6), st.integers(0, 6), st.integers(1, 4))
     def test_text_that_stands_once_is_always_found(self, above, above2, below2, size):

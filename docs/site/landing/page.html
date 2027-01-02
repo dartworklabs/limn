@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="{{language}}">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{title}}</title>
+    <meta name="description" content="{{description}}" />
+    <meta name="theme-color" content="#ebe7e2" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="{{title}}" />
+    <meta property="og:description" content="{{description}}" />
+    <meta property="og:url" content="{{address}}" />
+    <meta property="og:image" content="{{home}}_static/landing/social.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="canonical" href="{{address}}" />
+    <link rel="alternate" hreflang="en" href="{{home}}" />
+    <link rel="alternate" hreflang="ko" href="{{home}}ko/" />
+    <link rel="icon" href="{{root}}_static/landing/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="{{root}}_static/pretendard/pretendard.css" />
+    <link rel="stylesheet" href="{{root}}_static/landing/landing.css" />
+    <script src="{{root}}_static/landing/landing.js" defer></script>
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="index.html"><img src="{{root}}_static/wordmark-light.svg" alt="Limn" width="98" height="40" /></a>
+      <nav aria-label="{{nav_label}}">
+        <a href="guide.html">{{nav_guide}}</a>
+        <a href="https://github.com/dartworklabs/limn">GitHub</a>
+        <a href="{{other_href}}" lang="{{other_language}}" hreflang="{{other_language}}">{{other_name}}</a>
+      </nav>
+    </header>
+
+    <main>
+      <!-- One manuscript stays in sight through the opening and the three steps; landing.js sets data-step. -->
+      <section class="story" data-step="0">
+        <div class="opening">
+          <h1 lang="en">Written <em>together.</em></h1>
+          <p><span>{{lead}}</span> <span>{{lead_roles}}</span></p>
+          <div class="actions">
+            <a class="button" href="#start">{{start_button}}</a>
+            <a class="quiet" href="guide.html">{{guide_button}}</a>
+          </div>
+        </div>
+
+        <div class="stage" role="img" aria-label="{{stage_label}}">
+          <div class="table" aria-hidden="true">
+            <div class="sheet under-1"></div>
+            <div class="sheet under-2"></div>
+            <div class="sheet page" lang="en">
+              <p class="name">Day-ahead Cooling Load Forecasts for an Office Building</p>
+              <p class="by">A. Author, B. Author</p>
+              <p>
+                This paper forecasts the hourly cooling load one day ahead. Chillers start before the load arrives, so
+                an operator must decide today how much cooling tomorrow will need. The forecast reads the weather of the
+                next day and the load of the past week.
+              </p>
+              <p class="part">1&ensp;Results</p>
+              <p class="result">
+                Over the test month, <del><mark>the error was small.</mark></del>
+                <ins>the mean error was 12 kW, against 21 kW for the previous-day rule.</ins>
+                Figure 1 shows one test day.
+              </p>
+              <img src="{{root}}_static/landing/load.svg" alt="" width="361" height="169" />
+              <p>
+                The gain is largest on days when the weather changes, because yesterday then says little about today. On
+                steady days the two methods stay close.
+              </p>
+            </div>
+            <div class="slip alice">
+              <b><i>A</i>Alice</b>{{note_alice}}
+            </div>
+            <div class="slip agent">
+              <b><i>✦</i>{{agent}}</b>{{note_agent}}
+            </div>
+            <div class="slip bob">
+              <b><i>B</i>Bob<span>{{approved}}</span></b>{{note_bob}}
+            </div>
+          </div>
+        </div>
+
+        <div class="steps">
+          <div class="step">
+            <h2>{{comment_title}}</h2>
+            <p>{{comment_text}}</p>
+          </div>
+          <div class="step">
+            <h2>{{revise_title}}</h2>
+            <p>{{revise_text}}</p>
+          </div>
+          <div class="step">
+            <h2>{{decide_title}}</h2>
+            <p>{{decide_text}}</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="real">
+        <h2>{{film_title}}</h2>
+        <div class="screen">
+          <video
+            controls
+            muted
+            playsinline
+            preload="none"
+            width="1000"
+            height="600"
+            poster="{{root}}_static/film/film-desk.{{language}}.light.jpg"
+            src="{{root}}_static/film/film-desk.{{language}}.light.mp4"
+            aria-label="{{film_label}}"
+          ></video>
+          <button type="button" hidden data-pause="{{film_pause}}" data-play="{{film_play}}" data-again="{{film_again}}"></button>
+        </div>
+      </section>
+
+      <section class="formats">
+        <h2>{{formats_title}}</h2>
+        <p>{{formats_text}}</p>
+        <ul>
+          <li>
+            <div class="leaf source" lang="en" aria-hidden="true">
+              <p>\section{Results}</p>
+              <p><mark>The mean error was 12~kW.</mark></p>
+              <p>\begin{figure}<br />\includegraphics{fig}<br />\end{figure}</p>
+            </div>
+            LaTeX
+          </li>
+          <li>
+            <div class="leaf source" lang="en" aria-hidden="true">
+              <p>= Results</p>
+              <p><mark>The mean error was 12~kW.</mark></p>
+              <p>#figure(<br />image("fig.svg")<br />)</p>
+            </div>
+            Typst
+          </li>
+          <li>
+            <div class="leaf hangul" lang="ko" aria-hidden="true">
+              <p>1. 결과</p>
+              <p><mark>평균 오차는 12 kW였다.</mark></p>
+              <img src="{{root}}_static/landing/load.svg" alt="" width="361" height="169" loading="lazy" />
+            </div>
+            {{hangul}}
+          </li>
+          <li>
+            <div class="leaf word" lang="en" aria-hidden="true">
+              <p>Results</p>
+              <p><mark>The mean error was 12 kW.</mark></p>
+              <img src="{{root}}_static/landing/load.svg" alt="" width="361" height="169" loading="lazy" />
+            </div>
+            Word
+          </li>
+          <li>
+            <div class="leaf source" lang="en" aria-hidden="true">
+              <p># Results</p>
+              <p><mark>The mean error was **12 kW**.</mark></p>
+              <p>![One test day](fig.svg)</p>
+            </div>
+            Markdown
+          </li>
+        </ul>
+      </section>
+
+      <section class="start" id="start">
+        <div>
+          <h2>{{start_title}}</h2>
+          <p>{{start_text}}</p>
+          <a class="quiet" href="install.html">{{start_more}}</a>
+        </div>
+        <div class="command">
+          <pre tabindex="0"><code>{{install}}
+{{demo}}</code></pre>
+          <button class="copy" type="button" hidden data-done="{{copied}}">{{copy}}</button>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <p>© <a href="{{company}}">{{company_name}}</a></p>
+      <p><a href="https://github.com/dartworklabs/limn/blob/main/LICENSE">AGPL-3.0</a></p>
+    </footer>
+  </body>
+</html>

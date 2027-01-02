@@ -17,18 +17,19 @@ import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypeGuard
 from urllib.parse import urlsplit
 
 from limn.administration.document_claims_rules import (
     DocumentClaims,
     DocumentPath,
+    HomePaper,
     Host,
     InstanceClaim,
     Origin,
     Port,
     Scheme,
 )
+from limn.platform.json_parse import is_list, is_object
 
 CLAIMS_FORMAT = "limn-claims/1"
 CLAIMS_MAX_BYTES = 64 * 1024
@@ -36,6 +37,8 @@ LABEL_MAX = 80
 DEFAULT_PORTS: dict[Scheme, int] = {"http": 80, "https": 443}
 # One DNS label: letters, digits and '-', not starting or ending with '-'; 63 characters at most.
 DNS_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+# The address of one paper of a home (limn.runtime.home_launch.BASE).
+PAPER_PATH = re.compile(r"/p/([a-z0-9-]{1,40})/?")
 # json.loads as a function of object: what it returns is checked here before anything reads it.
 _loads: Callable[..., object] = json.loads
 # getattr with a default, as a function of object: a parsed command line's values are checked before use.
@@ -72,16 +75,6 @@ def _no_constant(name: str) -> object:
     raise _Invalid("%s is not JSON" % name)
 
 
-def _is_object(value: object) -> TypeGuard[dict[str, object]]:
-    """Whether a parsed JSON value is an object (_unique_object makes every one a dict of str names)."""
-    return isinstance(value, dict)
-
-
-def _is_list(value: object) -> TypeGuard[list[object]]:
-    """Whether a parsed JSON value is an array."""
-    return isinstance(value, list)
-
-
 def _printable(text: str) -> bool:
     """Whether text holds no character of REFUSED_CATEGORIES."""
     return not any(unicodedata.category(ch) in REFUSED_CATEGORIES for ch in text)
@@ -103,8 +96,8 @@ def parse_host(text: str) -> Host | None:
 
 def parse_origin(text: object) -> Origin | ClaimsMalformed:
     """The origin a claim URL names - scheme, lower-case host, port (the scheme's default when absent) - or why it is
-    not one. The path and a trailing slash are ignored; user information, a query or a fragment are refused, and so is
-    a host that is not a DNS name or an IP address."""
+    not one. A paper's path at a home (/p/<id>/) is part of it, any other path and a trailing slash are ignored; user
+    information, a query or a fragment are refused, and so is a host that is not a DNS name or an IP address."""
     if not isinstance(text, str) or not text.strip():
         return ClaimsMalformed("a url is a non-empty string")
     if not _printable(text) or any(ch.isspace() for ch in text.strip()):
@@ -130,15 +123,18 @@ def parse_origin(text: object) -> Origin | ClaimsMalformed:
         return ClaimsMalformed("the url %r has no valid host" % text)
     if port == 0:
         return ClaimsMalformed("the url %r has port 0" % text)
-    return Origin(scheme, host, Port(port if port is not None else DEFAULT_PORTS[scheme]))
+    paper = PAPER_PATH.fullmatch(parts.path)
+    at = HomePaper("" if paper is None else paper[1])
+    return Origin(scheme, host, Port(port if port is not None else DEFAULT_PORTS[scheme]), at)
 
 
 def origin_text(origin: Origin) -> str:
     """The origin as a URL a person can paste: scheme://host[:port]/ - the port left out when it is the scheme's
-    default, an IPv6 host in brackets."""
+    default, an IPv6 host in brackets, and a home's paper as its path."""
     host = "[%s]" % origin.host if ":" in origin.host else origin.host
     port = "" if origin.port == DEFAULT_PORTS[origin.scheme] else ":%d" % origin.port
-    return "%s://%s%s/" % (origin.scheme, host, port)
+    paper = "p/%s/" % origin.paper if origin.paper else ""
+    return "%s://%s%s/%s" % (origin.scheme, host, port, paper)
 
 
 def document_path(text: object) -> DocumentPath | ClaimsMalformed:
@@ -168,13 +164,13 @@ def _label(entry: dict[str, object]) -> str | None:
 def _instance(entry: object) -> InstanceClaim:
     """One entry of `instances`: an object with a url (parse_origin), an optional label and a list of documents
     (document_path). Other names in it are ignored."""
-    if not _is_object(entry):
+    if not is_object(entry):
         raise _Invalid("an entry of instances is an object")
     origin = parse_origin(entry.get("url"))
     if isinstance(origin, ClaimsMalformed):
         raise _Invalid(origin.reason)
     items = entry.get("documents")
-    if not _is_list(items):
+    if not is_list(items):
         raise _Invalid("the documents of %s are a list" % origin_text(origin))
     paths: list[DocumentPath] = []
     for item in items:
@@ -197,10 +193,10 @@ def parse_claims(raw: bytes) -> DocumentClaims | ClaimsMalformed:
         if text.startswith("\ufeff"):
             raise _Invalid("it starts with a byte order mark")
         top = _loads(text, object_pairs_hook=_unique_object, parse_constant=_no_constant)
-        if not _is_object(top) or top.get("format") != CLAIMS_FORMAT:
+        if not is_object(top) or top.get("format") != CLAIMS_FORMAT:
             raise _Invalid('it is not an object with "format": "%s"' % CLAIMS_FORMAT)
         entries = top.get("instances")
-        if not _is_list(entries):
+        if not is_list(entries):
             raise _Invalid('"instances" is not a list')
         instances = tuple(_instance(entry) for entry in entries)
     except _Invalid as why:
@@ -259,7 +255,7 @@ def document_flags(options: object) -> DocumentFlags:
     builds = _attribute(options, "doc_build", None)
     return DocumentFlags(
         manuscript if isinstance(manuscript, str) else "",
-        tuple(d for d in docs if isinstance(d, str)) if _is_list(docs) else (),
+        tuple(d for d in docs if isinstance(d, str)) if is_list(docs) else (),
         main if isinstance(main, str) and main else None,
-        tuple(b for b in builds if isinstance(b, str)) if _is_list(builds) else (),
+        tuple(b for b in builds if isinstance(b, str)) if is_list(builds) else (),
     )

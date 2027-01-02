@@ -2,6 +2,7 @@
 // goes out behind an undo, and the page that sent it may be closed, or may get no answer, before anyone learns whether
 // it arrived. Its text stays in localStorage meanwhile, so that a page opened later can say what was not sent and give
 // it back. Only the browser it was written in has it, and only the login that wrote it is shown it.
+import { own } from '../platform/base.ts';
 import { DROPPED, META, findAnyPin } from '../app/state.ts';
 import { API_WAIT } from '../platform/api.ts';
 import { NOTICE_HOLD_MAX, NOTICE_MS } from '../platform/notices.ts';
@@ -28,6 +29,28 @@ const SENDING: Set<string> = new Set();
 // reply is recognised whatever became of its stored copy: another tab sent or dropped it, or the browser refuses storage.
 const KNOWN: Map<string, UnsentReply> = new Map();
 
+/** A reply to pin `id` between [보내기] and the end of its sending. `send` ends its undo and sends it at once. `sent`
+ * gives the pin's revision after the reply, or null where the server did not say that it took it. */
+interface WaitingReply {
+  readonly id: number;
+  readonly send: () => void;
+  readonly sent: Promise<number | null>;
+}
+// In the order in which they were written.
+const WAITING_REPLIES: Set<WaitingReply> = new Set();
+/**
+ * Send the replies to pin `id` that wait behind their undo, and wait for each one that is on its way: what this person
+ * does to the pin next comes after what they wrote. Answers the revision that `seen` has become by these replies. A
+ * change by someone else is not counted, so that a write based on the answer is still refused for it.
+ */
+async function sendWaitingReplies(id: number, seen: number): Promise<number> {
+  let revision = seen;
+  for (const reply of Array.from(WAITING_REPLIES).filter((waiting) => waiting.id === id)) {
+    reply.send();
+    if ((await reply.sent) === revision + 1) revision++;
+  }
+  return revision;
+}
 /** The stored value as an unsent reply, or null for anything else. */
 function unsentReply(stored: unknown): UnsentReply | null {
   if (!isRecord(stored)) return null;
@@ -44,7 +67,7 @@ function unsentReplies(): Map<string, UnsentReply> {
   if (UNSTORED) return new Map(UNSTORED);
   const replies = new Map<string, UnsentReply>();
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(UNSENT_KEY) || '{}');
+    const stored: unknown = JSON.parse(localStorage.getItem(own(UNSENT_KEY)) || '{}');
     for (const [key, value] of Object.entries(isRecord(stored) ? stored : {})) {
       const reply = unsentReply(value);
       if (reply && Date.now() - reply.at < UNSENT_DAYS * 86400000) replies.set(key, reply);
@@ -57,8 +80,8 @@ function changeUnsent(change: (replies: Map<string, UnsentReply>) => void) {
   const replies = unsentReplies();
   change(replies);
   try {
-    if (replies.size) localStorage.setItem(UNSENT_KEY, JSON.stringify(Object.fromEntries(replies)));
-    else localStorage.removeItem(UNSENT_KEY);
+    if (replies.size) localStorage.setItem(own(UNSENT_KEY), JSON.stringify(Object.fromEntries(replies)));
+    else localStorage.removeItem(own(UNSENT_KEY));
     UNSTORED = null;
   } catch (error) {
     UNSTORED = replies;
@@ -167,12 +190,14 @@ window.addEventListener('pagehide', () => {
   );
 });
 export {
+  WAITING_REPLIES,
   forgetReply,
   holdReply,
   keepReply,
   keptReply,
   releaseReply,
   replyArrived,
+  sendWaitingReplies,
   sentBefore,
   settledReplies,
   storedText,
@@ -180,4 +205,4 @@ export {
   unsentReplies,
   writerLogin,
 };
-export type { UnsentReply };
+export type { UnsentReply, WaitingReply };

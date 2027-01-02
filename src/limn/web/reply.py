@@ -1,17 +1,55 @@
 """A complete HTTP response and the shared JSON wire format."""
 
 import json
+import os
 import re
 import unicodedata
-from typing import NamedTuple
+from collections.abc import Iterator
+from pathlib import Path
+from typing import NamedTuple, final
 from urllib.parse import quote
+
+
+@final
+class FileBody:
+    """A response body that stays in its file and is read as it is sent, for a file too large to hold in memory once per
+    reader (a book's PDF). Opened at once, so that a file replaced or removed afterwards is still sent whole; OSError
+    when it cannot be opened. `stat` is that open file's, and len() its size then. Whoever sends or drops it closes it."""
+
+    def __init__(self, path: Path) -> None:
+        """Open the file at path."""
+        self._file = path.open("rb", buffering=0)
+        self.stat = os.fstat(self._file.fileno())
+
+    def __len__(self) -> int:
+        """The file's size when it was opened: the length the answer promises."""
+        return self.stat.st_size
+
+    def pieces(self, size: int) -> Iterator[bytes]:
+        """The bytes in order, `size` at a time. OSError when the file was cut short since it was opened: the length has
+        been promised by then, and the answer must break off rather than end early as if it were whole."""
+        left = len(self)
+        while left:
+            piece = self._file.read(min(size, left))
+            if not piece:
+                raise OSError("the file being sent was cut short")
+            left -= len(piece)
+            yield piece
+
+    def close(self) -> None:
+        """Close the file. More than once is allowed."""
+        self._file.close()
 
 
 class Reply(NamedTuple):
     """Status, body, Content-Type, optional Cache-Control, optional ETag (a quoted entity tag), optional
     Content-Disposition (a complete header value, e.g. attachment_disposition) and, for one of Limn's HTML pages, its
     Content-Security-Policy (limn.web.csp.page_policy; None sends limn.web.csp.FRAME_ONLY) for one response. A path
-    whose every response carries fixed policies registers them instead (limn.web.routes.PathPolicy)."""
+    whose every response carries fixed policies registers them instead (limn.web.routes.PathPolicy). compress lets the
+    handler pack the body for a client that takes gzip (limn.web.compression): only for text that is the same for
+    everyone, and with a weak ETag if any, since one tag then names both forms. A file is sent
+    in place of the body, which is empty then; it is never packed, and the handler closes it. once is for an answer that
+    fits only the request it is given to: it goes out as Vary: *, which no cache and no service worker may store."""
 
     code: int
     body: bytes
@@ -20,6 +58,9 @@ class Reply(NamedTuple):
     etag: str | None = None
     disposition: str | None = None
     csp: str | None = None
+    compress: bool = False
+    file: FileBody | None = None
+    once: bool = False
 
 
 def etag_matches(header: str | None, etag: str) -> bool:
@@ -34,9 +75,13 @@ def etag_matches(header: str | None, etag: str) -> bool:
     return any(tag.strip().removeprefix("W/") == want for tag in header.split(","))
 
 
+# The Content-Type of every JSON answer.
+JSON_TYPE = "application/json; charset=utf-8"
+
+
 def json_reply(obj: object, code: int = 200) -> Reply:
     """Encode a JSON response as UTF-8 while preserving non-ASCII characters."""
-    return Reply(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+    return Reply(code, json.dumps(obj, ensure_ascii=False).encode(), JSON_TYPE)
 
 
 # Characters no file system takes in a name (Windows' set, the strictest, plus controls), and the device names Windows

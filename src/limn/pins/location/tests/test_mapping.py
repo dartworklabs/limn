@@ -1,20 +1,29 @@
 """The pure box math behind a pin's mark: the PDF boxes SyncTeX gives for a range's lines, filtered, padded, merged
-(mapping.line_boxes, range_pad, merge_boxes), and a range of today's file read back in the file a build read
-(mapping.built_range, and built_ranges for many ranges of one file), and whether a stored range is still its pin's
-text at all (mapping.anchor_stands) - the gate a stored pin's mark passes before any box is asked for.
+(mark_boxes.line_boxes, range_pad, merge_boxes), and a range of today's file read back in the file a build read
+(mark_boxes.built_range, and built_ranges for many ranges of one file), and whether a stored range is still its pin's
+text at all (line_anchors.anchor_stands) - the gate a stored pin's mark passes before any box is asked for.
 
 Run: uv run pytest -q src/limn/pins/location/tests/test_mapping.py
 """
 
-from limn.pins.location.mapping import (
+import time
+from dataclasses import replace
+
+from limn.pins.location.drag_edges import said_once, whole_blocks
+from limn.pins.location.line_anchors import anchor_stands
+from limn.pins.location.mark_boxes import (
     BOX_LIMIT,
-    anchor_stands,
     built_range,
     built_ranges,
     line_boxes,
     merge_boxes,
+    page_pad,
     range_pad,
 )
+from limn.pins.location.range_choice import known_range, trace_range
+from limn.pins.location.tex_blocks import end_document_at, expand_block, rung_ladder
+from limn.pins.location.tex_lines import strip_comment
+from limn.pins.location.tex_macros import NO_CALLS
 
 PAGE_W, PAGE_H = 595.28, 841.89
 
@@ -119,9 +128,33 @@ def test_range_pad_follows_large_text():
     assert range_pad(rows) == 0.50
 
 
+def test_page_pad_is_at_most_half_the_pages_blank_and_never_more_than_the_ranges():
+    """Tight lines narrow a lone line's share; loose ones leave the range's own padding; an unknown page changes none."""
+    assert page_pad(1.55, 1.31) == 0.65
+    assert page_pad(1.55, 14.69) == 1.55
+    assert page_pad(1.55, 0.0) == 0.0
+    assert page_pad(1.55, None) == 1.55
+
+
+def test_merge_boxes_joins_by_the_ranges_blank_and_grows_by_the_pages():
+    """A loosely spaced passage on a tightly set page stays one block, and grows only as far as the page allows."""
+    rows = [(1, 72.0, 100.0 + 21.52 * i, 228.6, 8.86) for i in range(3)]
+    assert merge_boxes(rows, 6.33, PAGE_W, PAGE_H, 8, grow=0.5) == [(1, 71.5, 99.5, 229.6, 52.9)]
+
+
 def test_merge_boxes_joins_a_loosely_spaced_paragraph_into_one_piece():
     rows = [(1, 72.0, 100.0 + 21.52 * i, 228.6, 8.86) for i in range(10)]
     assert len(merge_boxes(rows, 6.33, PAGE_W, PAGE_H, 8)) == 1
+
+
+def test_merge_boxes_takes_a_box_that_is_answered_many_times_for_one():
+    """`synctex view` answers a display's last line with the box of each of its rows once for each node in it: thousands of
+    boxes for a page of formulas, which a join of every two of them turned into seconds."""
+    rows = [(1, 72.0, 100.0 + 12.0 * i, 228.6, 8.86) for i in range(40)]
+    began = time.process_time()
+    merged = merge_boxes(rows * 150, 1.55, PAGE_W, PAGE_H, 8)
+    assert time.process_time() - began < 1.0
+    assert merged == merge_boxes(rows, 1.55, PAGE_W, PAGE_H, 8)
 
 
 def test_merge_boxes_joins_one_column_and_keeps_two():
@@ -175,6 +208,12 @@ def test_built_range_is_none_when_a_line_of_the_range_is_gone():
     assert built_range(["a", "b", "c"], ["a", "B", "c"], 1, 3) is None
 
 
+def test_built_range_is_none_when_a_line_was_taken_out_of_the_range():
+    """Its lines are next to one another today, but not in the build, whose box would show the line that went as well."""
+    assert built_range(["a", "b", "c", "d"], ["a", "c", "d"], 1, 2) is None
+    assert built_range(["a", "b", "c", "d"], ["a", "c", "d"], 2, 3) == (3, 4)
+
+
 def test_built_range_is_none_when_a_line_was_added_inside_the_range():
     # the range's lines pair, but not next to one another in the build
     assert built_range(["a", "b"], ["a", "new", "b"], 1, 3) is None
@@ -184,7 +223,7 @@ def test_built_ranges_answers_built_range_for_every_range_of_one_file():
     """The bound form reads the line diff once and must answer range for range what the plain one does. A pin listing
     asks one range per pin of the file, and the diff does not depend on the range, so reading it per pin walks the
     whole file once per pin - and what a listing keys a kept answer by is this answer
-    (limn.builds.artifacts.RangeBoxCache)."""
+    (limn.builds.mark_store.RangeBoxCache)."""
     built = ["a", "b", "c", "d", "e"]
     now = ["x", "a", "b", "C", "d", "e"]  # one line added at the top and one edited inside
     ask = built_ranges(built, now)
@@ -274,16 +313,286 @@ def test_anchor_does_not_stand_without_a_usable_anchor():
 
 
 def test_anchor_does_not_stand_on_lines_outside_the_file():
-    """A stored range past the end of a file that shrank, or one starting before line 1, names no line to compare."""
+    """A stored range past the end of a file that shrank, or one starting before line 1, names no line to compare: the
+    line right after the last is none, and line 0 is not the last. An empty anchor line stands on no blank line."""
+    short = ["Voles.", "", "Amber."]
+    amber, empty = {"head": "Amber.", "tail": "Amber."}, {"head": "", "tail": "Amber."}
+    assert anchor_stands(amber, 3, 3, short)
+    assert not any(anchor_stands(amber, lo, hi, short) for lo, hi in ((0, 3), (4, 3), (3, 4)))
+    assert not anchor_stands(empty, 2, 3, short)
     assert not anchor_stands(ALPHA, 2, 9, STAND)
     assert not anchor_stands(dict(ALPHA, head_off=0), 0, 4, ["Alpha head sentence starts here."] + STAND)
 
 
-def test_typst_mark_joins_wrapped_rows_and_keeps_columns_in_page_order():
+def test_line_map_mark_joins_wrapped_rows_and_keeps_columns_in_page_order():
     """A long left paragraph and the top of the right column appear as two blocks, the higher one first."""
-    from limn.pins.location.mapping import typst_mark
+    from limn.pins.location.mark_boxes import line_map_mark
 
     rows = [(1, (0.1, 0.2 + i * 0.03, 0.3, 0.02)) for i in range(12)]
     rows.append((1, (0.6, 0.1, 0.3, 0.02)))
-    assert typst_mark(rows) == ((1, (0.6, 0.1, 0.3, 0.02)), (1, (0.1, 0.2, 0.3, 0.35)))
-    assert not typst_mark([(i + 1, rows[0][1]) for i in range(BOX_LIMIT + 1)])
+    assert line_map_mark(rows) == ((1, (0.6, 0.1, 0.3, 0.02)), (1, (0.1, 0.2, 0.3, 0.35)))
+    assert not line_map_mark([(i + 1, rows[0][1]) for i in range(BOX_LIMIT + 1)])
+
+
+def test_an_end_in_a_comment_does_not_close_the_table_around_a_drag():
+    """A \\end{table} or a \\begin{table} noted in a comment above or below the dragged row ends and opens nothing: the
+    drag is still answered with its table."""
+    for note in (r"% \end{table}", r"Pump & 3 \\ % \end{table}", r"% \begin{table}"):
+        for at in (2, 3):
+            lines = [r"\begin{table}", r"\begin{tabular}{ll}", r"Valve & 4 \\", r"\end{tabular}", r"\end{table}"]
+            lines.insert(at, note)
+            row = lines.index(r"Valve & 4 \\") + 1
+            assert expand_block([*lines, "", "Text."], row, row, ("table",)) == (1, 6, "float"), (note, at)
+
+
+def split_of(weights, lines, synctex):
+    """The two places trace_range names for a drag that SyncTeX puts on one line, or None."""
+    traced = trace_range(weights, lines, (synctex, synctex), ("table",))
+    assert traced is not None
+    return traced.split
+
+
+def test_synctex_answer_is_unsure_when_its_line_lacks_a_word_printed_in_capitals():
+    """The page prints a heading in capitals that the source writes otherwise, so the rest of its words decide, and
+    another line may hold them as well. A lower-case word missing from the line says nothing of the kind, nor does a
+    word in capitals that the line holds."""
+    lines = ["Voles live here.", "", "Voles sleep here."]
+    assert split_of([("Voles", 9.0), ("AMBER", 1.0)], lines, 1) == (1, 3)
+    assert split_of([("Voles", 9.0), ("amber", 1.0)], lines, 1) is None
+    assert split_of([("VOLES", 1.0)], ["VOLES live here.", "", "VOLES sleep here."], 1) is None
+
+
+def test_the_words_said_again_in_the_answers_own_paragraph_are_no_second_place():
+    """The answer is the paragraph, so only a line outside it can be another place."""
+    twice = ["Amber Voles sleep.", "Nothing more.", "Amber Voles eat.", "", "Something else."]
+    assert split_of([("Amber", 1.0), ("Voles", 1.0)], twice, 5) is None
+    apart = [twice[0], "", *twice[2:]]
+    assert split_of([("Amber", 1.0), ("Voles", 1.0)], apart, 5) == (3, 1)
+
+
+def test_an_answer_leans_on_a_macro_only_when_its_own_words_say_less():
+    """by_macro asks the caller to look for the words around: needless where the line writes the dragged words too."""
+    calls = replace(NO_CALLS, prose={1: "Heron Marsh"})
+    for line, leans in ((r"The \plant{} started.", True), (r"The \plant{} at Heron Marsh started.", False)):
+        traced = trace_range([("Heron", 1.0), ("Marsh", 1.0)], [line], (1, 1), ("table",), called=calls)
+        assert traced is not None
+        assert (traced.score, traced.by_macro) == (1.0, leans), line
+
+
+def test_only_a_figure_a_table_or_an_algorithm_is_a_float():
+    """Another environment that --float-envs names is taken whole as well, but its kind is a block."""
+    for name, kind in (("figure", "float"), ("table*", "float"), ("algorithm", "float"), ("lemma", "block")):
+        lines = [rf"\begin{{{name}}}", "Voles.", rf"\end{{{name}}}"]
+        envs = ("figure", "table", "algorithm", "lemma")
+        assert expand_block(lines, 2, 2, envs) == (1, 3, kind), name
+
+
+def test_the_three_innermost_environments_are_rungs_named_from_the_inside():
+    """The ladder names the environments around a line innermost first, up to three, and says which are the outer ones.
+    One that holds nothing but the next inner one is that one's rung, under the outer name."""
+    names = ("figure", "center", "minipage", "quote")
+    opened = [line for name in names for line in (rf"\begin{{{name}}}", "x")]
+    closed = [line for name in reversed(names) for line in ("x", rf"\end{{{name}}}")]
+    levels, _default, _kind = rung_ladder([*opened, "", "Voles.", "", *closed], 10, 10, ("table",))
+    assert [(rung["level"], rung["lo"], rung["hi"], rung["label"]) for rung in levels] == [
+        ("para", 10, 10, "문단"),
+        ("env", 7, 13, "환경 quote"),
+        ("env2", 5, 15, "환경 minipage (바깥)"),
+        ("env3", 3, 17, "환경 center (바깥 2)"),
+    ]
+    wrapped = [r"\begin{minipage}", r"\begin{tabular}{l}", "Voles", r"\end{tabular}", r"\end{minipage}"]
+    levels, _default, _kind = rung_ladder(wrapped, 3, 3, ("table",))
+    assert [(rung["lo"], rung["hi"], rung["label"]) for rung in levels[1:]] == [(1, 5, "환경 minipage")]
+    levels, _default, _kind = rung_ladder([*wrapped[:4], "A note.", wrapped[4]], 3, 3, ("table",))
+    assert [(rung["lo"], rung["hi"]) for rung in levels[1:]] == [(2, 4), (1, 6)]
+
+
+def test_a_float_around_another_of_its_name_ends_at_its_own_end():
+    """An environment opened again inside itself ends first: the outer one's range goes on to the outer \\end."""
+    begin, end = r"\begin{table}", r"\end{table}"
+    assert expand_block([begin, begin, "Valve", end, begin, end, "Pump", end, end], 1, 1, ("table",)) == (1, 8, "float")
+
+
+def test_an_end_of_the_document_counts_where_it_is_code():
+    """An \\end{document} shown by \\verb, in a comment or after a doubled backslash ends nothing, and one after any of
+    these on its line does, unless the comment or a \\verb that never closes holds it."""
+    end = r"\end{document}"
+    for before in (
+        "",
+        "Voles. ",
+        r"\% ",
+        r"\end{table}",
+        r"\begin{document}",
+        r"\verb|%| ",
+        r"\verb||",
+        r"\verbatimx ",
+        r"\verb*|%|",
+        r"\verb|\end{document}|",
+    ):
+        assert end_document_at(before + end + " % done") == len(before), before
+    for line in (
+        "% " + end,
+        "\\" + end,
+        rf"\verb|{end}|",
+        rf"\verb*x{end}x",
+        rf"\verb|{end}",
+        r"\verb",
+        r"\verb*",
+        r"\end{table}",
+        rf"\verbatimx|%|{end}",
+    ):
+        assert end_document_at(line) == -1, line
+
+
+def test_a_run_in_heading_wins_a_tie_only_over_a_body_with_fewer_of_the_words():
+    """TeX sets a \\paragraph's heading in the line SyncTeX names by its body, so words of the heading alone are the
+    heading's. When the body holds as many of them, SyncTeX's answer stands, and so it does below a heading of its own
+    line or beside a heading that does not end right above it."""
+    weights = [("Amber", 1.0), ("Voles", 1.0)]
+    for lines, synctex, line in (
+        ((r"\paragraph{Amber Voles}", "They live here."), 2, 1),
+        (("Before.", "", r"\subparagraph{Amber Voles}", "They live here."), 4, 3),
+        ((r"\paragraph{Amber Voles}", "Amber Voles live here."), 2, 2),
+        ((r"\paragraph{Amber}", "Voles live here."), 2, 2),
+        ((r"\section{Amber Voles}", "They live here."), 2, 2),
+    ):
+        traced = trace_range(weights, lines, (synctex, synctex), ("table",))
+        assert traced is not None
+        assert traced.raw_lo == line, lines
+
+
+def test_a_comment_after_a_row_end_is_no_text_of_the_row():
+    """\\\\ ends a table's row, so the % after it starts a comment: only a % after an odd number of backslashes is
+    printed. An \\\\end noted there ends no table, so a drag on the row below is answered with the table around it."""
+    for line, code in (
+        (r"Pump & 3 \\% the heated floor", r"Pump & 3 \\"),
+        (r"Pump & 3 \\[2pt] % old", r"Pump & 3 \\[2pt] "),
+        (r"heated by 3\% of it", r"heated by 3\% of it"),
+        (r"heated \\\% of it % note", r"heated \\\% of it "),
+        (r"% \\% all of it", ""),
+        ("no comment", "no comment"),
+    ):
+        assert strip_comment(line) == code, line
+    table = (r"\begin{table}", r"\begin{tabular}{ll}", r"Pump & 3 \\% \end{table}", r"Valve & 4 \\")
+    lines = [*table, r"\end{tabular}", r"\end{table}", "", *["Another line of text."] * 8]
+    traced = trace_range([("valve", 0.25)], lines, (4, 4), ("table",))
+    assert traced is not None
+    assert (traced.default_level[:3], traced.lo, traced.hi) == ("env", 1, 6)
+
+
+ENVS = ("figure", "table", "equation")
+# A front matter and a first section without a blank line, as the classes' own templates write them.
+FRONT = (
+    r"\documentclass{article}",  # 1
+    r"\begin{document}",  # 2
+    r"\title{Velvet Ibex",  # 3
+    r"  on the Moor}",  # 4
+    r"\author[a]{Amber Vole\thanks{Heron Institute}}",  # 5
+    r"\affiliation{Marten College} \email{alice@example.com}",  # 6
+    r"\begin{abstract}",  # 7
+    r"\emph{Cinnamon} otters swim",  # 8
+    r"in cold water.",  # 9
+    r"\end{abstract}",  # 10
+    r"\maketitle",  # 11
+    r"\appendix",  # 12
+    r"\section{Cobalt Gecko}",  # 13
+    r"\label{sec:gecko}",  # 14
+    r"\emph{Ochre} badgers dig",  # 15
+    r"\textbf{deep burrows.}",  # 16
+    r"\paragraph{Sable Finch}",  # 17
+    r"sings at dawn.",  # 18
+    r"\end{document}",  # 19
+)
+
+
+def test_a_command_of_the_front_matter_is_a_paragraph_of_its_own():
+    """A drag on the title, an author or an affiliation is answered with that command and its arguments, not with every
+    line down to \\maketitle, though no blank line parts them; two of them dragged are answered with both. The abstract
+    stays one paragraph though a line of it begins with a command, and the line of \\maketitle, which SyncTeX names for
+    all of them, keeps the paragraph around it."""
+    for raw, para in (
+        ((3, 3), (3, 4)),
+        ((4, 4), (3, 4)),
+        ((5, 5), (5, 5)),
+        ((6, 6), (6, 6)),
+        ((4, 5), (3, 5)),
+        ((8, 8), (8, 9)),
+        ((11, 11), (3, 12)),
+    ):
+        _levels, default, kind = rung_ladder(FRONT, *raw, ENVS)
+        assert (default["lo"], default["hi"], kind) == (*para, "paragraph"), raw
+
+
+def test_a_heading_is_a_paragraph_of_its_own():
+    """A drag on a heading is answered with the heading and its label, not with the text right below or the command right
+    above. A drag that goes on into the text holds both and nothing above, and a \\paragraph is set in one line with its text."""
+    for raw, para in (((13, 13), (13, 14)), ((14, 14), (13, 14)), ((13, 15), (13, 16)), ((17, 17), (17, 18))):
+        _levels, default, _kind = rung_ladder(FRONT, *raw, ENVS)
+        assert (default["lo"], default["hi"]) == para, raw
+
+
+def test_a_word_of_a_block_tex_reads_whole_is_on_the_line_that_writes_it():
+    """TeX sets a title at \\maketitle and a beamer frame at its \\end, and SyncTeX names that line for each of their
+    words. Every word of the block tells its line, too short or too common to weigh as it may be, and a word on two of
+    its lines tells none."""
+    assert whole_blocks(FRONT, 11) == [(1, 11)]
+    assert whole_blocks(FRONT, 9) == whole_blocks(FRONT, 10) == []
+    for text, at in (
+        ("the", (4, 4)),
+        ("Moor", (4, 4)),
+        ("Velvet Ibex on th", (3, 4)),
+        ("AMBER VOLE", (5, 5)),
+        ("Marten College", (6, 6)),
+        ("otters", (8, 8)),
+        ("in", (9, 9)),
+        ("In", None),
+        ("Heron Marten", None),
+        ("", None),
+    ):
+        assert said_once(FRONT, whole_blocks(FRONT, 11), text) == at, text
+    frame = [r"\title[Ibex]{Velvet Ibex}", r"\begin{frame}{Ibex}", r"\titlepage", "Two owls, two", r"\end{frame}"]
+    assert whole_blocks(frame, 5) == [(2, 5), (1, 5)]
+    assert said_once(frame, whole_blocks(frame, 5), "owls") == (4, 4)
+    assert said_once(frame, whole_blocks(frame, 5), "Velvet") == (1, 1)
+    assert said_once(frame, whole_blocks(frame, 5), "two") == (4, 4)
+    assert said_once([*frame[:4], "two", frame[4]], [(2, 6)], "two") is None
+
+
+def test_names_set_side_by_side_are_on_the_lines_of_all_their_commands():
+    """A class sets the authors in one row with marks and an "and" between them, which no line of the source writes: the
+    names are found one by one, and the answer goes from the first to the last. Fewer than most of the words found place
+    nothing."""
+    lines = (
+        r"\title{Ibex}",
+        r"\author{Amber Vole}",
+        r"\affiliation{Marten College}",
+        r"\author{Bram Heron}",
+        r"\maketitle",
+    )
+    assert said_once(lines, [(1, 5)], "Amber Vole 1 and Bram Heron 2") == (2, 4)
+    assert said_once(lines, [(1, 5)], "Amber Vole met the other two of them") is None
+
+
+def test_a_run_of_the_drags_words_is_followed_as_far_as_the_block_writes_it():
+    """ "stone marten" stands on two lines and tells no place; with the word behind it, it stands on one."""
+    lines = (r"\author{stone marten}", r"\author{stone marten hall}", r"\maketitle")
+    assert said_once(lines, [(1, 3)], "1 stone marten hall 2") == (2, 2)
+
+
+PARAGRAPHS = ["Heat is lost.", "", "The wall is warm.", "", "The roof is cold."]
+
+
+def test_a_range_that_leaves_words_of_another_file_out_is_a_weak_match():
+    """The rows of the ladder say how much of the box they hold as before, but the match is not said to hold all of it."""
+    traced = known_range(PARAGRAPHS, 3, 3, (), lambda lo, hi: 1.0, is_part=True)
+    assert (traced.lo, traced.hi, traced.weak, traced.split, traced.score) == (3, 3, True, None, 0.99)
+    traced = known_range(PARAGRAPHS, 3, 3, (), lambda lo, hi: 0.6, is_part=True)
+    assert (traced.weak, traced.score) == (True, 0.6)
+
+
+def test_a_range_beside_which_another_line_is_named_warns_of_that_line_alone():
+    """One warning a pin: the line of this file, which the reader can go and look at."""
+    traced = known_range(PARAGRAPHS, 3, 3, (), lambda lo, hi: 0.6, 5, is_part=True)
+    assert (traced.weak, traced.split) == (False, (3, 5))
+    traced = known_range(PARAGRAPHS, 3, 3, (), lambda lo, hi: 1.0)
+    assert (traced.weak, traced.split, traced.score) == (False, None, 1.0)

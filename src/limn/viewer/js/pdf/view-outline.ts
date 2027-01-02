@@ -1,18 +1,22 @@
 // ------------------------------------------------ The outline: reading it, the section strip, picks and the filter
 import { BAND, DOC, META, REDUCED_MOTION_QUERY, imeKey, isFigureKind, scrollMotion } from '../app/state.ts';
 import { html, setHtml } from '../platform/markup.ts';
+import { searchFold } from '../platform/text-fold.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import { refitFilteredSheet } from '../documents/flow-switch.ts';
 import { drawPos } from '../documents/view-tabs.ts';
-import { $, eventElement, findAll } from '../platform/dom.ts';
+import { $, SCROLL_KEYS, eventElement, findAll } from '../platform/dom.ts';
 import { LAYOUT_BAND } from '../app/rules-tables.ts';
-import { isMarkdownDoc, docInfo } from '../documents/state.ts';
-import { topAnchor } from '../layout/flow.ts';
+import { isMarkdownDoc, noPdfYet, docInfo } from '../documents/state.ts';
+import { readingSpot } from '../layout/flow.ts';
 import { arrivalWatch, glideTo } from '../layout/flow-scroll.ts';
+import { viewportPoint } from './rules-geometry.ts';
 import { pageChanges, pageMarkdown } from './state-seams.ts';
-import { arrivePage, jumpOnItsWay, OUTLINE_PICK_GAP, spotTop, readingDepth } from './view-page-jump.ts';
+import { setPageHeadings } from './view-page-text.ts';
+import { arrivePage, jumpOnItsWay, OUTLINE_PICK_GAP, spotTop } from './view-page-jump.ts';
 // One row of the outline: a PDF outline item (loadOutline, its number and page label from mergeOutlineLabels) or a
-// Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top).
+// Markdown heading (markdown/view-outline.ts drawOutline). up is the index of the entry it sits under (-1 at the top);
+// anchor the name of the place a PDF's item leads to, when it has one.
 type OutlineEntry = {
   title: string;
   page: number;
@@ -20,6 +24,7 @@ type OutlineEntry = {
   up: number;
   frac: number;
   x?: number | null;
+  anchor?: string;
   number?: string;
   pageLabel?: string;
 };
@@ -50,6 +55,7 @@ function applyPdfOutline(entries: OutlineEntry[], cut: number, docName: string |
   OUTLINE_SELECTED = -1;
   OUTLINE_ACTIVE_PAGE = 0;
   OUTLINE_PINNED = null;
+  setPageHeadings(entries);
   renderOutline();
   updateSectionStrip();
 }
@@ -69,6 +75,7 @@ function outlineForget() {
   OUTLINE_MARKED = -1;
   OUTLINE_SNAP = true;
   OUTLINE_AIM = null;
+  setPageHeadings([]);
   // The sheet's outline rows are the old document's.
   $('#ns-outline').hidden = true;
 }
@@ -76,39 +83,77 @@ function outlineForget() {
 function outlineOnScreen() {
   return OUTLINE_DOC === DOC && OUTLINE_BUILD === ((META && META.pages_build) || '');
 }
-// The entries with their LaTeX numbers and printed page labels (/api/outline-labels): each entry takes the first label,
-// after the last one matched, with the same normalised title - on the entry's page where the label names a numeric
-// page, and, once a top-level section's title matches, of the sectioning level the entry's depth is.
+// Ends the note that the PDF's outline is being read (written as a document comes on screen, documents/flow-switch.ts
+// showDoc) when nothing will read it: there is no PDF yet, or it could not be opened or drawn. An outline that was read,
+// or the one an earlier build left standing, stays.
+function outlineUnread() {
+  if (!META || isMarkdownDoc()) return;
+  const missing = noPdfYet();
+  if (!missing && (OUTLINE_ENTRIES.length || outlineOnScreen())) return;
+  const box = $('#outline-items');
+  box.className = 'outline-empty';
+  box.textContent = missing ? '아직 PDF가 없습니다.' : '이 PDF의 목차를 읽지 못했습니다.';
+}
+// A title as the outline compares titles: NFKC, one space for each run of them, lower case.
+function outlineTitleKey(text: string) {
+  return String(text || '')
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+// Whether the title of an entry says the number of its label itself, at its start ('2. Methods') or in what stands
+// before the heading's own words ('Appendix A. Proofs'): the row does not say it a second time. The number may be of
+// several words ('第 1 章', '附录 A', or '5 . 1', which a bookmark says without its spaces).
+function outlineTitleNumbered(title: string, label: OutlineLabel) {
+  const own = outlineTitleKey(label.title),
+    bare = (word: string) => word.replace(/[.:)]+$/, ''),
+    number = bare(outlineTitleKey(label.number));
+  if (!number || title === own) return false;
+  if (!own || !title.endsWith(own)) return bare(title.split(' ')[0]) === number || title.startsWith(number + ' ');
+  const before = title.slice(0, -own.length),
+    joined = (text: string) => bare(text.replace(/ /g, ''));
+  return before.split(' ').map(bare).includes(number) || joined(before) === joined(number);
+}
+// The entries with their LaTeX numbers and printed page labels (/api/outline-labels). An entry that names its place
+// (anchor, hyperref's name of the heading) takes the label LaTeX wrote with that anchor: of several, the first unused
+// one with its title, else the first unused one. The printed page is not compared: a book's page 3 is not the PDF's
+// third. Any other entry takes the first label, after the last one matched, with the same normalised title - on the
+// entry's page where the label names a numeric page, and, once a top-level section's title matches, of the sectioning
+// level the entry's depth is. A number the title says already is left out (outlineTitleNumbered).
 function mergeOutlineLabels(entries: OutlineEntry[], labels: OutlineLabel[]) {
-  const normalize = (text: string) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
   const levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
-  const depthGuard = labels.some(
-    (label) =>
-      label.level === 'section' &&
-      entries.some((entry) => entry.depth === 0 && normalize(entry.title) === normalize(label.title)),
-  );
+  const top = new Set(entries.filter((entry) => entry.depth === 0).map((entry) => outlineTitleKey(entry.title)));
+  const keys = labels.map((label) => outlineTitleKey(label.title));
+  const depthGuard = labels.some((label, index) => label.level === 'section' && top.has(keys[index]));
+  const anchored = new Map<string, number[]>();
+  labels.forEach((label, index) => {
+    if (label.anchor) anchored.set(label.anchor, (anchored.get(label.anchor) || []).concat(index));
+  });
   let cursor = 0;
   return entries.map((entry) => {
-    const title = normalize(entry.title);
-    let matched: OutlineLabel | null = null;
-    if (title)
+    const title = outlineTitleKey(entry.title),
+      there = (entry.anchor && anchored.get(entry.anchor)) || [];
+    let found = there.find((index) => keys[index] === title) ?? there[0] ?? -1;
+    if (found >= 0) {
+      there.splice(there.indexOf(found), 1);
+      cursor = Math.max(cursor, found + 1);
+    } else if (title)
       for (let i = cursor; i < labels.length; i++) {
         const label = labels[i];
-        if (normalize(label.title) !== title) continue;
+        if (keys[i] !== title) continue;
         if (/^\d+$/.test(String(label.page || '')) && Number(label.page) !== entry.page) continue;
         if (depthGuard && levels.includes(label.level) && levels.indexOf(label.level) !== entry.depth) continue;
-        matched = label;
+        found = i;
         cursor = i + 1;
         break;
       }
+    const matched = found >= 0 ? labels[found] : null,
+      page = matched ? String(matched.page || '') : '';
     return Object.assign({}, entry, {
-      number: matched ? String(matched.number || '') : '',
-      pageLabel: matched ? String(matched.page || '') : '',
+      number: matched && !outlineTitleNumbered(title, matched) ? String(matched.number || '') : '',
+      // The label of a title the server could not read has its page as LaTeX wrote it.
+      pageLabel: /[\\{}]/.test(page) ? '' : page,
     });
   });
 }
@@ -124,6 +169,23 @@ function renderOutline() {
   outlineList($('#ns-outline-items'), $('#ns-outline-search').value);
   $('#ns-outline').hidden = !(OUTLINE_ENTRIES.length || OUTLINE_CUT);
 }
+// The indices of the entries whose number and title have the query in them (all for ''), both as the finds compare text
+// (searchFold): a title is found however its letters are composed, and whichever quotes, dashes, widths and spaces it or
+// the query has. query is folded and trimmed. The folded titles are remembered for the entries they came from.
+let OUTLINE_FOLDED: { for: object[] | null; texts: string[] } = { for: null, texts: [] };
+function outlineFound(entries: OutlineEntry[], query: string) {
+  if (!query) return entries.map((entry, index) => index);
+  if (OUTLINE_FOLDED.for !== entries)
+    OUTLINE_FOLDED = {
+      for: entries,
+      texts: entries.map((entry) => searchFold((entry.number || '') + ' ' + entry.title).t),
+    };
+  const rows: number[] = [];
+  OUTLINE_FOLDED.texts.forEach((text, index) => {
+    if (text.includes(query)) rows.push(index);
+  });
+  return rows;
+}
 /** Draws one filtered outline with bare printed-page labels and the current section marked, and - when the PDF has more
  * entries than were read (OUTLINE_CUT) - the note on the unread ones as its last line, under a filter's results too
  * (outlineCutNote). Under a filter an entry whose name another entry has under another group says its group first
@@ -134,9 +196,7 @@ function renderOutline() {
  * label (L7) is not read either - its row is described as the source line instead ('원문 7번째 줄').
  */
 function outlineList(box: HTMLElement, filterText: string) {
-  const query = String(filterText || '')
-    .trim()
-    .toLowerCase();
+  const query = searchFold(filterText || '').t.trim();
   if (!OUTLINE_ENTRIES.length) {
     // All of what it has was left unread (destinationless ancestors, entries below the depth limit): say that.
     box.className = 'outline-empty';
@@ -148,10 +208,7 @@ function outlineList(box: HTMLElement, filterText: string) {
         : '이 PDF에는 이동할 수 있는 목차가 없습니다.';
     return;
   }
-  const rows: number[] = [];
-  OUTLINE_ENTRIES.forEach((entry, index) => {
-    if (!query || (entry.number + ' ' + entry.title).toLowerCase().includes(query)) rows.push(index);
-  });
+  const rows = outlineFound(OUTLINE_ENTRIES, query);
   const note = outlineCutNote(!!query);
   if (!rows.length) {
     box.className = 'outline-empty';
@@ -188,17 +245,11 @@ function outlineGroupName(entry: OutlineEntry) {
 let OUTLINE_GROUPED: { for: object[] | null; set: Set<number> } = { for: null, set: new Set() };
 function outlineGrouped(entries: OutlineEntry[]) {
   if (OUTLINE_GROUPED.for === entries) return OUTLINE_GROUPED.set;
-  const normalize = (text: string) =>
-    String(text || '')
-      .normalize('NFKC')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase(); // as mergeOutlineLabels reads a title
   const under = new Map<string, number>(),
     several = new Set<string>(),
     set: Set<number> = new Set();
   entries.forEach((entry) => {
-    const key = normalize((entry.number || '') + ' ' + entry.title),
+    const key = outlineTitleKey((entry.number || '') + ' ' + entry.title),
       up = typeof entry.up === 'number' ? entry.up : -1;
     if (!under.has(key)) under.set(key, up);
     else if (under.get(key) !== up) several.add(key);
@@ -207,7 +258,7 @@ function outlineGrouped(entries: OutlineEntry[]) {
     if (
       typeof entry.up === 'number' &&
       entry.up >= 0 &&
-      several.has(normalize((entry.number || '') + ' ' + entry.title))
+      several.has(outlineTitleKey((entry.number || '') + ' ' + entry.title))
     )
       set.add(index);
   });
@@ -422,12 +473,19 @@ function outlineFollowLater() {
 function outlineCatchUp() {
   if (OUTLINE_FOLLOW_DUE) outlineFollow();
 }
-// Where a PDF outline destination sits on its page, as a fraction from the top (0 = top). An XYZ destination carries
-// the top edge in PDF points from the bottom; anything else (Fit, no top) counts as the top of the page.
-function destinationFraction(destination: PdfDestination, pageHeight: number) {
+// The top edge of an XYZ destination in PDF points from the bottom, or null: anything else (Fit, no top) counts as the
+// top of its page.
+function destinationTop(destination: PdfDestination) {
   const top = Array.isArray(destination) && destination[1] && destination[1].name === 'XYZ' ? destination[3] : null;
-  if (typeof top !== 'number' || !(pageHeight > 0)) return 0;
-  return Math.min(1, Math.max(0, 1 - top / pageHeight));
+  return typeof top === 'number' ? top : null;
+}
+// Where a PDF outline destination sits on its page as shown, as a fraction from the top (0 = top). view is the page's
+// viewport: a point is measured from the PDF's origin, which a cropped page does not show and a turned one has elsewhere.
+function destinationFraction(destination: PdfDestination, view: PdfViewport | null) {
+  const top = destinationTop(destination);
+  if (top === null || !view) return 0;
+  const [, at] = viewportPoint(view, destinationLeft(destination) ?? 0, top);
+  return Number.isFinite(at) ? Math.min(1, Math.max(0, at)) : 0;
 }
 // The left edge of an XYZ destination in PDF points, or null (Fit, no left): two headings at the same height in a
 // page's two columns are two spots, not one.
@@ -540,7 +598,9 @@ function outlineIndexAt(entries: OutlineEntry[], page: number, frac: number) {
   return -1;
 }
 // An entry picked in the outline: it wins on its page from when the scroll it starts gets there until the reader leaves
-// that page (`reached`); on the way there the strip follows the reading line. A pick whose scroll ends anywhere else is
+// that page (`reached`); on the way there the strip follows the reading line. A jump on its way is no leaving: a pick of
+// the page being read has reached it at once, and the glide of the pick just before it, not yet out of that page, still
+// carries the pages past it and back (Firefox turns a glide around slowly). A pick whose scroll ends anywhere else is
 // let go before it is reached, so that a later visit to its page by hand shows that page's own entry: when the reader
 // takes over (a wheel, a touch, a press on the pages or the scroll bar, a scrolling key), when the window changes size,
 // when another pick replaces it, and when the pages have come to rest short of its page (outlinePickRest).
@@ -621,15 +681,14 @@ function updateSectionStrip() {
     pageMarkdown().updateStrip();
     return;
   }
-  const pdfArea = $('#left'),
-    anchor = topAnchor(readingDepth(pdfArea)),
-    page = anchor ? anchor.page : 1,
-    frac = anchor ? anchor.frac : 0;
+  const spot = readingSpot(),
+    page = spot ? spot.page : 1,
+    frac = spot ? spot.frac : 0;
   const pin = OUTLINE_PINNED;
   if (pin && pin.page === page) {
     pin.reached = true;
     clearTimeout(OUTLINE_PICK_WAIT);
-  } else if (pin && pin.reached) OUTLINE_PINNED = null;
+  } else if (pin && pin.reached && !jumpOnItsWay()) OUTLINE_PINNED = null;
   const selected =
     OUTLINE_PINNED && OUTLINE_PINNED.page === page ? OUTLINE_PINNED.index : outlineIndexAt(OUTLINE_ENTRIES, page, frac);
   if (selected !== OUTLINE_SELECTED || page !== OUTLINE_ACTIVE_PAGE) {
@@ -649,6 +708,11 @@ function updateSectionStrip() {
   $('#section-page').setAttribute('aria-label', name);
   $('#nav-page').setAttribute('aria-label', name);
   drawPos();
+}
+// Asks for the strip at the next frame, when the pages stand where a scroll or a zoom leaves them. Not while the changes
+// view hides them.
+function updateSectionStripSoon() {
+  if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
 }
 // The filter's keys (docs/handbook/viewer.md §모바일 레이아웃), the same in the panel and in the phone sheet, each with
 // its own field, list and announcement. In the field, Enter chooses the first result and moves the focus onto it - not
@@ -820,7 +884,7 @@ $('#left').addEventListener(
   'scroll',
   () => {
     if (OUTLINE_PINNED && !OUTLINE_PINNED.reached) outlinePickWait();
-    if (!document.body.classList.contains('revision-open')) requestAnimationFrame(updateSectionStrip);
+    updateSectionStripSoon();
   },
   { passive: true },
 );
@@ -829,7 +893,6 @@ $('#left').addEventListener(
 for (const eventType of ['wheel', 'touchstart', 'pointerdown'])
   $('#left').addEventListener(eventType, dropOutlinePick, { passive: true });
 // A key scrolls the pages when nothing else has the focus, or something on the pages has it.
-const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 window.addEventListener('keydown', (event) => {
   const focused = document.activeElement;
   if (SCROLL_KEYS.has(event.key) && (!focused || focused === document.body || $('#left').contains(focused)))
@@ -868,16 +931,17 @@ export {
   OUTLINE_ACTIVE_PAGE,
   OUTLINE_ENTRIES,
   OUTLINE_SELECTED,
-  SCROLL_KEYS,
   applyPdfOutline,
   OUTLINE_MAX_ENTRIES,
   OUTLINE_MAX_DEPTH,
   destinationFraction,
+  destinationTop,
   destinationLeft,
   mergeOutlineLabels,
   markOutline,
   outlineForget,
   outlineOnScreen,
+  outlineUnread,
   pickOutline,
   renderOutline,
   setOutlineBuild,
@@ -886,4 +950,5 @@ export {
   setOutlineEntries,
   setOutlineSelected,
   updateSectionStrip,
+  updateSectionStripSoon,
 };

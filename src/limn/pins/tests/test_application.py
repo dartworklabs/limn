@@ -39,6 +39,7 @@ class PinReadViewTests(unittest.TestCase):
             },
             {"id": 2, "doc": "paper", "done": True, "review": True},
             {"id": 3, "doc": "removed"},
+            {"id": 4, "doc": "paper", "done": True},
         ]
         pins = [parse_pin(record) for record in self.records]
         self.view = PinReadView(
@@ -48,11 +49,12 @@ class PinReadViewTests(unittest.TestCase):
         )
 
     def test_counts_and_people_are_plain_read_facts(self) -> None:
-        """Document and collaboration consumers do not receive mutable pin values."""
+        """Document and collaboration consumers do not receive mutable pin values. Every state is counted once: a pin that
+        waits for review is not done."""
         counts, other = self.view.counts_by_document({"paper"})
 
         self.assertEqual((counts, other), ({"paper": 1, "removed": 1}, 1))
-        self.assertEqual(self.view.state_counts(), {"n_open": 2, "n_done": 0, "n_review": 1})
+        self.assertEqual(self.view.state_counts(), {"n_open": 2, "n_done": 1, "n_review": 1})
         self.assertEqual(self.view.actors()[0]["login"], "alice@example.com")
         self.assertIsNot(self.view.actors()[0], self.records[0])
 
@@ -107,8 +109,9 @@ class MaintenanceBeforeLockTest(Base):
         return free == [True]
 
     def test_before_lock_runs_outside_the_pin_lock(self) -> None:
-        """before_lock runs first, with the pin lock free, and the pass then converges; the app wires it to the pair
-        service's refresh; a failing before_lock does not stop the pass."""
+        """before_lock runs first, with the pin lock free, and the pass then converges; the app wires it to the search
+        for files that are gone and the pair service's refresh, which runs also when the search fails; a failing
+        before_lock does not stop the pass."""
         steps: list[str] = []
         upkeep = PinMaintenance(
             ps.APP.pin_store, 30, before_lock=lambda: steps.append("free" if self.lock_free_elsewhere() else "held")
@@ -117,7 +120,21 @@ class MaintenanceBeforeLockTest(Base):
         self.assertEqual(steps, ["free"])
         self.assertTrue(ps.APP.C.pins_md.exists())
         assembled = ps.APP.assembly.pins
-        self.assertEqual(assembled.startup.maintain.__self__.before_lock, assembled.commands.pairs.refresh)
+        wired = assembled.startup.maintain.__self__.before_lock
+        commands = assembled.commands
+        ran: list[str] = []
+        with (
+            mock.patch.object(type(commands), "look_for_files", lambda _self: ran.append("files")),
+            mock.patch.object(type(commands.pairs), "refresh", lambda _self: ran.append("pairs")),
+        ):
+            wired()
+            self.assertEqual(ran, ["files", "pairs"])
+            with (
+                mock.patch.object(type(commands), "look_for_files", side_effect=OSError("unavailable")),
+                self.assertRaises(OSError),
+            ):
+                wired()
+            self.assertEqual(ran, ["files", "pairs", "pairs"])
 
         def broken() -> None:
             """A preparation that fails."""
@@ -126,6 +143,30 @@ class MaintenanceBeforeLockTest(Base):
         (ps.APP.C.pins_md).unlink()
         PinMaintenance(ps.APP.pin_store, 30, before_lock=broken).run()
         self.assertTrue(ps.APP.C.pins_md.exists())
+
+    def test_a_pass_that_is_held_back_does_nothing(self) -> None:
+        """No pin and no list is written then; the pass after it does the work."""
+        held = [True]
+        steps: list[int] = []
+        upkeep = PinMaintenance(ps.APP.pin_store, 30, before_lock=lambda: steps.append(1), held_back=lambda: held[0])
+        ps.APP.C.pins_md.unlink(missing_ok=True)
+        upkeep.run()
+        self.assertEqual((steps, ps.APP.C.pins_md.exists()), ([], False))
+        held[0] = False
+        upkeep.run()
+        self.assertEqual((steps, ps.APP.C.pins_md.exists()), ([1], True))
+
+    def test_the_upkeep_of_a_homes_paper_is_held_back_while_its_manuscript_leads_elsewhere(self) -> None:
+        """A server of its own follows the link as it always did."""
+        assembled = ps.APP.assembly.pins
+        held_back, commands = assembled.startup.maintain.__self__.held_back, assembled.commands
+        for home, strays in ((None, True), (object(), False), (object(), True)):
+            documents = [mock.Mock(strays=lambda strays=strays: strays)]
+            with (
+                mock.patch.object(commands, "settings", lambda home=home: mock.Mock(home=home)),
+                mock.patch.object(commands, "docs", documents),
+            ):
+                self.assertEqual(held_back(), home is not None and strays)
 
     def test_due_makes_the_watch_run(self) -> None:
         """With no file changed, the watch runs a pass at its next check once work held back is due (due); the app

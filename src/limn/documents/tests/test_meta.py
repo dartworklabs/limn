@@ -25,8 +25,9 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import get_args
+from unittest import mock
 
-from limn.builds import artifacts as limn_build, queries as build_queries
+from limn.builds import document_store, queries as build_queries, source_mtime_store
 from limn.builds.document_facts import DocumentFacts
 from limn.builds.figure_map import FigureMap, MapRejected
 from limn.documents import reads as meta
@@ -100,11 +101,43 @@ CAPABILITY_TABLE = {
         "rebuildable": True,
     },
     "typst": {
+        "has_line_map": True,
+        "numbers_paragraphs": False,
         "uses_typst": True,
         "builds_from_source": True,
         "watches_files": False,
         "takes_line_pins": True,
         "shows_revisions": False,
+        "view_only": False,
+        "has_element_map": False,
+        "renders_in_browser": False,
+        "takes_suggestions": True,
+        "runs_build_command": False,
+        "rebuildable": True,
+    },
+    "hwp": {
+        "has_line_map": True,
+        "numbers_paragraphs": True,
+        "uses_typst": False,
+        "builds_from_source": True,
+        "watches_files": False,
+        "takes_line_pins": True,
+        "shows_revisions": True,
+        "view_only": False,
+        "has_element_map": False,
+        "renders_in_browser": False,
+        "takes_suggestions": True,
+        "runs_build_command": False,
+        "rebuildable": True,
+    },
+    "word": {
+        "has_line_map": True,
+        "numbers_paragraphs": True,
+        "uses_typst": False,
+        "builds_from_source": True,
+        "watches_files": False,
+        "takes_line_pins": True,
+        "shows_revisions": True,
         "view_only": False,
         "has_element_map": False,
         "renders_in_browser": False,
@@ -316,6 +349,13 @@ class OutlineLabels(Fixture):
             },
         )
 
+    def test_reads_the_lines_gathered_from_the_chapters_of_a_book(self):
+        """The main .aux of a book split with \\include names its chapters and holds none of their headings; the build
+        published them beside it."""
+        d = self.pages(self.ms, aux="\\relax\n\\@input{ch1.aux}\n")
+        (d / "contents.txt").write_text(AUX, encoding="utf-8")
+        self.assertEqual([row["title"] for row in meta.outline_labels(self.ms, BUILDS)["labels"]], ["Intro"])
+
     def test_no_labels_without_an_aux_or_before_any_build(self):
         """A build without .aux, and a document never built (the legacy pages folder), give no labels."""
         self.assertEqual(meta.outline_labels(self.ms, BUILDS), {"build": "pages", "labels": []})
@@ -342,7 +382,7 @@ class OutlineLabels(Fixture):
 
 
 class Meta(Fixture):
-    """meta() is the light /api/meta body; the pin counts are added by the caller from pin_counts()."""
+    """meta() is the light /api/meta body; the pin counts are added by the caller."""
 
     def test_single_document_body_keys_and_values(self):
         """The contract's keys in order; pages sized at the settings' dpi; age measured against the given clock."""
@@ -387,13 +427,6 @@ class Meta(Fixture):
         light = [meta.meta(D, {}, self.settings, docs, {}, later, BUILDS) for D in docs]
         self.assertEqual(
             [(m["doc"], m["stale_build"], m["view_only"]) for m in light], [("ms", True, False), ("rv", False, True)]
-        )
-
-    def test_pin_counts_in_order(self):
-        """open, done (review excluded) and review, each counted once."""
-        self.assertEqual(
-            list(meta.pin_counts(["open", "review", "done", "open"]).items()),
-            [("n_open", 2), ("n_done", 1), ("n_review", 1)],
         )
 
     def test_pins_rev_follows_the_pins_file(self):
@@ -737,6 +770,16 @@ class LightMeta(Base):
         for k in ("src_mtime", "build_src_mtime", "pins_rev", "build", "pages_build"):
             self.assertIn(k, d)
 
+    def test_a_poll_that_has_the_pages_is_not_sent_them_again(self):
+        """nopages=1 leaves the page list out of either read, and changes nothing else of it."""
+        for query in ("?light=1", "?light=0", "?ev=0"):
+            with self.subTest(query=query):
+                answers = (self.talk(req("GET", "/api/meta" + query + more)) for more in ("", "&nopages=1"))
+                whole, less = (json.loads(answer.split(b"\r\n\r\n", 1)[1]) for answer in answers)
+                self.assertIn("pages_build", less)
+                self.assertEqual([*whole], ["pages", *less])
+                self.assertEqual({**whole, "src_age_s": 0}, {**less, "pages": whole["pages"], "src_age_s": 0})
+
     def test_pins_rev_changes_only_when_file_changes(self):
         rev0 = pin_change_token(ps.APP.C.pins_jsonl)
         self.add()
@@ -746,37 +789,37 @@ class LightMeta(Base):
         self.assertEqual(rev1, rev2)  # unchanged if nothing changed
 
     def test_src_mtime_ignores_main_pdf_and_build_dir(self):
-        m0 = limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state)
+        m0 = source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state)
         (ps.APP.C.src / "main.pdf").write_bytes(b"%PDF-fake")
         (ps.APP.C.src / "build").mkdir()
         (ps.APP.C.src / "build" / "leftover.tex").write_text("x", encoding="utf-8")
         # must not change even outside the cache window (even after 2s)
-        self.assertEqual(limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state), m0)
+        self.assertEqual(source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state), m0)
         ps.APP.docs[0].mcache[2] = 0.0  # force-expire the cache to check recomputation
-        self.assertEqual(limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state), m0)
+        self.assertEqual(source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state), m0)
 
     def test_src_mtime_ignores_diff_dir(self):
         # bug (should): the build rsync excludes diff/ (latexdiff output, exclude "diff/") but
         # src_mtime didn't — so running latexdiff even once flipped the "manuscript modified" badge on,
         # and after the next rebuild every pin was falsely marked "estimated" even though the layout was
         # unchanged.
-        m0 = limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state)
+        m0 = source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state)
         (ps.APP.C.src / "diff").mkdir()
         (ps.APP.C.src / "diff" / "latexdiff-out.tex").write_text("x", encoding="utf-8")
-        self.assertEqual(limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state), m0)
+        self.assertEqual(source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state), m0)
         ps.APP.docs[0].mcache[2] = 0.0  # force-expire the cache to check recomputation
-        self.assertEqual(limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state), m0)
+        self.assertEqual(source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state), m0)
 
     def test_src_mtime_reacts_to_tex_change(self):
         ps.APP.docs[0].mcache[2] = 0.0
-        m0 = limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state)
+        m0 = source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state)
         time.sleep(0.05)
         os.utime(self.main, (time.time() + 10, time.time() + 10))
         ps.APP.docs[0].mcache[2] = 0.0
-        self.assertGreater(limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state), m0)
+        self.assertGreater(source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state), m0)
 
     def test_built_src_mtime_file_missing_is_fine(self):
-        self.assertIsNone(limn_build.read_built_src_mtime(ps.APP.docs[0]))
+        self.assertIsNone(document_store.read_built_src_mtime(ps.APP.docs[0]))
         d = ps.APP.document_views.meta(ps.APP.docs[0], dict(LOCAL_ACTOR), light=True)
         self.assertIsNone(d["build_src_mtime"])
 
@@ -784,23 +827,26 @@ class LightMeta(Base):
         # bug: write_built_src_mtime() used to just take the 2-second-cached value — editing the
         # manuscript and rebuilding right away, within 2 seconds of the cache filling, wrongly recorded
         # the "pre-edit" mtime as the build-start time.
-        m0 = limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True)  # fill the cache
-        time.sleep(0.05)
+        now = time.time()
+        clock = mock.patch.object(ps.APP.docs[0], "mcache_clock", mock.Mock(wall=lambda: now))
+        clock.start()  # no second passes from here on
+        self.addCleanup(clock.stop)
+        m0 = source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True)  # fill the cache
         os.utime(self.main, (time.time() + 10, time.time() + 10))
-        cached = limn_build.src_mtime(
+        cached = source_mtime_store.src_mtime(
             ps.APP.docs[0], ps.APP.C.state
         )  # inside the cache window (within 2s) — the stale value
         self.assertEqual(cached, m0)
         # bypass the cache and measure for real — a fresh value
-        forced = limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True)
+        forced = source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True)
         self.assertGreater(forced, m0)
 
     def test_write_built_src_mtime_uses_fresh_value(self):
         os.utime(self.main, (time.time() + 20, time.time() + 20))
-        limn_build.write_built_src_mtime(ps.APP.docs[0], ps.APP.C.state)
+        source_mtime_store.write_built_src_mtime(ps.APP.docs[0], ps.APP.C.state)
         self.assertAlmostEqual(
-            limn_build.read_built_src_mtime(ps.APP.docs[0]),
-            limn_build.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True),
+            document_store.read_built_src_mtime(ps.APP.docs[0]),
+            source_mtime_store.src_mtime(ps.APP.docs[0], ps.APP.C.state, force=True),
             delta=1.0,
         )
 

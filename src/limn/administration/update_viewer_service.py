@@ -13,10 +13,11 @@ from limn.security import people_store
 
 from .update_artifacts_service import release_commit
 from .update_fleet_service import FleetDeferred, ManualWindow, running_fleet
-from .update_journal_parse import version_key
+from .update_journal_parse import read_pending, version_key
 from .update_journal_store import MAX_RECORD_BYTES, account_lock, owned, read, user_units, write
 from .update_schedule_service import MARKER, TIMER, viewer_systemctl as systemctl, viewer_unit, write_runner
-from .update_transaction_service import Approval, Tools, reload_units, run_update
+from .update_systemd_service import reload_units
+from .update_transaction_service import Approval, Tools, run_update
 from .update_viewer_parse import Grant, Proposal, parse_grants, parse_proposal, parse_result
 
 UNIT = "limn-viewer-update.service"
@@ -82,7 +83,7 @@ def propose(state: Path, grant: Grant, current: str, candidate: str, people: Pat
     if version_key(candidate) <= version_key(current):
         raise ValueError("not a newer release")
     _available(state, grant, candidate)
-    fleet = running_fleet()
+    fleet = running_fleet(once=True)
     if fleet.get(grant.name) != os.getpid():
         raise RuntimeError("not designated instance")
     commit = release_commit(candidate, state)
@@ -115,12 +116,39 @@ def _record(state: Path, job: Proposal, status: str, retry: int = 0) -> None:
     )
 
 
+def _result(state: Path, grant: Grant, people: Path) -> dict[str, object]:
+    """The recorded result of this owner's latest job, or an empty one."""
+    raw = read(state / "viewer-result")
+    return parse_result(raw, grant, str(people.absolute()), int(time.time())) if raw else {}
+
+
+def _running() -> bool:
+    """Whether the one-shot unit still works on a job. True when systemd does not say."""
+    try:
+        return systemctl("show", "-p", "ActiveState", "--value", UNIT) not in ("inactive", "failed")
+    except ERRORS:
+        return True
+
+
+def _cut_off(state: Path, version: str) -> str:
+    """The status of an installation whose unit ended without recording one (killed, power off), from what it left."""
+    if pending := read(state / "pending.json"):  # the recovery is due, or has failed for good
+        return "failed" if read_pending(pending).phase == "failed" else "preparing"
+    if read(state / "blocked") == version:
+        return "rolled_back"
+    last = read(state / "last")
+    return "updated" if last.startswith("updated ") and last.endswith(f" to {version}") else "failed"
+
+
 def outcome(state: Path, grant: Grant, people: Path) -> dict[str, object]:
     """Expose only a fixed vocabulary, never the account journal or another instance's result."""
-    raw = read(state / "viewer-result")
-    if not raw:
-        return {}
-    return parse_result(raw, grant, str(people.absolute()), int(time.time()))
+    result = _result(state, grant, people)
+    if result.get("status") != "preparing" or _running():
+        return result
+    result = _result(state, grant, people)  # the unit may have recorded its end after the first look
+    if result.get("status") == "preparing":
+        result["status"] = _cut_off(state, str(result["version"]))
+    return result
 
 
 def submit(state: Path, proposal: Proposal, cutoff: int) -> None:
@@ -128,7 +156,8 @@ def submit(state: Path, proposal: Proposal, cutoff: int) -> None:
     job = replace(proposal, cutoff=cutoff)
     with account_lock(state):
         _available(state, job.grant, job.candidate)
-        if time.time() >= job.expires or running_fleet() != job.fleet or job.fleet.get(job.grant.name) != os.getpid():
+        fleet = running_fleet(once=True)
+        if time.time() >= job.expires or fleet != job.fleet or fleet.get(job.grant.name) != os.getpid():
             raise RuntimeError("expired or changed target")
         existing = read(state / "viewer-job")
         if existing and parse_proposal(existing).expires > time.time():

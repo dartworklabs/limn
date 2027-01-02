@@ -155,13 +155,13 @@ def test_production_authority_issuance_stays_at_the_boundary():
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             name = node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else None
-            if name in ("_AUTHORITY_KEY", "_authorize_post") and not (
-                path.relative_to(root).as_posix() == "security/application.py" and name == "_authorize_post"
+            if name in ("_AUTHORITY_KEY", "issue_post_authority") and not (
+                path.relative_to(root).as_posix() == "security/application.py" and name == "issue_post_authority"
             ):
                 violations.append((str(path.relative_to(root)), node.lineno, name))
             if isinstance(node, ast.ImportFrom):
                 for alias in node.names:
-                    if alias.name in ("_AUTHORITY_KEY", "_authorize_post"):
+                    if alias.name in ("_AUTHORITY_KEY", "issue_post_authority"):
                         violations.append((str(path.relative_to(root)), node.lineno, alias.name))
             if isinstance(node, ast.Call):
                 called = (
@@ -377,6 +377,21 @@ def test_unknown_document_does_not_record_the_person(request_context):
     assert ps.APP.C.people_file.read_bytes() == before
 
 
+def test_a_write_to_a_pin_by_its_number_reads_no_document_key(request_context):
+    """The pin says its own document, so ?doc= changes nothing on such a path, whatever key it names; a read names its
+    document like every other read."""
+    from helpers_access import BOB
+
+    add = {"file": "main.tex", "lo": 1, "hi": 1, "note": "shorten"}
+    code, made = request_context.call("POST", "/api/pin", add, BOB)
+    assert code == 200, made
+    path = "/api/pins/%d" % made["id"]
+    code, body = request_context.call("POST", path + "/reply?doc=unknown", {"text": "on it"}, BOB)
+    assert (code, body["pin"]["doc"]) == (200, "main")
+    code, body = request_context.call("GET", path + "?doc=unknown", None, BOB)
+    assert (code, body["reason"]) == (404, "unknown_doc")
+
+
 def undeclared_posts(bundle):
     """The POST entry points of a route bundle that the access table does not declare as an operation.
 
@@ -483,3 +498,11 @@ class MemberScope(AccessBase):
                 self.assertEqual((error.exception.code, error.exception.body["reason"]), (403, "invalid_authority"))
         self.assertFalse(ps.APP.C.people_file.exists())
         self.assertFalse(ps.APP.C.access_file.exists())
+
+
+@pytest.mark.parametrize("forged", (None, dict(ACTOR), READER))
+def test_what_is_no_authority_is_refused_before_it_is_asked_anything(forged):
+    """A slice that holds the authority as an opaque object gets 403 for an actor, a principal or nothing at all."""
+    with pytest.raises(HTTPError) as error:
+        access.checked_authority(forged, object(), "claim", 7)
+    assert (error.value.code, error.value.body["reason"]) == (403, "invalid_authority")

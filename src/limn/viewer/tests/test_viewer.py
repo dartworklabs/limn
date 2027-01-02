@@ -22,7 +22,7 @@ from pathlib import Path
 from limn.builds import figure_map
 from limn.collaboration.events import NOTIFY_TYPES
 from limn.pins.listing import render as md_render
-from limn.pins.location import position
+from limn.pins.location import overlaps
 from limn.viewer import assemble as viewer_assemble
 
 import helpers_js
@@ -48,6 +48,7 @@ from helpers import (
     js_icons,
     js_listener_body,
     js_markup,
+    js_patience,
     js_seams_wired,
     js_source_diff,
     js_thread,
@@ -92,7 +93,12 @@ def js_cards(layout: str = "wide", offline: bool = False) -> str:
             extract_js_fn("pdoc"),
             extract_js_fn("pinHasComparison"),
             extract_js_fn("isRegion"),
+            extract_js_fn("entryKey"),
+            extract_js_fn("pinFileName"),
             extract_js_fn("locText"),
+            # a folded card's place: these pins are LaTeX lines with no quote, so it is their lines
+            "const PLACE_WORDS_MAX=40; function objectWord(){return '';} function markHiddenHtml(t){return t;}",
+            extract_js_fn("placeWords"),
             extract_js_fn("locCopy"),
             extract_js_fn("docChip"),
             extract_js_fn("arcTime"),
@@ -162,7 +168,7 @@ class FrontendLogic(unittest.TestCase):
             ]
         )
         got = json.loads(run_node(js))
-        self.assertEqual(got, [position.selection_rel(*c) for c in cases])
+        self.assertEqual(got, [overlaps.selection_rel(*c) for c in cases])
 
     def test_overlaps_for_filters_by_file_and_skips_done(self):
         js = "\n".join(
@@ -319,7 +325,6 @@ class FrontendLogic(unittest.TestCase):
             function lineNote(m,k){said.push(k);} function showBuildErr(b){panels.push(b.state);} function hideBuildErr(){}
             async function refreshDoc(){refreshes++; META.build_seq=nextState.seq;} // the build's meta came
             const META={pages:[1,2],build_seq:3};
-            let timers=0; function setInterval(){timers++; return 1;} function clearInterval(){}
             const BUILD={timer:null,lastSeq:3,booted:false,inflight:null}; const SHOWN_BUILD={error:null};
             // 여러 문서(§Multiple documents) 전역 — 단일 문서 뷰어와 같은 값
             const DOC='main', SWITCHSEQ=0, DOC_SEQ=new Map(), BUILD_ERR_BY=new Map(); function withDocQuery(u){return u;}
@@ -600,15 +605,14 @@ class FrontendStructure(unittest.TestCase):
     def test_build_polling_is_conditional_not_permanent(self):
         # bug: startBuildPolling() used to unconditionally set setInterval(pollBuild,1000), calling
         # /api/build every second even when the tab was hidden or there was nothing to do.
+        # test_viewer_document_visit.py LooksWhileSomethingMoves counts the requests of a build that runs and one that ended.
         start = sq(js_fn_body("startBuildPolling"))
         self.assertNotIn("setInterval(pollBuild", start)
+        self.assertNotIn("pollBuildIn", start)
         self.assertIn("pollBuild()", start)
         poll = sq(js_fn_body("pollBuild"))
         self.assertIn(sq("if(document.hidden)return Promise.resolve()"), poll)
         self.assertIn(sq("if(BUILD.inflight)return BUILD.inflight"), poll)
-        body = sq(js_fn_body("pollBuildOnce"))
-        self.assertIn(sq("if(!BUILD.timer)BUILD.timer=setInterval(pollBuild,1000)"), body)
-        self.assertIn("clearInterval(BUILD.timer)", body)
 
     def test_light_poll_kicks_off_build_polling_when_running_or_seq_changed(self):
         body = sq(js_fn_body("pollLightOnce"))
@@ -702,7 +706,7 @@ class FrontendStructure(unittest.TestCase):
     def test_load_pins_fetches_dropped_list_for_diff_and_panel(self):
         """loadPins reads the Trash too, and applyPinLists hands it to the list comparison that tells a drop from a
         close (notePinChanges) before it keeps it for the panel."""
-        body = js_fn_body("loadPins")
+        body = js_fn_body("readPins")
         self.assertIn("/api/pins/dropped", body)
         applied = JS_UPDATE_STUBS + extract_js_fn("applyPinLists")
         self.assertIn(
@@ -877,7 +881,7 @@ class FrontendMobileStructure(unittest.TestCase):
                 "#revision-pdf",
                 "#grip",
                 "#right",
-                ".ref-card .ref-head",  # a citation's card stays at its link: nothing to drag
+                ".ref-card .ref-crop",  # one finger scrolls a card's picture; two zoom it (input-card-zoom.ts)
                 ".ref-head",
                 ".ref-resize",
                 "body.selmode .pg",
@@ -902,7 +906,7 @@ class FrontendMobileStructure(unittest.TestCase):
         for ev in ("pointermove", "pointerup", "pointercancel"):
             self.assertIn("window.addEventListener('%s'" % ev, HTML)
         self.assertIn(sq("if(mouse||SELMODE)"), SCRIPT_SQ)  # mouse still drags like before, regardless of mode
-        self.assertIn(sq("if(!event.isPrimary){cancelDrag()"), SCRIPT_SQ)  # a second finger (pinch) drops the selection
+        self.assertIn(sq("if(!leads){cancelDrag()"), SCRIPT_SQ)  # a second finger (pinch) drops the selection
         self.assertNotIn(
             sq("window.addEventListener('mouseup',event=>{if(!DRAG)"), SCRIPT_SQ
         )  # no old mouse-only path remains
@@ -953,8 +957,8 @@ class FrontendVector(unittest.TestCase):
     def test_loads_vendored_pdfjs_same_origin_with_version(self):
         self.assertNotIn("__PDFJS_VERSION__", HTML)
         self.assertIn(sq("const PDFJS_VERSION='%s'" % viewer_assemble.PDFJS_VERSION), SCRIPT_SQ)
-        self.assertIn(sq("import('/vendor/pdfjs/pdf.min.mjs?v='+PDFJS_VERSION)"), SCRIPT_SQ)
-        self.assertIn(sq("workerSrc='/vendor/pdfjs/pdf.worker.min.mjs?v='+PDFJS_VERSION"), SCRIPT_SQ)
+        self.assertIn(sq("import(at('/vendor/pdfjs/pdf.min.mjs?v='+PDFJS_VERSION))"), SCRIPT_SQ)
+        self.assertIn(sq("workerSrc=at('/vendor/pdfjs/pdf.worker.min.mjs?v='+PDFJS_VERSION)"), SCRIPT_SQ)
         for cdn in ("cdn.jsdelivr", "unpkg.com", "cdnjs", "mozilla.github.io/pdf.js/build"):
             self.assertNotIn(cdn, HTML)  # runs only inside the tailnet — no external CDN
         self.assertIn(sq("isEvalSupported:false"), SCRIPT_SQ)
@@ -968,7 +972,7 @@ class FrontendVector(unittest.TestCase):
             loader,
         )
         self.assertIn("build=META.pages_build", body)
-        self.assertIn("loadPdfBuild(VECTOR_PDF.lib,DOC,build,META.built_at||''", body)
+        self.assertIn("loadPdfBuild(library,docKey,build,builtAt,current,opening?.leave.signal)", body)
         self.assertIn("doc.numPages!==pageCount", body)  # not used if the page count differs
         # close the old document after a rebuild. PDFDocumentProxy has no destroy (observed: 'old.destroy is not a function').
         self.assertIn("closeVectorDocument(old)", body)
@@ -1060,7 +1064,7 @@ class FrontendVectorLogic(unittest.TestCase):
         in the meantime calls the old doc.getPage (which throws here). Translation can read only the new document and build."""
         js = "\n".join(
             [
-                "const VECTOR_CACHE_MAX=3;",
+                "const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=1e9,PDF_BYTES=new WeakMap(),HAS_SOUND_DECODER=true;",
                 extract_js_fn("vectorCacheKey"),
                 extract_js_fn("cacheVectorDocument"),
                 extract_js_fn("isVectorCached"),
@@ -1073,15 +1077,20 @@ class FrontendVectorLogic(unittest.TestCase):
                 extract_js_fn("setVectorBuild"),
                 extract_js_fn("setVectorFailed"),
                 extract_js_fn("setVectorOpenedAt"),
+                "class PdfUnanswered extends Error {} const reopening={later(){}, came(){}};",
+                js_const("API_WAIT"),
+                js_patience(),
+                extract_js_fn("fetchPdf"),
                 extract_js_fn("loadPdfBuild"),
                 "let VECTOR_OPENING=null;",
                 extract_js_fn("trackVectorOpening"),
+                extract_js_fn("startOpening"),
                 extract_js_fn("openVectorDocument"),
                 "function isMarkdownDoc(){return false;} function rendersInBrowser(){return false;}",  # every document here has pages (documents/state.ts)
                 r"""
             function $(sel){return {hidden:false};}
             function withDocQuery(u){return u;}
-            function scheduleVectorDraw(){}
+            function drawOpenedDocument(){}
             function pageMarks(){return {draw(){}};}
             const translationSources=[];
             function pageSelection(){return {syncSelectionTranslation(){
@@ -1107,13 +1116,15 @@ class FrontendVectorLogic(unittest.TestCase):
             global.fetch=function(){return new Promise(res=>{resolveFetch=res;});};
             VECTOR_PDF.lib={getDocument(){return {promise:new Promise(res=>{resolveGetDoc=res;})};}};
 
+            const firstPicture=()=>Promise.resolve();   // the new document's first page is there
+            let onItsWay=null;
             const p=openVectorDocument();
             const results={translationSources};
             results.docNulledBeforeFetch=(VECTOR_PDF.doc===null);
             results.oldClosedImmediately=oldClosed;
             results.noJobWhileDocNull=(nextDrawJob()===null);
 
-            resolveFetch({ok:true, arrayBuffer:()=>Promise.resolve(new ArrayBuffer(8))});
+            setTimeout(()=>resolveFetch({ok:true, arrayBuffer:()=>Promise.resolve(new ArrayBuffer(8))}),0);
             setTimeout(()=>{
               resolveGetDoc(newDoc);
               p.then(()=>{
@@ -1170,15 +1181,18 @@ class FrontendZoom(unittest.TestCase):
         for ev in ("gesturestart", "gesturechange", "gestureend", "touchstart", "touchmove", "touchend", "touchcancel"):
             self.assertIn(sq("pdfArea.addEventListener('%s'" % ev), SCRIPT_SQ)
         blk = sq(js_call("pdfArea.addEventListener('touchstart'"))
-        self.assertIn("event.touches.length!==2", blk)
+        self.assertIn("fingers.length!==2", blk)
         self.assertIn("cancelDrag();cancelLongPress();", blk)  # a pinch discards the in-progress selection/long-press
         self.assertIn("{passive:false}", blk)
 
     def test_keyboard_zoom_skips_inputs(self):
-        """Only modifier shortcuts outside fields reach the visible PDF's controller."""
+        """Only modifier shortcuts outside fields and dialogs reach the visible PDF's controller."""
         body = sq(js_listener_body("document", "keydown", "inField"))
+        self.assertLess(
+            body.index("const onPage=!inField&&!document.querySelector('dialog[open]')"), body.index("zoomKey(event)")
+        )
         self.assertIn(
-            "if((event.ctrlKey||event.metaKey)&&!event.altKey&&!inField&&!isMarkdownDoc()){const zoomAction=zoomKey(event);",
+            "if((event.ctrlKey||event.metaKey)&&!event.altKey&&onPage&&!isMarkdownDoc()){const zoomAction=zoomKey(event);",
             body,
         )
         self.assertIn("event.preventDefault();zoomVisiblePdf(zoomAction)", body)
@@ -1215,6 +1229,18 @@ class FrontendZoomLogic(unittest.TestCase):
         self.assertEqual(
             json.loads(run_node(js)), ["in", "in", "out", "out", "fit", "in", "in", "out", "fit", None, None, None]
         )
+
+    def test_zoom_keys_are_the_characters_and_not_another_layouts_places(self):
+        """On Dvorak the places of '-' and '=' type '[' and ']' - ⌘[ is the browser's Back - and the characters are
+        elsewhere; a French 0 place types 'à' and still fits the width."""
+        js = "\n".join(
+            [
+                extract_js_fn("zoomKey"),
+                "const ks=[['[','Minus'],[']','Equal'],['-','Quote'],['=','BracketRight'],['à','Digit0']];",
+                "console.log(JSON.stringify(ks.map(([key,code])=>zoomKey({key,code}))));",
+            ]
+        )
+        self.assertEqual(json.loads(run_node(js)), [None, None, "out", "in", "fit"])
 
     def test_wheel_factor_mouse_notch_vs_trackpad_pinch(self):
         js = "\n".join(
@@ -1389,8 +1415,9 @@ class FrontendMobileLogic(unittest.TestCase):
             [
                 consts,
                 r"""
-            const out=[]; let META=null;
-            const pg={getBoundingClientRect:()=>({left:100,top:50,width:400,height:600})};
+            const out=[], REPICK=null; let META=null;
+            function dragPage(){return null;}   // the page's text cannot be read, so no paragraph is looked for
+            const pg={isConnected:true,dataset:{page:'1'},getBoundingClientRect:()=>({left:100,top:50,width:400,height:600})};
             function newBox(){return {};} function finishRect(pg,box,x0,y0,x1,y1){out.push([x0,y0,x1,y1].map(v=>+v.toFixed(4)));}
             """,
                 extract_js_fn("fracAt"),
@@ -1650,7 +1677,7 @@ class FrontendPanelTidyStructure(unittest.TestCase):
         self.assertIn(sq("placeMore(); if (!sheet.open) showSheet(sheet)"), SCRIPT_SQ)
 
     def test_actions_row_is_fixed_at_panel_bottom_outside_composer(self):
-        right = HTML[HTML.index('<div id="right">') : HTML.index('<div id="tip"')]
+        right = HTML[HTML.index('<div id="right"') : HTML.index('<div id="tip"')]
         comp = right[right.index('<div id="composer"') : right.index('<div id="list">')]
         self.assertNotIn('id="btn-save"', comp)
         acts = right.index('<div id="c-actions">')
@@ -2007,7 +2034,7 @@ class FrontendNotices(unittest.TestCase):
     def test_the_chip_takes_presses_and_touch_buttons_answer_44px(self):
         """A save's chip takes presses although its mark lets them through, and on touch every message button answers a
         44px hit from its ::after."""
-        chip = dict(self.rules(r"^:is\(\.mark,\.md-badges,#sel-mode\)>\.nt-chip$")[0][1])
+        chip = dict(self.rules(r"^:is\(\.mark,\.qmark,\.md-badges,#sel-mode\)>\.nt-chip$")[0][1])
         self.assertEqual(chip["pointer-events"], "auto")
         coarse = self.css[self.css.index("@media (pointer:coarse){\n  .nt-acts button{") :]
         self.assertIn(
@@ -2151,6 +2178,23 @@ class FrontendSemanticAudit(unittest.TestCase):
         self.assertIn("(나)", extract_js_fn("messageHtml"))
         self.assertIn("(나)", extract_js_fn("whoWhen"))  # the first comment's and every timeline entry's head
 
+    def test_an_avatar_shows_the_whole_first_letter_of_a_name(self):
+        """An avatar without a photo shows the name's first letter (domain.md: 이름 첫 글자), whole: a letter beyond
+        U+FFFF is two UTF-16 units, and half of one draws as a replacement mark."""
+        names = ["alice", "서준", "𠮷田", "😀 Kim", " bob"]
+        js = [
+            js_esc(),
+            js_icons(),
+            "function who(a){return a.name;}",
+            extract_js_fn("isAgent"),
+            extract_js_fn("avatar"),
+        ]
+        js.append(
+            "console.log(JSON.stringify(%s.map(name=>"
+            "/av-l\">(.*?)</.exec(String(avatar({login:'alice@example.com',name})))[1])));" % json.dumps(names)
+        )
+        self.assertEqual(json.loads(run_node("\n".join(js))), ["A", "서", "𠮷", "😀", "B"])
+
     def test_touch_targets_in_archive_rows(self):
         """On touch an archive row's [원래 요청], its reply line and the reply count each answer the 44px hit (--hit)."""
         coarse = self.css[self.css.index("@media (pointer:coarse){") :]
@@ -2189,16 +2233,13 @@ class FrontendSemanticAudit(unittest.TestCase):
 
     def test_change_view_on_fold_and_phone(self):
         """On a fold the changes view yields the overlay panel's width; on touch the file picker and the build-warning
-        toggle answer 44px; a nearby-only change never claims a highlighted line."""
+        toggle answer 44px."""
         # [변경 보기] phone/fold QA (2026-09-25): on a fold (the overlay panel, body.mid-overlay), the pin panel floats on top,
         # hiding the right half of the diff and the [원고로] button — only the change view yields space
         # equal to the panel width. Commit picking / build-warning expand are 44px on touch.
         self.assertIn("body.mid-overlay.side-open #revision-view{padding-right:var(--panel-end)}", self.css)
         self.assertIn("#revision-file-row select{min-height:var(--control-h-touch)}", self.css)
         self.assertIn("#revision-warning summary{line-height:var(--control-h-touch)}", self.css)
-        # if the pin's range line isn't in the diff and only nearby lines changed, don't say "the highlighted line is the pin's range" (there is no highlighted line).
-        self.assertIn(sq("target.near=!first&&target.hit"), sq(extract_js_fn("highlightPinLines")))
-        self.assertIn(sq("target.near?'핀 범위 줄 자체는 바뀌지 않았고", True), sq(extract_js_fn("drawPinGuide")))
 
     def test_references_share_one_link_style_and_pending_looks_pending(self):
         # one consistent link style (QA 2026-09-24): #number, line range, page N, and in-text #12 all share
@@ -2477,7 +2518,8 @@ class FrontendHoverForMouse(unittest.TestCase):
         )
         rules = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         self.assertIn(".ref-head:active{cursor:grabbing}", rules)
-        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 6)
+        self.assertEqual(rules.replace("(forced-colors:active)", "").count(":active"), 7)
+        self.assertIn("#crumb-papers:active{", rules)  # a link, which the wash of the buttons leaves out
         self.assertIn("box-shadow:none;--face-fill:var(--accent)", rules)
         self.assertIn('#bar1 #btn-rebuild.btn-default:active:not(:disabled,[aria-disabled="true"])', rules)
         self.assertIn('button:active:not(:disabled,[aria-disabled="true"])', rules)
@@ -2617,8 +2659,12 @@ class HtmlTemplateStructure(unittest.TestCase):
     def test_document_title_prefixes_label(self):
         # with multiple documents, the document name (META.doc_name) is used instead of the main filename — the label prefix stays the same.
         self.assertIn(
+            sq("const name=multiDoc()?META.doc_name||META.main:META.main;"),
+            sq(extract_js_fn("docTitle")),
+        )
+        self.assertIn(
             sq(
-                "document.title='Limn · '+(META.label?META.label+' · ':'')+(multiDoc()?META.doc_name||META.main:META.main)"
+                "document.title='Limn · '+(META.label?META.label+' · ':'')+name"
                 "+' · '+translateTemplate('열린 {n}',{n:review?PIN_LIST_COUNTS.open:PINS.length})"
             ),
             sq(extract_js_fn("docTitle")),
@@ -2673,6 +2719,8 @@ class FrontendDocs(unittest.TestCase):
     def test_outline_labels_only_attach_to_matching_pdf_entries(self):
         js = "\n".join(
             [
+                extract_js_fn("outlineTitleKey"),
+                extract_js_fn("outlineTitleNumbered"),
                 extract_js_fn("mergeOutlineLabels"),
                 r"""
             const entries=[
@@ -2693,6 +2741,8 @@ class FrontendDocs(unittest.TestCase):
     def test_outline_labels_require_matching_section_depth_when_supported(self):
         js = "\n".join(
             [
+                extract_js_fn("outlineTitleKey"),
+                extract_js_fn("outlineTitleNumbered"),
                 extract_js_fn("mergeOutlineLabels"),
                 r"""
             const entries=[{title:'Overview',page:1,depth:0},{title:'Overview',page:1,depth:1}];
@@ -2775,6 +2825,8 @@ class FrontendDocs(unittest.TestCase):
         js = "\n".join(
             [
                 js_source_diff(),
+                "function isParagraphDoc(){return false;}",
+                extract_js_fn("drawPatch"),
                 extract_js_fn("renderRevisionFile"),
                 r"""
             const REVISION_VIEW={whole:'+from first\n+from second',files:[
@@ -2823,8 +2875,10 @@ class FrontendDocs(unittest.TestCase):
         )
 
     def test_switch_shortcuts_skip_input_fields(self):
+        """The keys that switch documents are read only on the page: outside an input field and any open dialog."""
         body = sq(js_listener_body("document", "keydown", "inField"))
-        i = body.index("if(multiDoc()&&!inField){")
+        i = body.index("if(multiDoc()&&onPage){")
+        self.assertLess(body.index("const onPage=!inField&&!document.querySelector('dialog[open]')"), i)
         self.assertIn("event.key==='PageUp'||event.key==='PageDown'", body[i:])
         self.assertIn("/^Digit[1-9]$/.test(event.code||'')", body[i:])
         self.assertLess(
@@ -2832,9 +2886,9 @@ class FrontendDocs(unittest.TestCase):
         )
 
     def test_view_memory_and_pdfjs_cache_are_bounded(self):
-        self.assertIn(sq("const VECTOR_CACHE_MAX=3;"), SCRIPT_SQ)
+        self.assertIn(sq("const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=128<<20;"), SCRIPT_SQ)
         put = extract_js_fn("cacheVectorDocument")
-        self.assertIn(sq("while(cache.size>VECTOR_CACHE_MAX)"), sq(put))
+        self.assertIn(sq("while(cache.size>VECTOR_CACHE_MAX||"), sq(put))
         self.assertIn("closeVectorDocument(cachedDoc)", put)
         sw = JS_UPDATE_STUBS + extract_js_fn("switchDoc")
         self.assertIn("saveView();", sw)
@@ -2845,13 +2899,14 @@ class FrontendDocs(unittest.TestCase):
         self.assertIn("pageSurface().openVector()", show)
 
     def test_the_cache_of_opened_pdf_documents_closes_what_it_drops(self):
-        """Caching a document drops an older build of the same document and, beyond VECTOR_CACHE_MAX, the least recently
-        cached one, and closes each dropped document unless it is the one on screen or the one being cached."""
+        """Caching a document drops an older build of the same document and, beyond VECTOR_CACHE_MAX documents or
+        VECTOR_CACHE_BYTES of PDF, the least recently cached ones, and closes each dropped document unless it is the one on screen or the one being cached."""
         got = json.loads(
             run_node(
                 "\n".join(
                     [
-                        "const VECTOR_CACHE_MAX=3,CLOSED=[],VECTOR_PDF={doc:null,cache:new Map()};",
+                        "const VECTOR_CACHE_MAX=3,VECTOR_CACHE_BYTES=100,PDF_BYTES=new WeakMap(),CLOSED=[];",
+                        "const VECTOR_PDF={doc:null,cache:new Map()};",
                         "function closeVectorDocument(doc){CLOSED.push(doc.name);}",
                         extract_js_fn("cacheVectorDocument"),
                         r"""
@@ -2863,6 +2918,10 @@ class FrontendDocs(unittest.TestCase):
             put('c|1',c1);                                      // three entries: none goes
             put('d|1',d1);                                      // four: the oldest (b|1) is closed
             VECTOR_PDF.doc=a2;put('e|1',e1);                    // the oldest (a|2) is on screen: dropped, kept open
+            VECTOR_PDF.doc=null;PDF_BYTES.set(d1,60);PDF_BYTES.set(e1,30);
+            const [f1,g1]=['f1','g1'].map(make);PDF_BYTES.set(f1,20);PDF_BYTES.set(g1,900);
+            put('f|1',f1);                                      // three again, 110 bytes: the oldest left (d|1) goes
+            put('g|1',g1);                                      // one past the bound alone: it stays, the others go
             console.log(JSON.stringify(steps));
             """,
                     ]
@@ -2878,6 +2937,8 @@ class FrontendDocs(unittest.TestCase):
                 [["b|1", "a|2", "c|1"], ["a1"]],
                 [["a|2", "c|1", "d|1"], ["a1", "b1"]],
                 [["c|1", "d|1", "e|1"], ["a1", "b1"]],
+                [["e|1", "f|1"], ["a1", "b1", "c1", "d1"]],
+                [["g|1"], ["a1", "b1", "c1", "d1", "e1", "f1"]],
             ],
         )
 
@@ -3498,11 +3559,12 @@ class FrontendFigure(unittest.TestCase):
         js = "\n".join(
             [
                 r"""
-            const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
+            const DOC='d', DEFAULT_DOC='d', markBadgeSides=()=>{}, syncReviewRoute=()=>{}, drawChips=()=>{}, noticeFocus=()=>null, badgeFocus=()=>null, badgeRefocus=()=>{}; let PINS=[], REVIEW_ALL=[]; const drawn=[];
             const movingPin=()=>null;   // no badge is under a hand here (pdf/input-selection.ts)
+            const badgeName=pin=>'핀 #'+pin.id;   // what a badge is called (pins/view-card-parts.ts)
             const drawPageVerdicts=()=>{}, isShownOnLine=()=>false;   // no page verdict line on this document (verdict/flow-line.ts)
             const isMarkdownDoc=()=>false;   // and it has pages (documents/state.ts)
-            const $$=()=>[]; const esc=s=>String(s);
+            const $$=()=>[], findAll=()=>[], MARKS_DRAWN=new WeakMap(), HTMLElement=Object; const esc=s=>String(s);
             const page1={appendChild:m=>drawn.push([m.dataset.pin,m.className,m.style.left,m.style.width])};
             const document={getElementById:id=>id==='p1'?page1:null,
               createElement:()=>({dataset:{},style:{},className:'',set innerHTML(v){}})};""",
@@ -3523,6 +3585,7 @@ class FrontendFigure(unittest.TestCase):
                         "isEstimated",
                         "pinState",
                         "pdoc",
+                        "placeMarks",
                         "marks",
                     )
                 ],
@@ -3575,9 +3638,12 @@ class FrontendFigure(unittest.TestCase):
                             % (json.dumps(kind), json.dumps(kind)),
                             JS_UPDATE_STUBS,
                             "const CHECKED=[]; function checkDocUpdate(k,ctx){CHECKED.push([k,!!ctx.mine]);} function rendersInBrowser(){return false;}"
-                            " function splitPane(){return {docsNoted(){}};}"
+                            " function splitPane(){return {docsNoted(){}};} function sourceOk(){}"
                             " function forgetPlace(){} function touchPair(){} function refreshPair(){}",
-                            *[extract_js_fn(n) for n in ("buildsFromSource", "pollBuildOnce", "noteOtherDocs")],
+                            *[
+                                extract_js_fn(n)
+                                for n in ("buildsFromSource", "buildFailureSource", "pollBuildOnce", "noteOtherDocs")
+                            ],
                             r"""
                         (async()=>{
                           BUILD.asked=true; REPLY={data:{state:'ok',seq:1,elapsed_s:3}}; await pollBuildOnce();
@@ -3602,7 +3668,16 @@ class FrontendFigure(unittest.TestCase):
                 js_tooltips(),
                 *[
                     extract_js_fn(n)
-                    for n in ("isFrac", "hasMark", "pinPlace", "isRegion", "locCopy", "lineRange", "arcLoc")
+                    for n in (
+                        "isFrac",
+                        "hasMark",
+                        "pinPlace",
+                        "isRegion",
+                        "pinFileName",
+                        "locCopy",
+                        "lineRange",
+                        "arcLoc",
+                    )
                 ],
                 r"""
             const moved={kind:'region',pdf:'fig.pdf',name:'fig.pdf',page:1,frac:[0.1,0.1,0.2,0.2],mark:[0.3,0.4,0.1,0.05],mark_page:2};
@@ -4002,6 +4077,7 @@ class FrontendArchive(unittest.TestCase):
                 extract_js_fn("pdoc"),
                 extract_js_fn("pinHasComparison"),
                 extract_js_fn("isRegion"),
+                extract_js_fn("pinFileName"),
                 extract_js_fn("locCopy"),
                 extract_js_fn("docChip"),
                 "const ARC_OPEN=new Set(); let LAYOUT='wide', REPLY=null, META=null; const THREAD_OPEN=new Set(); function avatar(){return '';}",
@@ -4135,6 +4211,8 @@ class FrontendArchive(unittest.TestCase):
         self.assertEqual(out, [["완료 3 새 1", "false", True, True], ["완료 3", "true", False, True], ["완료 5 새 1"]])
 
     def test_sections_are_sticky_and_wired(self):
+        """The three sections are in the page under heads that stay at the top, and drawPins draws each from the list of
+        its state: the done section's rows newest first, by doneCard."""
         h = HTML
         for sid in ("sec-open", "sec-review", "sec-done"):
             self.assertIn('id="%s"' % sid, h)
@@ -4163,7 +4241,7 @@ class FrontendArchive(unittest.TestCase):
             sq(body),
         )
         self.assertIn(sq("const doneRows=foundIn(doneListed).slice().reverse();"), sq(body))
-        self.assertIn("doneRows.map(doneCard)", body)
+        self.assertIn(sq("drawDoneRows(doneRows,doneCard)"), sq(body))
         # the same list functions (listDone/listDropped) are used for document switching and the "all documents" toggle too
         self.assertIn(sq("const openListed=listOpen(),doneListed=listDone(),droppedListed=listDropped();"), sq(body))
 
@@ -4375,6 +4453,8 @@ class FrontendSaveWhilePicking(unittest.TestCase):
             function selectionSnapshot(){return null;} function restoreSelection(){} let MID_OVERLAY=false; function relayout(){}
             function saveDraftSoon(){} function syncDraft(){} function savedDraftSnapshot(){return null;}
             function restoredDraftOwns(){return false;} function clearSavedDraft(){}
+            function sentKey(){return '';} function sentDraft(){return null;} function keepSentDraft(){}
+            function removeDraft(){} function isRestoredDraft(){return false;}
             async function loadPins(){} function useLevel(){} function isRegion(){return false;} function kindFor(){return 'line';}
             function figureFields(b){return b;} function figureRung(){return null;}
             function banner(){} function bannerRepick(){} function bannerCompare(){} function revealBox(){}
@@ -4412,7 +4492,8 @@ class FrontendSaveWhilePicking(unittest.TestCase):
                 extract_js_fn("savedPin"),
                 extract_js_fn("savePin"),
                 extract_js_fn("cancelSelection"),
-                JS_API_WAIT + extract_js_fn("pick"),
+                "function releasedDrag(){return undefined;}",  # these drags read no text of their page (pdf/input-selection.ts)
+                JS_API_WAIT + extract_js_fn("keptRegion") + extract_js_fn("pick"),
                 extra_body,
             ]
         )
@@ -4639,7 +4720,7 @@ class FrontendResponsiveBrowser(ChromiumTestCase):
                     self.assertEqual(anchor["page"], current["page"])
                     self.assertAlmostEqual(anchor["frac"], current["frac"], delta=0.003)
                     self.assertGreaterEqual(page.locator("#pdf-center").bounding_box()["width"], 480)
-                    self.assertFalse(page.evaluate("document.documentElement.scrollWidth>innerWidth"))
+                    self.assertFalse(page.evaluate("(d=>d.scrollWidth>d.clientWidth)(document.documentElement)"))
                     self.assertFalse(
                         page.evaluate(
                             "document.querySelector('#doc-nav').scrollWidth>document.querySelector('#doc-nav').clientWidth"
@@ -4971,7 +5052,7 @@ class FrontendThread(unittest.TestCase):
         send = extract_js_fn("sendReply")
         # one path; the server decides - and silent, as the reply box's own error line says a failed send (one alert)
         self.assertIn(
-            sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true,wait:API_WAIT.SAVE,})"),
+            sq("api('POST /api/pins/{id}/reply',{id,body,what:'답글',silent:true,keepalive:true,})"),
             sq(send),
         )
         self.assertIn(
@@ -5468,6 +5549,20 @@ class FrontendMentions(unittest.TestCase):
         self.assertNotIn("mention", out[2])  # letters right after a name make it a different word
         self.assertIn('class="mention me"', out[3])  # case-insensitive (same as the server)
 
+    def test_a_tag_written_decomposed_is_found_and_shown_as_written(self):
+        """A name typed or pasted with its letters decomposed (NFD, as macOS gives file names) finds its person in the
+        @-list, shows as the tag it is without changing the text, and is not called unknown while it is typed."""
+        out = self.run_js(
+            extract_js_fn("mentionBadSettled")
+            + r"""
+            PEOPLE.push({login:'sj@example.com',name:'김서준'});
+            const nfd='김서준'.normalize('NFD'), typed='@'+'홍길'.normalize('NFD');
+            console.log(JSON.stringify([mentionMatches('김서'.normalize('NFD'),PEOPLE,null).map(p=>p.login),
+              String(fmtText('@'+nfd+' 확인',['sj@example.com'])).includes('>@'+nfd+'</span> 확인'),
+              mentionBadSettled(mentionScan(typed).bad,typed,{start:0,q:typed.slice(1)})]));"""
+        )
+        self.assertEqual(out, [["sj@example.com"], True, []])
+
     def test_highlight_skips_an_at_that_follows_any_letter(self):
         """fmtText() wraps only the '@name' the server resolves: an '@' right after a letter of any script ('é', '김',
         an astral '𠀀' written as two UTF-16 units) continues a word, as in resolve_mentions(). It used to check only
@@ -5895,6 +5990,14 @@ class FrontendNotify(unittest.TestCase):
         self.assertEqual(out[3], {"title": "핀 #5 · DEMO-B", "body": "Bob Park님이 불렀습니다: "})
         self.assertEqual(out[4], {"title": "핀 #6 · 본문", "body": "검토 대기: 답했다"})
 
+    def test_a_notification_does_not_cut_its_excerpt_inside_an_emoji(self):
+        """An emoji is two UTF-16 units. One that lies across the excerpt's end is shown whole, not as a broken half."""
+        js = self.harness("""
+            const S={login:'s@example.com',name:'Bob Park'};
+            console.log(JSON.stringify(notifyText({type:'replied',pin:5,by:S,excerpt:'가'.repeat(79)+'😀나'}).body.toWellFormed()));
+            """)
+        self.assertEqual(json.loads(run_node(js)), "Bob Park님 답글: " + "가" * 79 + "😀")
+
     def test_cursor_prevents_refire_across_reloads_and_tabs(self):
         js = self.harness(r"""
             const S={login:'s@example.com',name:'S'};
@@ -5932,7 +6035,7 @@ class FrontendNotify(unittest.TestCase):
         self.assertIn(sq("tag:'pin-'+event.pin"), sq(extract_js_fn("notifyShow")))
         self.assertIn(sq("document.visibilityState==='visible'&&document.hasFocus()"), sq(extract_js_fn("notifyShow")))
         self.assertIn("pinNotifications().query()", JS_UPDATE_STUBS + extract_js_fn("pollLightOnce"))
-        self.assertIn("navigator.serviceWorker.register('/sw.js'", extract_js_fn("notifyRegister"))
+        self.assertIn("navigator.serviceWorker.register(at('/sw.js')", extract_js_fn("notifyRegister"))
 
 
 class FrontendBadgeWording(unittest.TestCase):
@@ -6294,6 +6397,7 @@ class ViewerFunctions2(unittest.TestCase):
                 extract_js_fn("pdoc"),
                 extract_js_fn("pinHasComparison"),
                 extract_js_fn("isRegion"),
+                extract_js_fn("pinFileName"),
                 extract_js_fn("locCopy"),
                 extract_js_fn("docChip"),
                 extract_js_fn("arcLoc"),
@@ -6331,7 +6435,8 @@ class SectionStrip(unittest.TestCase):
     """Exercise the section strip anchor and scroll fraction calculations."""
 
     def run_js(self, body):
-        out = run_node(extract_js_fn("outlineIndexAt") + "\n" + extract_js_fn("destinationFraction") + "\n" + body)
+        names = ("outlineIndexAt", "viewportPoint", "destinationTop", "destinationLeft", "destinationFraction")
+        out = run_node("\n".join([*map(extract_js_fn, names), body]))
         if out is None:
             self.skipTest("node is not installed")
         return json.loads(out)
@@ -6470,8 +6575,9 @@ class SectionStrip(unittest.TestCase):
 
     def test_dest_top_to_fraction(self):
         js = (
-            "console.log(JSON.stringify([destinationFraction([{},{name:'XYZ'},72,792,0],792),destinationFraction([{},{name:'XYZ'},72,396,0],792),"
-            "destinationFraction([{},{name:'Fit'}],792),destinationFraction([{},{name:'XYZ'},0,null,0],792),destinationFraction([{},{name:'XYZ'},0,900,0],792)]))"
+            "const V={width:612,height:792,transform:[1,0,0,-1,0,792]};"
+            "console.log(JSON.stringify([destinationFraction([{},{name:'XYZ'},72,792,0],V),destinationFraction([{},{name:'XYZ'},72,396,0],V),"
+            "destinationFraction([{},{name:'Fit'}],V),destinationFraction([{},{name:'XYZ'},0,null,0],V),destinationFraction([{},{name:'XYZ'},0,900,0],V)]))"
         )
         self.assertEqual(self.run_js(js), [0, 0.5, 0, 0, 0])
 

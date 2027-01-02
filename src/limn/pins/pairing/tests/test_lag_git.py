@@ -1,5 +1,5 @@
 """The lag list end to end on real repositories (spec §검증 목록): git_queries reads, lag_rules decides, through
-lag_service.compute_lag. Every repository is a temporary one made by plain git with fixed names and dates.
+lag_service.rows_in. Every repository is a temporary one made by plain git with fixed names and dates.
 
 The made-up manuscript: a heading, three paragraphs each with its own evidence (a citation, a reference and a number, a
 citation), two paragraphs with none (one group), and a closing heading. The Korean file is the source.
@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -21,10 +22,12 @@ from limn.pins.pairing import git_queries, lag_service
 from limn.pins.pairing.align_rules import align
 from limn.pins.pairing.block_rules import FLOAT_ENVS
 from limn.pins.pairing.git_queries import Budget
-from limn.pins.pairing.lag_service import KeptHistory, LagComputed, compute_lag
-from limn.pins.pairing.model import LagRow
-from limn.pins.pairing.reading_service import ReadDoc, read_document
+from limn.pins.pairing.lag_service import KeptHistory, rows_in
+from limn.pins.pairing.model import LagError, LagRow
+from limn.pins.pairing.reading_service import ReadDoc, file_blocks, read_document
 from limn.pins.pairing.tests.cases import PARSER, doc
+
+from helpers_old_git import old_git
 
 KR_BLOCKS = [
     "\\section{서론}\\label{s:intro}",
@@ -97,7 +100,8 @@ class Repo:
         self.git("commit", "-qm", "edit", date=date)
         return self.git("rev-parse", "HEAD").strip()
 
-    def lag(self, budget: Budget | None = None, history: KeptHistory | None = None) -> LagComputed:
+    def lag(self, budget: Budget | None = None, history: KeptHistory | None = None) -> tuple[LagRow, ...] | LagError:
+        """The rows of the pair as its files are now, or why there are none."""
         state = self.top.parent / "state"
         state.mkdir(exist_ok=True)
         read = [
@@ -107,10 +111,16 @@ class Repo:
         assert isinstance(source, ReadDoc) and isinstance(translation, ReadDoc)
         alignment = align(source.blocks, translation.blocks, False)
         kept = history or KeptHistory()
-        return compute_lag(alignment, source.lines, translation.lines, self.root, kept, budget or Budget())
+        git_lines = {**source.git_lines, **translation.git_lines}
+        split = partial(file_blocks, floats=FLOAT_ENVS, parser=PARSER)
+        budget = budget or Budget()
+        repo = git_queries.repository(self.root, budget)
+        if isinstance(repo, str):
+            return repo
+        return rows_in(repo, alignment, source.lines, translation.lines, kept, budget, split, git_lines)
 
     def rows(self, history: KeptHistory | None = None) -> tuple[LagRow, ...]:
-        outcome = self.lag(history=history).outcome
+        outcome = self.lag(history=history)
         assert isinstance(outcome, tuple), outcome
         return outcome
 
@@ -300,6 +310,183 @@ class LagOnRealRepositories(unittest.TestCase):
         self.repo.commit()
         self.assertEqual(self.repo.rows(), ())
 
+    def test_a_translation_paragraph_that_only_lost_the_sentence_the_source_lost_leaves_the_list(self):
+        """The same sentence is taken out of both versions: in one commit, or in the source first. No line of the
+        translation is newer for it, but the place was edited, and the row goes."""
+        shorter = kr(b1="첫 문단은 \\cite{k1} 을 따른다."), en(b1="The first paragraph follows \\cite{k1}.")
+        for name, together in (("one commit", True), ("the source first", False)):
+            with self.subTest(name):
+                repo = Repo(Path(self.tmp.name) / name.replace(" ", "-"))
+                repo.write(kr(), en())
+                repo.commit()
+                repo.write(*shorter)
+                if not together:
+                    repo.commit(repo.source)
+                    self.assertEqual(summary(repo.rows()), [("changed", "block", 5, 5)])
+                repo.commit() if together else repo.commit(repo.translation)
+                self.assertEqual(repo.rows(), ())
+
+    def test_the_source_edited_after_a_translation_paragraph_lost_a_sentence_is_measured_from_that_commit(self):
+        """A sentence goes from the translation between edits of other paragraphs; the source's paragraph is edited
+        after it. The row stays and names the commit the sentence went in, not one before or after it."""
+        lost = "The first paragraph follows \\cite{k1}."
+        self.repo.write(translation=en(b3="The third is the new result of \\cite{k3}."))
+        self.repo.commit()
+        self.repo.write(translation=en(b1=lost, b3="The third is the new result of \\cite{k3}."))
+        shortened = self.repo.commit()
+        self.repo.write(translation=en(b1=lost, b3="The third is the newest result of \\cite{k3}."))
+        self.repo.commit()
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 따른다."))
+        self.repo.commit()
+        rows = self.repo.rows()
+        self.assertEqual(summary(rows), [("changed", "block", 5, 5)])
+        self.assertEqual(rows[0].since and rows[0].since.commit, shortened)
+
+    def test_a_paragraph_removed_from_the_translation_does_not_answer_for_the_one_beside_it(self):
+        """The paragraph before goes from the translation, and an equation right under another paragraph does: neither
+        edit was the listed paragraph's, so its row stays with its own base."""
+        self.repo.write(kr(b2="둘째 문단은 식 \\ref{eq:a} 와 값 42 를 쓰고 하나를 더한다."))
+        self.repo.commit()
+        self.repo.write(translation=en(b1=""))
+        self.repo.commit()
+        rows = [row for row in self.repo.rows() if row.why == "changed"]
+        self.assertEqual([row.since and row.since.commit for row in rows], [self.first])
+
+    def test_a_block_stays_listed_when_the_one_that_touched_it_is_removed(self):
+        """No blank line stands between the listed block and the one removed from the translation. The listed block's own
+        text is as it was, so its row stays, with its own base - whatever the removed block was, on either side."""
+        equation = "\\begin{equation}\nx = 1\n\\end{equation}"
+        ko, edited, own = (
+            "첫 문단은 \\cite{k1} 을 따른다.",
+            "첫 문단은 \\cite{k1} 을 새로 따른다.",
+            "First follows \\cite{k1}.",
+        )
+        item_ko, item_en = "\\begin{itemize}\n%s\n\\end{itemize}", "\\begin{itemize}\n%s\n\\end{itemize}"
+        other_ko, other_en = "여기서 \\cite{k9} 를 쓴다.", "Here \\cite{k9} is used."
+        cases = {
+            "an equation below": (f"{ko}\n{equation}", f"{edited}\n{equation}", f"{own}\n{equation}", own),
+            "an equation above": (f"{equation}\n{ko}", f"{equation}\n{edited}", f"{equation}\n{own}", own),
+            "an equation inside": (
+                f"{ko}\n{equation}\n뒤가 이어진다.",
+                f"{edited}\n{equation}\n뒤가 이어진다.",
+                f"{own}\n{equation}\nMore follows.",
+                f"{own}\nMore follows.",
+            ),
+            "a heading above": (
+                f"\\subsection{{하나}}\n{ko}",
+                f"\\subsection{{하나}}\n{edited}",
+                f"\\subsection{{One}}\n{own}",
+                own,
+            ),
+            "the item after": (
+                item_ko % f"\\item {ko}\n이어진다.\n\\item {other_ko}",
+                item_ko % f"\\item {edited}\n이어진다.\n\\item {other_ko}",
+                item_en % f"\\item {own}\nIt goes on.\n\\item {other_en}",
+                item_en % f"\\item {own}\nIt goes on.",
+            ),
+            "the text below an equation": (
+                f"\\begin{{equation}}\\label{{e}}\nx = 1\n\\end{{equation}}\n{other_ko}",
+                f"\\begin{{equation}}\\label{{e}}\nx = 2\n\\end{{equation}}\n{other_ko}",
+                f"\\begin{{equation}}\\label{{e}}\nx = 1\n\\end{{equation}}\n{other_en}",
+                "\\begin{equation}\\label{e}\nx = 1\n\\end{equation}",
+            ),
+        }
+        for name, (source, source_edited, translation, shortened) in cases.items():
+            with self.subTest(name):
+                repo = Repo(Path(self.tmp.name) / name.replace(" ", "-"))
+                repo.write(kr(b1=source), en(b1=translation))
+                first = repo.commit()
+                repo.write(kr(b1=source_edited))
+                repo.commit()
+                before = [row.since and row.since.commit for row in repo.rows() if row.why == "changed"]
+                self.assertEqual(before, [first])
+                repo.write(translation=en(b1=shortened))
+                repo.commit()
+                after = [row.since and row.since.commit for row in repo.rows() if row.why == "changed"]
+                self.assertEqual(after, [first])
+
+    def test_a_line_added_and_removed_again_is_measured_from_its_removal(self):
+        """The paragraph lost a line, and later another that both versions had for a while. Between the two it had lost
+        nothing, so the commits before and after its last edit cannot be told apart by halving them."""
+        short_en, short_kr = "The first paragraph follows \\cite{k1}.", "첫 문단은 \\cite{k1} 을 따른다."
+        for k in range(2):
+            self.repo.write(translation=en(b3="Version %d of the third, by \\cite{k3}." % k))
+            self.repo.commit()
+        third = "Version 1 of the third, by \\cite{k3}."
+        self.repo.write(translation=en(b1=short_en, b3=third))
+        self.repo.commit()
+        self.repo.write(kr(b1=short_kr + "\n잠시 있던 줄."), en(b1=short_en + "\nA line for a while.", b3=third))
+        self.repo.commit()
+        self.repo.write(kr(b1=short_kr), en(b1=short_en, b3=third))
+        last = self.repo.commit()
+        self.assertEqual(self.repo.rows(), ())
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 새로 따른다."))
+        self.repo.commit()
+        self.assertEqual([row.since and row.since.commit for row in self.repo.rows()], [last])
+
+    def test_a_removal_on_a_branch_older_than_the_last_edit_moves_no_base_back(self):
+        """A branch shortened the paragraph before the other branch added to it: the later edit stays what the row is
+        measured from after the merge."""
+        middle = "A line between.\nAnother one between.\nA third between."
+        long_en = "The first paragraph follows \\cite{k1}.\n%s\nIts second line says the value 7." % middle
+        self.repo.write(translation=en(b1=long_en))
+        self.repo.commit()
+        self.repo.git("switch", "-qc", "side")
+        self.repo.write(translation=en(b1=long_en.rsplit("\n", 1)[0]))
+        self.repo.commit()
+        self.repo.git("switch", "-q", "main")
+        self.repo.write(translation=en(b1="A new line comes first.\n" + long_en))
+        edited = self.repo.commit()
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 새로 따른다.\n둘째 줄은 값 7 을 말한다."))
+        self.repo.commit()
+        self.repo.seconds += 1
+        self.repo.git("merge", "-q", "--no-ff", "-m", "merge", "side")
+        self.assertEqual([row.since and row.since.commit for row in self.repo.rows()], [edited])
+
+    def test_a_git_that_fails_once_while_removals_are_looked_for_takes_no_row_off(self):
+        """One diff of the second look fails once and works afterwards: what it would have said is not known, and the
+        paragraph, which only lost a line in the working tree, keeps its row and base."""
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 새로 따른다."))
+        self.repo.commit()
+        edits = []
+        for k in range(4):
+            self.repo.write(translation=en(b3="Version %d of the third, by \\cite{k3}." % k))
+            edits.append(self.repo.commit())
+        self.repo.write(
+            translation=en(b1="The first paragraph follows \\cite{k1}.", b3="Version 3 of the third, by \\cite{k3}.")
+        )
+        real = git_queries.committed_since
+        for failing in edits[:-1]:
+            with self.subTest(edits.index(failing)):
+                left = [failing]
+
+                def once(repo, base, files, budget, left=left):
+                    """git, except that it fails for the first diff from one commit."""
+                    if base in left:
+                        left.remove(base)
+                        return "git_failed"
+                    return real(repo, base, files, budget)
+
+                with mock.patch.object(git_queries, "committed_since", once):
+                    rows = self.repo.rows()
+                self.assertEqual([row.since and row.since.commit for row in rows], [self.first])
+
+    def test_a_translation_shortened_in_the_working_tree_stays_listed_until_it_is_committed(self):
+        """Which came first cannot be told of a removal not committed, so the row stays; the commit takes it off."""
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 따른다."))
+        self.repo.commit()
+        self.repo.write(translation=en(b1="The first paragraph follows \\cite{k1}."))
+        self.assertEqual(summary(self.repo.rows()), [("changed", "block", 5, 5)])
+        self.repo.commit()
+        self.assertEqual(self.repo.rows(), ())
+
+    def test_a_second_look_git_has_no_time_for_leaves_the_row(self):
+        """The look for removed lines fails: the rows found without it are the list, not an error."""
+        self.repo.write(kr(b1="첫 문단은 \\cite{k1} 을 따른다."), en(b1="The first paragraph follows \\cite{k1}."))
+        self.repo.commit()
+        with mock.patch.object(git_queries, "edits_since", return_value="timeout"):
+            self.assertEqual(summary(self.repo.rows()), [("changed", "block", 5, 5)])
+
     def test_blank_and_comment_only_changes_do_not_count(self):
         text = kr(b2="둘째 문단은 식 \\ref{eq:a} 와 값 42 를 쓴다. % a note\n% a comment line\n")
         self.repo.write(text.replace("\\section{결론}", "\n\n\\section{결론}"))
@@ -312,7 +499,7 @@ class LagOnRealRepositories(unittest.TestCase):
         plain.root.mkdir()
         plain.source, plain.translation = "kr.tex", "en.tex"
         plain.write(kr(), en())
-        self.assertEqual(plain.lag(), LagComputed(None, "no_git"))
+        self.assertEqual(plain.lag(), "no_git")
 
     def test_a_git_that_exits_non_zero(self):
         real = git_queries.read_git
@@ -321,7 +508,7 @@ class LagOnRealRepositories(unittest.TestCase):
             return (1, "", "boom") if "blame" in args else real(args, cwd, timeout)
 
         with mock.patch.object(git_queries, "read_git", failing):
-            self.assertEqual(self.repo.lag().outcome, "git_failed")
+            self.assertEqual(self.repo.lag(), "git_failed")
 
     def test_a_git_past_the_budget(self):
         now = [0.0]
@@ -332,7 +519,7 @@ class LagOnRealRepositories(unittest.TestCase):
 
         with mock.patch.object(git_queries, "read_git", slow):
             computed = self.repo.lag(Budget(20.0, clock=lambda: now[0]))
-        self.assertEqual(computed, LagComputed(None, "timeout"))
+        self.assertEqual(computed, "timeout")
 
     def test_more_base_commits_than_the_limit(self):
         retold = {"b1": "The first, retold, follows \\cite{k1}.\nIts second line says the value 7."}
@@ -342,9 +529,9 @@ class LagOnRealRepositories(unittest.TestCase):
         self.repo.write(translation=en(**retold))
         self.repo.commit(self.repo.translation)  # three base commits now: the first, and one per retold paragraph
         with mock.patch.object(lag_service, "BASES_MAX", 2):
-            self.assertEqual(self.repo.lag().outcome, "too_much_history")
+            self.assertEqual(self.repo.lag(), "too_much_history")
         with mock.patch.object(lag_service, "BASES_MAX", 3):
-            self.assertIsInstance(self.repo.lag().outcome, tuple)
+            self.assertIsInstance(self.repo.lag(), tuple)
 
     def test_blame_runs_once_per_translation_file(self):
         calls: list[list[str]] = []
@@ -373,7 +560,7 @@ class LagOnRealRepositories(unittest.TestCase):
         )
         self.assertEqual(summary(self.repo.rows()), [("changed", "block", 12, 10)])
 
-    def test_editing_only_the_working_tree_runs_one_diff_and_reads_no_history(self):
+    def test_editing_only_the_working_tree_diffs_only_the_working_tree_and_reads_no_history(self):
         calls: list[list[str]] = []
         real = git_queries.read_git
 
@@ -389,14 +576,15 @@ class LagOnRealRepositories(unittest.TestCase):
         history = KeptHistory()
         with mock.patch.object(git_queries, "read_git", counting):
             first = self.repo.rows(history)
-        self.assertEqual(sum("diff" in c for c in calls), 3)  # two base commits to HEAD, HEAD to the working tree
+        self.assertEqual(sum("diff" in c for c in calls), 5)  # the source: two bases to HEAD, HEAD to the working
+        # tree; the translation, whose old lines went since the listed row's base: that base to HEAD, HEAD to the tree
         self.repo.write(
             kr(b2="둘째 문단은 식 \\ref{eq:a} 와 값 43 을 쓴다.", b3="셋째 문단은 \\cite{k3} 의 새 결과다.")
         )
         calls.clear()
         with mock.patch.object(git_queries, "read_git", counting):
             again = self.repo.rows(history)
-        self.assertEqual(sum("diff" in c for c in calls), 1)
+        self.assertEqual([c[-3:-1] for c in calls if "diff" in c], [["HEAD", "--"], ["HEAD", "--"]])
         self.assertFalse(any("rev-list" in c for c in calls))
         self.assertEqual(summary(first), [("changed", "block", 10, 10)])
         self.assertEqual(again, self.repo.rows())
@@ -418,7 +606,7 @@ class LagOnRealRepositories(unittest.TestCase):
 
         self.repo.write(kr(b3="셋째 문단은 \\cite{k3} 의 새 결과다."))
         with mock.patch.object(git_queries, "read_git", failing):
-            self.assertEqual(self.repo.lag().outcome, "git_failed")
+            self.assertEqual(self.repo.lag(), "git_failed")
 
     def test_an_untracked_translation_file_is_all_uncommitted(self):
         repo = Repo(Path(self.tmp.name) / "fresh")
@@ -447,8 +635,42 @@ class LagPaths(unittest.TestCase):
         rows = repo.rows()
         self.assertEqual(summary(rows), [("changed", "block", 8, 8)])
         self.assertEqual(rows[0].source.ranges[0].file, "kr.tex")
-        computed = repo.lag()
-        self.assertEqual(computed.repo and computed.repo.prefix, "paper/")
+        self.assertEqual(git_queries.repository(repo.root, Budget()).prefix, "paper/")
+
+    def test_a_name_git_writes_in_quotes_is_the_file_it_names(self):
+        """git writes a name with a quote, a backslash or a control character in C quotes and with escapes, and the
+        lines changed in it are still that file's."""
+        repo = Repo(Path(self.tmp.name) / "quoted", source='원문 "1"\\초안.tex', translation="en\t2.tex")
+        repo.write(kr(), en())
+        repo.commit()
+        repo.write(kr(b2="둘째 문단은 식 \\ref{eq:a} 와 값 43 을 쓴다."))
+        repo.commit(repo.source)
+        rows = repo.rows()
+        self.assertEqual(summary(rows), [("changed", "block", 8, 8)])
+        self.assertEqual(rows[0].source.ranges[0].file, repo.source)
+
+    def test_a_repository_with_no_commit_yet_cannot_tell_which_side_came_first(self):
+        """No commit is no failure of git: every paragraph of the two new files is there, unsure and since no commit."""
+        repo = Repo(Path(self.tmp.name) / "empty")
+        repo.write(kr(), en())
+        self.assertEqual({(row.why, row.since) for row in repo.rows()}, {("unsure", None)})
+
+    def test_an_older_git_names_the_same_folders(self):
+        """git before 2.31 has no way to be asked for absolute paths: what it names relative to the manuscript folder is
+        the same folder - for one below the top and for a linked worktree - and the pair keeps its list."""
+        repo = Repo(Path(self.tmp.name) / "repo", sub="paper")
+        repo.write(kr(), en())
+        repo.commit()
+        linked = Path(self.tmp.name) / "linked"
+        repo.git("worktree", "add", "-q", "-b", "side", str(linked))
+        roots = (repo.root, repo.top, linked / "paper")
+        newer = [git_queries.repository(root, Budget()) for root in roots]
+        with old_git():
+            self.assertEqual([git_queries.repository(root, Budget()) for root in roots], newer)
+        for found in newer:
+            assert isinstance(found, git_queries.Repository), found
+            self.assertTrue(found.git_dir.is_absolute() and (found.git_dir / "HEAD").is_file(), found)
+            self.assertTrue((found.common_dir / "refs").is_dir(), found)
 
     def test_a_folder_name_with_a_line_separator_is_a_repository(self):
         """git names the folders one to a line, and only LF ends a line: U+2028 in a folder's name does not cut the top

@@ -1,11 +1,12 @@
-"""Layout work counted from a Chrome trace, for the browser tests that hold a cost by a count rather than a duration
+"""Layout and style work counted from a Chrome trace, for the browser tests that hold a cost by a count rather than a duration
 (docs/handbook/verification.md): test_viewer_list_scroll (the pin cards, #305) and test_viewer_verdict_scroll (the page
 verdict lines, #322).
 
 Each page PDF.js draws for the first time adds its embedded fonts to document.fonts, and every font added makes the
 browser lay out all the text in the page again. SCROLL_ADDING_FONTS does that as PDF.js does (a FontFace from bytes under
 a family no text uses) while it scrolls the PDF area, so it needs no PDF with embedded fonts; traced() runs it under a
-Chrome trace, and laid_out() reads what each layout walked (the Layout event's dirtyObjects).
+Chrome trace, and laid_out() reads what each layout walked (the Layout event's dirtyObjects). restyled() reads the same of
+each style recalculation (the UpdateLayoutTree event's elementCount).
 """
 
 import base64
@@ -64,4 +65,14 @@ def laid_out(events):
         e["args"]["beginData"]["dirtyObjects"]
         for e in events
         if e.get("name") == "Layout" and "beginData" in e.get("args", {})
+    ]
+
+
+def restyled(events):
+    """The elements each style recalculation in the trace events worked out again (the UpdateLayoutTree event's
+    elementCount), in their order."""
+    return [
+        e["args"]["elementCount"]
+        for e in events
+        if e.get("name") == "UpdateLayoutTree" and "elementCount" in e.get("args", {})
     ]

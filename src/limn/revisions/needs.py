@@ -93,7 +93,7 @@ class PinProjection(LocatedPin, Protocol):
     @property
     def changes(self) -> Sequence[PinChange]:
         """The ranges recorded at the pin's current close; they count only on the commit close_ref names
-        (revisions.core.matching_pin_changes)."""
+        (revisions.commit_scope.matching_pin_changes)."""
         ...
 
     @property

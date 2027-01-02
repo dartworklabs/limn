@@ -1,7 +1,7 @@
 """The Trash and bulk clear through the feature slice: delete, restore, purge, expiry, clear.
 
-v0.2.2 (issue #8) replaced the dropped section with a Trash: a deleted pin is kept 30 days, then purged - on startup,
-on a drop, and on normal reads at most once an hour (never on a light poll). Someone else's delete notifies the
+v0.2.2 (issue #8) replaced the dropped section with a Trash: a deleted pin is kept 30 days, then hidden, and purged by
+upkeep once the clock has said so for a week (never on a read or another write). Someone else's delete notifies the
 author, only the owner deletes permanently, and pins.md never lists the Trash. ClearEndpoint is POST /api/clear, the
 one bulk-destructive operation (the v0.2.1 QA, finding B): owner only, behind a confirmation phrase, archived to a
 backup and recorded as an event. The audit lines of clear and purge are test_audit.py; the Trash in the viewer is
@@ -10,6 +10,7 @@ test_viewer_browser.py.
 Run: uv run pytest -q src/limn/pins/tests/test_trash.py
 """
 
+import errno
 import io
 import json
 import threading
@@ -19,16 +20,17 @@ from contextlib import contextmanager, redirect_stderr
 from datetime import datetime
 from unittest import mock
 
-from limn.builds import artifacts as build
+from limn.builds import document_store
 from limn.collaboration.events import NOTIFY_TYPES
 from limn.pins import runtime as pin_runtime, store as limn_store
-from limn.pins.location import position
+from limn.pins.location import estimation
 from limn.pins.model import PinNotFound
 from limn.pins.store import dump_jsonl
 from limn.pins.trash.rules import AlreadyLive, NotInTrash
+from limn.platform import files
 from limn.platform.files import atomic_write
 
-from helpers import ApplicationFixture, Base, blank_png, minimal_pdf, ps, set_config, trash_records
+from helpers import ApplicationFixture, blank_png, minimal_pdf, ps, set_config, trash_records
 from helpers_access import ALICE, BOB, CAROL, CLEAR_BODY, DAVE, TS_HOST, AccessBase, actor, token_create
 from helpers_authority import post_authority
 
@@ -39,7 +41,7 @@ A, B = actor(ALICE), actor(BOB)
 def restarted_application() -> Iterator[ApplicationFixture]:
     """Use cached pages to restart without TeX, then stop the run before test teardown."""
     doc = ps.APP.docs[0]
-    pages = build.cur_pages(doc)
+    pages = document_store.cur_pages(doc)
     pages.mkdir(parents=True, exist_ok=True)
     (pages / doc.pdf_name).write_bytes(minimal_pdf())
     (pages / "page-1.png").write_bytes(blank_png(10, 10))
@@ -48,6 +50,15 @@ def restarted_application() -> Iterator[ApplicationFixture]:
         yield fresh
     finally:
         fresh.RT.stop()
+
+
+def upkeep_over_a_week(after=0):
+    """An upkeep pass `after` seconds from now by the clock and another eight days later: an entry past its days at the
+    first is deleted for good at the second (limn.pins.retention.due_now)."""
+    begin = time.time() + after
+    for now in (begin, begin + 8 * 86400):
+        with mock.patch.object(ps.time, "time", return_value=now):
+            ps.APP.assembly.pins.startup.maintain()
 
 
 class TrashApi(AccessBase):
@@ -83,12 +94,14 @@ class TrashApi(AccessBase):
     def test_trash_listing_carries_the_purge_time(self):
         self.put_dropped(70, 10)
         rec = ps.APP.pin_listing.dropped_payload()[0]
-        self.assertAlmostEqual(rec["expires_ts"], position.epoch(rec["dropped_at"]) + 30 * 86400, delta=1)
+        self.assertAlmostEqual(rec["expires_ts"], estimation.epoch(rec["dropped_at"]) + 30 * 86400, delta=1)
         self.assertNotIn("expires_ts", trash_records()[0])  # computed, never stored
 
     def test_iso_timestamps_with_an_offset_expire_too(self):
+        """An ISO dropped_at with an offset is a readable age, so the entry expires like any other."""
         self.put_dropped(71, None, dropped_at="2026-01-01T10:00:00+09:00")
-        self.assertEqual(ps.APP.pin_trash.purge_trash(), 1)
+        upkeep_over_a_week()
+        self.assertEqual(self.dropped_file(), [])
 
     def test_unreadable_trash_lines_are_kept_in_a_backup(self):
         """A later drop saves unreadable original Trash bytes before replacing the file."""
@@ -100,15 +113,15 @@ class TrashApi(AccessBase):
         self.assertIn("{not json", baks[0].read_text(encoding="utf-8"))
 
     def test_a_failing_purge_never_stops_the_server(self):
-        """A failed retention write warns without advancing the clock, so the next read retries it."""
-        from unittest import mock
-
+        """A retention pass that cannot write warns and leaves the Trash as it is; the next pass purges the entry."""
         self.put_dropped(72, 40)
-        ps.APP.RT.trash_checked[0] = 0
-        with mock.patch.object(limn_store, "atomic_write", side_effect=OSError("read-only")):  # the Trash writer's
-            self.assertEqual(ps.APP.pin_trash.maybe_purge_trash(), 0)
-        self.assertEqual(ps.APP.RT.trash_checked[0], 0)
-        self.assertEqual(ps.APP.pin_trash.maybe_purge_trash(), 1)
+        output = io.StringIO()
+        with redirect_stderr(output), mock.patch.object(limn_store, "replace_files", side_effect=OSError("read-only")):
+            ps.APP.assembly.pins.startup.maintain()
+        self.assertIn("warning: pin maintenance failed: read-only", output.getvalue())
+        self.assertNotIn("trash: purged", output.getvalue())
+        self.assertEqual([r["id"] for r in self.dropped_file()], [72])
+        upkeep_over_a_week()
         self.assertEqual(self.dropped_file(), [])
 
     def test_someone_elses_delete_notifies_the_author(self):
@@ -148,18 +161,19 @@ class TrashApi(AccessBase):
         ids = sorted(r["id"] for r in ps.APP.pin_listing.dropped_payload())
         self.assertEqual(ids, [51, 52])  # a read never shows an expired pin...
         self.assertEqual(sorted(r["id"] for r in self.dropped_file()), [50, 51, 52])  # ...and never writes
-        self.assertEqual(ps.APP.pin_trash.purge_trash(), 1)
+        upkeep_over_a_week()  # #51 is past its days after the first pass
         self.assertEqual(sorted(r["id"] for r in self.dropped_file()), [51, 52])
-        self.assertEqual(
-            ps.APP.pin_trash.purge_trash(now=time.time() + 2 * 86400), 1
-        )  # two days later #51 is 31 days old
+        upkeep_over_a_week(after=8 * 86400)
         self.assertEqual([r["id"] for r in self.dropped_file()], [52])
 
-    def test_a_drop_purges_expired_pins(self):
+    def test_a_drop_leaves_expired_pins_to_upkeep(self):
+        """The clock may be wrong at the moment of a write, so only upkeep, which has seen it for a week, deletes for
+        good; the entry past its days stays out of sight."""
         self.put_dropped(60, 40)
         pid = self.pin_id(ALICE)
         self.call("POST", "/api/pins/%d/drop" % pid, None, ALICE)
-        self.assertEqual([r["id"] for r in self.dropped_file()], [pid])
+        self.assertEqual([r["id"] for r in self.dropped_file()], [60, pid])
+        self.assertEqual([r["id"] for r in ps.APP.pin_listing.dropped_payload()], [pid])
 
     def test_an_expired_pin_cannot_be_restored(self):
         self.put_dropped(61, 45)
@@ -220,6 +234,10 @@ class TrashApi(AccessBase):
         self.assertNotRegex(md, r"\n\| %d[ ·|]" % pid)
 
 
+class Killed(BaseException):
+    """The process ended here."""
+
+
 class TrashRecovery(AccessBase):
     """A partially written move always has one authoritative, visible copy of its pin."""
 
@@ -249,14 +267,15 @@ class TrashRecovery(AccessBase):
         atomic_write(ps.APP.C.dropped, dump_jsonl(self.dropped_file() + [rec]))
 
     def fail_after_write(self, filename):
-        """Replace a requested file, then model process failure before the next store write."""
+        """Replace a requested file, then model the end of the process before the next store write: Killed is no error
+        that code of the store could answer."""
         real = limn_store.atomic_write
 
-        def write(path, data):
+        def write(path, data, **how):
             """Persist the file, then interrupt exactly after the selected replacement."""
-            real(path, data)
+            real(path, data, **how)
             if path.name == filename:
-                raise OSError("interrupted after " + filename)
+                raise Killed("interrupted after " + filename)
 
         return mock.patch.object(limn_store, "atomic_write", side_effect=write)
 
@@ -267,7 +286,7 @@ class TrashRecovery(AccessBase):
         self.put_dropped(pid, 0)
         before = ps.APP.C.dropped.read_bytes()
         n_events = len(ps.APP.notices.read()[0])
-        audit_path = ps.APP.C.audit_file
+        audit_path = ps.APP.C.state / "audit.jsonl"
         before_audit = audit_path.read_bytes() if audit_path.exists() else b""
 
         self.assertEqual(ps.APP.pin_listing.dropped_payload(), [])
@@ -311,7 +330,7 @@ class TrashRecovery(AccessBase):
 
         output = io.StringIO()
         with redirect_stderr(output):
-            self.assertEqual(ps.APP.pin_trash.purge_trash(), 0)
+            ps.APP.assembly.pins.startup.maintain()
         self.assertNotIn("trash: purged", output.getvalue())
         self.assertIn("trash: reconciled 1 live shadow(s)", output.getvalue())
         self.assertEqual(self.dropped_file(), [])
@@ -321,16 +340,21 @@ class TrashRecovery(AccessBase):
         self.assertIsNotNone(self.pin(pid))
 
     def test_cleanup_counts_expiry_separately_from_live_shadows(self):
-        """Retention count and log exclude even an expired copy of a still-live pin."""
+        """A pass logs how many entries it deleted for their age and, apart, how many copies of live pins - an expired
+        copy of a still-live pin among them - and logs nothing when the Trash had nothing to give up."""
         pid = self.pin_id(ALICE)
         self.put_dropped(pid, 31)
         self.put_dropped(900, 31)
         output = io.StringIO()
         with redirect_stderr(output):
-            self.assertEqual(ps.APP.pin_trash.purge_trash(), 1)
-        self.assertIn("trash: purged 1 pin(s)", output.getvalue())
+            upkeep_over_a_week()
+        self.assertIn("trash: 1 pin(s) are past their 30 days", output.getvalue())
+        self.assertIn("trash: purged 1 pin(s) deleted more than 30 days ago", output.getvalue())
         self.assertIn("trash: reconciled 1 live shadow(s)", output.getvalue())
         self.assertEqual(self.dropped_file(), [])
+        with redirect_stderr(io.StringIO()) as quiet:
+            ps.APP.assembly.pins.startup.maintain()
+        self.assertNotIn("trash:", quiet.getvalue())
 
     def test_startup_ignores_trash_read_error(self):
         """A cleanup read error warns and does not prevent startup from rendering live pins."""
@@ -344,15 +368,14 @@ class TrashRecovery(AccessBase):
             self.assertIn("warning: pin maintenance failed:", output.getvalue())
             self.assertRegex(fresh.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
 
-    def test_failed_cleanup_retries_without_waiting_an_hour(self):
-        """A failed Trash read leaves the last successful check time so the next read can retry."""
+    def test_failed_cleanup_retries_at_the_next_pass(self):
+        """A failed Trash read changes nothing, and the next pass removes the copy of the live pin."""
         pid = self.pin_id(ALICE)
         self.put_dropped(pid, 31)
-        ps.APP.RT.trash_checked[0] = 0
         with mock.patch.object(limn_store.PinStore, "read_dropped", side_effect=OSError("unreadable")):
-            self.assertEqual(ps.APP.pin_trash.maybe_purge_trash(), 0)
-        self.assertEqual(ps.APP.RT.trash_checked[0], 0)
-        self.assertEqual(ps.APP.pin_trash.maybe_purge_trash(), 0)
+            ps.APP.assembly.pins.startup.maintain()
+        self.assertEqual([r["id"] for r in self.dropped_file()], [pid])
+        ps.APP.assembly.pins.startup.maintain()
         self.assertEqual(self.dropped_file(), [])
 
     def test_drop_and_restore_render_before_the_first_file_replacement(self):
@@ -406,7 +429,7 @@ class TrashRecovery(AccessBase):
                 pid = self.pin_id(ALICE)
                 before_events = len(ps.APP.notices.read()[0])
                 before_md = ps.APP.C.pins_md.read_bytes()
-                with self.fail_after_write(stage), self.assertRaises(OSError):
+                with self.fail_after_write(stage), self.assertRaises(Killed):
                     ps.APP.pin_trash.drop_pin(pid, post_authority(ps.APP.pin_trash.context().store, B, "drop", pid))
                 live = any(pin.core.id == pid for pin in ps.APP.read_pins()[0])
                 self.assertEqual(live, stage == "pins.dropped.jsonl")
@@ -441,7 +464,7 @@ class TrashRecovery(AccessBase):
                 pid = self.pin_id(ALICE)
                 ps.APP.pin_trash.drop_pin(pid, post_authority(ps.APP.pin_trash.context().store, A, "drop", pid))
                 before_md = ps.APP.C.pins_md.read_bytes()
-                with self.fail_after_write(stage), self.assertRaises(OSError):
+                with self.fail_after_write(stage), self.assertRaises(Killed):
                     ps.APP.pin_trash.restore_pin(
                         pid, post_authority(ps.APP.pin_trash.context().store, A, "restore", pid)
                     )
@@ -459,7 +482,7 @@ class TrashRecovery(AccessBase):
         """Startup prunes a shadow and rerenders pins.md after a committed live write fails next."""
         pid = self.pin_id(ALICE)
         ps.APP.pin_trash.drop_pin(pid, post_authority(ps.APP.pin_trash.context().store, A, "drop", pid))
-        with self.fail_after_write("pins.jsonl"), self.assertRaises(OSError):
+        with self.fail_after_write("pins.jsonl"), self.assertRaises(Killed):
             ps.APP.pin_trash.restore_pin(pid, post_authority(ps.APP.pin_trash.context().store, A, "restore", pid))
         self.assertEqual(sum(row["id"] == pid for row in self.dropped_file()), 1)
         self.assertNotRegex(ps.APP.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
@@ -480,7 +503,7 @@ class TrashRecovery(AccessBase):
         """The live file remains authoritative if the drop commits before pins.md fails."""
         pid = self.pin_id(ALICE)
         before_events = len(ps.APP.notices.read()[0])
-        with self.fail_after_write("pins.jsonl"), self.assertRaises(OSError):
+        with self.fail_after_write("pins.jsonl"), self.assertRaises(Killed):
             ps.APP.pin_trash.drop_pin(pid, post_authority(ps.APP.pin_trash.context().store, B, "drop", pid))
         self.assertIsNone(next((pin for pin in ps.APP.read_pins()[0] if pin.core.id == pid), None))
         self.assertRegex(ps.APP.C.pins_md.read_text(encoding="utf-8"), r"\n\| %d[ ·|]" % pid)
@@ -493,7 +516,7 @@ class TrashRecovery(AccessBase):
 
 
 class LazyTrashExpiry(AccessBase):
-    """A long-running server drops expired Trash entries during normal reads, at most once an hour, never on a light poll."""
+    """A long-running server drops expired Trash entries in its upkeep passes; no read removes one."""
 
     def setUp(self):
         super().setUp()
@@ -513,8 +536,9 @@ class LazyTrashExpiry(AccessBase):
     def ids(self):
         return sorted(r["id"] for r in trash_records())
 
-    def test_hourly_purge_on_reads_with_a_fake_clock(self):
-        """Normal reads prune once per hour while light polls leave the Trash file alone."""
+    def test_only_an_upkeep_pass_purges_with_a_fake_clock(self):
+        """Neither a light poll nor a list read removes an expired entry; upkeep does, once it has found the entry so
+        for a week, however recent the last pass."""
         from unittest import mock
 
         t0 = time.time()
@@ -524,15 +548,15 @@ class LazyTrashExpiry(AccessBase):
             self.assertEqual(self.ids(), [80])
             self.assertEqual(self.call("GET", "/api/pins")[0], 200)  # a normal read never purges
             self.assertEqual(self.ids(), [80])
-            ps.APP.assembly.pins.startup.maintain()
+            upkeep_over_a_week()
             self.assertEqual(self.ids(), [])
             self.put_dropped(81, t0 - 31 * 86400)
-            self.call("GET", "/api/pins?all=1")  # within the hour: no second check
+            self.call("GET", "/api/pins?all=1")
             self.assertEqual(self.ids(), [81])
         with mock.patch.object(ps.time, "time", return_value=t0 + 3601):
             self.call("GET", "/pins.md")
             self.assertEqual(self.ids(), [81])
-            ps.APP.assembly.pins.startup.maintain()
+            upkeep_over_a_week()
             self.assertEqual(self.ids(), [])
 
     def test_an_entry_expiring_while_the_server_runs(self):
@@ -546,16 +570,8 @@ class LazyTrashExpiry(AccessBase):
         with mock.patch.object(ps.time, "time", return_value=t0 + 2 * 3600):
             self.call("GET", "/api/pins")
             self.assertEqual(self.ids(), [82])
-            ps.APP.assembly.pins.startup.maintain()
+            upkeep_over_a_week()
             self.assertEqual(self.ids(), [])
-
-
-class TrashClockStart(Base):
-    """Startup Trash cleanup starts the hourly retention clock."""
-
-    def test_startup_purge_starts_the_hourly_clock(self):
-        ps.APP.pin_trash.purge_trash()
-        self.assertGreater(ps.APP.RT.trash_checked[0], time.time() - 5)
 
 
 # ---------------------------------------------------------------- POST /api/clear: owner only, a confirmation phrase, a backup (v0.2.1 QA B)
@@ -650,7 +666,7 @@ class ClearEndpoint(AccessBase):
         before_live = ps.APP.C.pins_jsonl.read_bytes()
         before_md = ps.APP.C.pins_md.read_bytes()
         before_events = len(ps.APP.notices.read()[0])
-        audit = ps.APP.C.audit_file
+        audit = ps.APP.C.state / "audit.jsonl"
         before_audit = audit.read_bytes() if audit.exists() else b""
         with (
             mock.patch.object(limn_store.PinStore, "write_dropped", side_effect=OSError("read-only")),
@@ -680,37 +696,51 @@ class ClearEndpoint(AccessBase):
         self.assertEqual(ps.APP.C.pins_jsonl.read_bytes(), before_live)
         self.assertEqual(self.backups(), [])
 
+    def test_a_clear_without_room_on_the_disk_moves_nothing(self):
+        """A full disk cannot take the empty list. The clear fails before the pins move to their archive - a move needs
+        no room, so they would be gone while the owner reads that it failed - and it goes through once there is room."""
+        stored = (ps.APP.C.pins_jsonl.read_bytes(), ps.APP.C.pins_md.read_bytes())
+        with mock.patch.object(files.os, "fsync", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            self.assertEqual(self.call("POST", "/api/clear", CLEAR_BODY, ALICE)[0], 500)
+        self.assertEqual(self.backups(), [])
+        self.assertEqual((ps.APP.C.pins_jsonl.read_bytes(), ps.APP.C.pins_md.read_bytes()), stored)
+        self.assertEqual(list(ps.APP.C.state.glob(".pins.md.tmp*")), [])
+        code, answer = self.call("POST", "/api/clear", CLEAR_BODY, ALICE)
+        self.assertEqual((code, answer["cleared"], self.backups()), (200, 2, [answer["archive"]]))
+
     def test_clear_markdown_write_failure_keeps_archive_and_restart_repairs_list(self):
-        """After archive rename, a Markdown failure keeps pin bytes in backup and startup clears stale work text."""
+        """After archive rename, a Markdown failure keeps pin bytes in backup and startup clears stale work text. The
+        pins are gone from the list, so the answer, the notice and the audit line say that they were cleared."""
         shadow = dict(ps.APP.read_pins()[0][0].record)
         shadow.update(dropped_by=B, dropped_at=time.strftime("%Y-%m-%d %H:%M:%S"))
         atomic_write(ps.APP.C.dropped, dump_jsonl([shadow]))
         before_live = ps.APP.C.pins_jsonl.read_bytes()
         before_md = ps.APP.C.pins_md.read_bytes()
         before_events = len(ps.APP.notices.read()[0])
-        audit = ps.APP.C.audit_file
+        audit = ps.APP.C.state / "audit.jsonl"
         before_audit = audit.read_bytes() if audit.exists() else b""
-        real_write = limn_store.atomic_write
+        real_replace = files.os.replace
 
-        def fail_markdown(path, text):
-            """Fail the first Markdown replacement after the live file has moved to its archive."""
-            if path == ps.APP.C.pins_md:
+        def fail_markdown(source, target):
+            """Fail the replacement of the Markdown list, after the live file has moved to its archive."""
+            if target == ps.APP.C.pins_md:
                 raise OSError("markdown unavailable")
-            real_write(path, text)
+            real_replace(source, target)
 
-        with (
-            mock.patch.object(limn_store, "atomic_write", side_effect=fail_markdown),
-            self.assertRaisesRegex(OSError, "markdown unavailable"),
-        ):
-            ps.APP.pin_trash.clear_pins(post_authority(ps.APP.pin_trash.context().store, dict(A), "clear", None))
+        with mock.patch.object(files.os, "replace", side_effect=fail_markdown):
+            answer = ps.APP.pin_trash.clear_pins(
+                post_authority(ps.APP.pin_trash.context().store, dict(A), "clear", None)
+            )
         self.assertFalse(ps.APP.C.pins_jsonl.exists())
         archives = self.backups()
         self.assertEqual(len(archives), 1)
+        self.assertEqual(answer, {"cleared": 2, "archive": archives[0]})
         self.assertEqual((ps.APP.C.state / archives[0]).read_bytes(), before_live)
         self.assertEqual(ps.APP.C.pins_md.read_bytes(), before_md)
         self.assertEqual(trash_records(), [])
-        self.assertEqual(len(ps.APP.notices.read()[0]), before_events)
-        self.assertEqual(audit.read_bytes() if audit.exists() else b"", before_audit)
+        self.assertEqual(len(ps.APP.notices.read()[0]), before_events + 1)
+        added = audit.read_bytes().removeprefix(before_audit).splitlines()
+        self.assertEqual([json.loads(line)["action"] for line in added], ["cleared"])
 
         with (
             restarted_application() as fresh,

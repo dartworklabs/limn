@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
 
 from limn.pins.location import range as source_range
 from limn.pins.location.figure import PickedElement
@@ -85,19 +84,22 @@ class PinLocationService:
                     publication.pdf,
                     on_screen.pages,
                     publication.input_names(rng.file),
+                    line_boxes=publication.line_boxes if doc.has_line_map else None,
+                    built_lines=publication.built_lines,
                     geometry_cache=ctx.geometry,
-                    typst_boxes=publication.typst_boxes if doc.uses_typst else None,
+                    page_words=ctx.words,
+                    traced_pages=ctx.traced,
                 ).pieces
         return source_range.snippet_api(
             rng,
             levels,
             ctx.envs,
-            source_ladder and not doc.uses_typst,
+            source_ladder and not doc.has_line_map,
             text,
             boxes,
             boxes_build=None if on_screen is None else on_screen.build,
         )
 
-    def overlaps(self, rng: SourceRange) -> dict[str, Any]:
+    def overlaps(self, rng: SourceRange) -> dict[str, object]:
         """Find open pins that intersect a validated source range."""
         return source_range.overlaps_api(rng, self.context().overlaps)

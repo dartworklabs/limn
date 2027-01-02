@@ -56,7 +56,7 @@ function bannerCompare() {
       });
   const what = isRegionPick
     ? candidate.quote
-      ? String(candidate.quote).slice(0, 40)
+      ? [...String(candidate.quote)].slice(0, 40).join('')
       : translate('글자 없는 영역')
     : rung && rung.label
       ? levelLabel(rung.label)

@@ -9,6 +9,9 @@ const CONFIRMING = new Set<number>();
 // The pins whose [확인] waits for its undo, by id: off the review list meanwhile, but a page verdict line still counts
 // them (verdict/flow-line.ts).
 const CONFIRMING_PIN: Map<number, Pin> = new Map();
+// The pins whose [삭제] is out, by id: kept out of every pin snapshot meanwhile (dropPin, pins/flow-actions.ts). The
+// value: the pin as the newest snapshot read since has it, or null where that one has it no more.
+const DELETING: Map<number, Pin | null> = new Map();
 // The pins whose [영구 삭제] is out, by id: the Trash leaves them out meanwhile (purgePin, pins/flow-actions.ts).
 const PURGING = new Set<number>();
 // This tab's own close/drop/reopen/restore already said so where it happened, so the next loadPins()'s notePinChanges
@@ -24,4 +27,4 @@ function markMine(id: number | null) {
 // The comparisons open in cards (pin id -> its element and the close it was read for). A list redraw makes the cards anew,
 // so the element is kept here and put back in its card's slot (flow-inline-change.ts seatCardChanges), as an open reply is.
 const CARD_CHANGES = new Map<number, { element: HTMLElement; close: ReviewClose | null }>();
-export { CARD_CHANGES, CONFIRMING, CONFIRMING_PIN, PURGING, MY_ACTIONS, markMine };
+export { CARD_CHANGES, CONFIRMING, CONFIRMING_PIN, DELETING, PURGING, MY_ACTIONS, markMine };

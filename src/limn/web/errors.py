@@ -5,7 +5,7 @@ HTTPError is the one exception the handler turns into an error response ({"error
 the messages are never reworded - the viewer shows English by the reason (ui_en.json `reason:<code>`). InputRejected is the value a
 boundary parser returns instead of raising. The tables below give pin-scoping refusals (limn.revisions.scope) their texts.
 Pick refusals live with the location feature; comparison worker failures live with the revision feature.
-BUILD_FAILURES gives a failed document build (limn.builds.artifacts.FailedBuild) the text its log opens with;
+BUILD_FAILURES gives a failed document build (limn.builds.values.FailedBuild) the text its log opens with;
 build_failure_log() is handed to the build the same way.
 
 A browser that opens the viewer (GET / asking for HTML) and is refused gets a short readable page instead of raw
@@ -35,11 +35,12 @@ class HTTPError(Exception):
     """
 
     def __init__(self, code: int, msg: str, *, reason: str, page: PageRef | None = None, **extra: object) -> None:
-        """Keep the status, the JSON body (error, reason, then extra in order) and the optional page reference."""
+        """Keep the status, the reason, the JSON body (error, reason, then extra in order) and the optional page reference."""
         super().__init__(msg)
-        self.code = code
+        self.code: int = code
+        self.reason: str = reason
         self.body: dict[str, object] = dict({"error": msg, "reason": reason}, **extra)
-        self.page = page
+        self.page: PageRef | None = page
 
 
 class InputRejected(NamedTuple):
@@ -60,7 +61,7 @@ class InputRejected(NamedTuple):
 # contract (api.md §핀 단위 변경 보기); tests pin every body and check that every refusal type has its row.
 
 
-# Why a document's build failed (limn.builds.artifacts.FailedBuild's kind) -> the text that opens its log; {detail} is the
+# Why a document's build failed (limn.builds.values.FailedBuild's kind) -> the text that opens its log; {detail} is the
 # failure's detail (the copy error, the unwritable PDF copy's OSError, the missing PDF's path, the exception's repr).
 # The log carries it into POST /api/rebuild's answer, GET /api/build's log_tail, builds.json's last.log_tail and the
 # startup refusal (docs/handbook/build-sync.md §빌드 결과). tests check that every kind has its row.
@@ -98,11 +99,11 @@ def page_lang(headers: Message, query: Mapping[str, list[str]], default: str | N
 
 
 # The refused page's one fixed line (no user data): the server cannot see this device's saved choice (localStorage
-# limnLang), so without ?lang= a saved ko or en other than the page's language (%s) reopens /?lang=<it> - that request
-# has ?lang=, so it stops there.
+# limnLang), so without ?lang= a saved ko or en other than the page's language (the first %s) reopens /?lang=<it> below
+# the run's base path (the second) - that request has ?lang=, so it stops there.
 REOPEN_SCRIPT = (
     "<script>try{var s=localStorage.getItem('limnLang');"
-    "if(!/[?&]lang=/.test(location.search)&&(s==='ko'||s==='en')&&s!=='%s')location.replace('/?lang='+s);}"
+    "if(!/[?&]lang=/.test(location.search)&&(s==='ko'||s==='en')&&s!=='%s')location.replace('%s/?lang='+s);}"
     "catch(e){}</script>"
 )
 
@@ -121,11 +122,11 @@ def ui_text(key: str, lang: str, messages: Messages, **params: object) -> str:
     return v
 
 
-def error_page_html(e: HTTPError, lang: str, messages: Messages) -> str:
+def error_page_html(e: HTTPError, lang: str, messages: Messages, base: str = "") -> str:
     """The readable page for a browser whose GET / was refused: e's page kind (heading and hint) when it names one,
     else a generic heading with the error text as a detail line; every value is HTML-escaped. The page links to
     itself in the other language (/?lang=) and carries REOPEN_SCRIPT for lang, so a language saved on the device
-    wins as it does in the viewer."""
+    wins as it does in the viewer. base is the path the browser reaches this run under ("" = the root)."""
     kind, params = e.page or ("", {})
     if kind in ERROR_PAGE_TEXT:
         head, hint = (ui_text(k, lang, messages, **params) for k in ERROR_PAGE_TEXT[kind])
@@ -142,14 +143,15 @@ def error_page_html(e: HTTPError, lang: str, messages: Messages) -> str:
         "margin:15vh auto;padding:0 1.25rem;color:#18181b;background:#fafafa}h1{font-size:1.15rem;margin:0 0 .6rem}"
         "p{margin:.4rem 0;color:#3f3f46}code,.d{font:13px ui-monospace,monospace;word-break:break-all}"
         "a{color:#1860cf}@media(prefers-color-scheme:dark){body{color:#fafafa;background:#09090b}p{color:#a1a1aa}a{color:#6ea8fe}}"
-        '</style></head><body><h1>%s</h1>%s%s<p><a href="/?lang=%s">%s</a></p></body></html>'
+        '</style></head><body><h1>%s</h1>%s%s<p><a href="%s/?lang=%s">%s</a></p></body></html>'
         % (
             lang,
             esc(str(e.code)),
-            REOPEN_SCRIPT % lang,
+            REOPEN_SCRIPT % (lang, base),
             esc(head),
             "<p>%s</p>" % esc(hint) if hint else "",
             '<p class="d">%s</p>' % esc(detail) if detail else "",
+            base,
             other,
             "English" if other == "en" else "한국어",
         )

@@ -6,7 +6,7 @@ import pytest
 from hypothesis import example, given, strategies as st
 
 from limn import server as composition
-from limn.runtime.args import positive_connections
+from limn.runtime.args import positive_integer
 from limn.runtime.startup import StartupRefused
 from limn.web.tests.fatal_process_support import assert_retired_port, run_fatal_child
 
@@ -18,7 +18,7 @@ from helpers import DEFAULT_ACCESS, TEX
 def test_connection_cap_parser_answers_any_text_with_positive_int_or_usage_error(raw):
     """Untrusted option text always has a positive result or a stable argparse rejection."""
     try:
-        result = positive_connections(raw)
+        result = positive_integer(raw)
     except argparse.ArgumentTypeError as error:
         assert str(error) == "must be a positive integer"
     else:
@@ -28,7 +28,7 @@ def test_connection_cap_parser_answers_any_text_with_positive_int_or_usage_error
 @given(st.integers(min_value=1))
 def test_connection_cap_accepts_generated_positive_integers(number):
     """A supported positive integer representation round-trips without a policy maximum."""
-    assert positive_connections(str(number)) == number
+    assert positive_integer(str(number)) == number
 
 
 @pytest.mark.parametrize("cap", [None, "1", "7"])

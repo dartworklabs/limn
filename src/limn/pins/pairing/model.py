@@ -8,7 +8,8 @@ the same thing (docs/superpowers/specs/2026-12-18-translation-pair-documents-des
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Literal, NewType, TypeAlias
 
 from limn.platform.text import FreeText
@@ -21,8 +22,10 @@ BlockIndex = NewType("BlockIndex", int)  # position in a document's block sequen
 HeadingLevel = NewType("HeadingLevel", int)  # 0 part, 1 chapter, 2 section ... 5 paragraph, 6 subparagraph
 EnvName = NewType("EnvName", str)
 Token = NewType("Token", str)  # "<kind>:<value>", kinds L R C G M X N W
+Wording = NewType("Wording", str)  # what a run of lines says, however it is broken into lines (wording_rules)
 CommitId = NewType("CommitId", str)  # full object name
 Count = NewType("Count", int)
+BundlePlace = NewType("BundlePlace", int)  # position in an alignment's bundles
 LineKind = Literal["blank", "comment", "heading", "item", "text"]
 BlockKind = Literal["heading", "env", "item", "para"]
 Level = Literal["block", "group", "section"]
@@ -41,6 +44,7 @@ NoPlace = Literal[
 LinkError = Literal[
     "damaged", "unreadable"
 ]  # why a pair reads as unlinked: pairs.json has another shape, or won't open
+BlobId = NewType("BlobId", str)  # full object name of one version of a file
 Rank = NewType("Rank", int)  # a commit's place in HEAD's history, newest first: 0 is HEAD itself
 LagWhy = Literal["changed", "untranslated", "source_removed", "unsure"]  # why a row is in the lag list (spec §6)
 LagState = Literal["ready", "pending", "off", "unavailable"]  # what a pair's lag list is now (spec §6)
@@ -128,15 +132,25 @@ class Bundle:
 class Alignment:
     """Two documents' blocks and the bundles that pair them. Every block is in exactly one bundle.
 
-    bundles are in reading order on both sides, then the label pairs that left that order (floating environments and
-    label pairs that cross the anchors), in the source's order; moved is how many of the last bundles left it. partial:
-    a document was not followed to its end."""
+    bundles are in reading order on both sides, then the pairs that left that order (floating environments,
+    label pairs that cross the anchors, environments found in another place by what they hold), in the source's order;
+    moved is how many of the last bundles left it. partial: a document was not followed to its end."""
 
     source: tuple[Block, ...]
     translation: tuple[Block, ...]
     bundles: tuple[Bundle, ...]
     partial: bool
     moved: Count = Count(0)
+
+    @cached_property
+    def held_in(self) -> Mapping[Side, Mapping[BlockIndex, BundlePlace]]:
+        """Where in bundles the bundle that holds each block is, by side: read once for an alignment, as the lag list
+        asks for the places of every bundle it lists."""
+        placed = [(BundlePlace(at), bundle) for at, bundle in enumerate(self.bundles)]
+        return {
+            "source": {i: at for at, bundle in placed for i in bundle.source},
+            "translation": {j: at for at, bundle in placed for j in bundle.translation},
+        }
 
 
 @dataclass(frozen=True)
@@ -178,12 +192,11 @@ class By:
 
 @dataclass(frozen=True)
 class LinkEntry:
-    """One pair's entry of pairs.json: whether it is linked, and when (at, as written; ts, epoch seconds) and by whom
-    it was last switched - each None when the entry does not say."""
+    """One pair's entry of pairs.json: whether it is linked, and when (at, as written) and by whom it was last
+    switched - each None when the entry does not say."""
 
     linked: bool
     at: FreeText | None
-    ts: float | None
     by: By | None
 
 
@@ -464,26 +477,41 @@ class Changed:
     no blank line among them, so the lines around may still be one paragraph (removed_in_text) - and files every line
     of which is new (whole: no such file in the base). Blank lines and comments alone count as no change. hunks are
     every hunk of the diff it was read from, those of blank lines and comments too, for carrying a line of the older
-    version across them (none when it was put together from two diffs)."""
+    version across them (none when it was put together from two diffs). removed_running are those of removed_after
+    where nothing but running text went for sure: no blank line and no line that makes a block of its own, so what went
+    was a part of the block it stood in."""
 
     lines: frozenset[tuple[FileRel, LineNo]]
     removed_after: frozenset[tuple[FileRel, LineNo]]
     removed_in_text: frozenset[tuple[FileRel, LineNo]]
     whole: frozenset[FileRel] = frozenset()
     hunks: tuple[Hunk, ...] = ()
+    removed_running: frozenset[tuple[FileRel, LineNo]] = frozenset()
+
+
+@dataclass(frozen=True)
+class FileVersions:
+    """A file one commit has otherwise than another: its version in each, None in the one without the file."""
+
+    file: FileRel
+    old: BlobId | None
+    new: BlobId | None
 
 
 @dataclass(frozen=True)
 class LagFacts:
     """What git says for one lag computation: the base of every line of each translation file (blame), each commit's
     place in HEAD's history (rank), how the source files differ from each base commit asked (since_base) and from HEAD
-    (uncommitted_source), and the commits' names and times (commits)."""
+    (uncommitted_source), and the commits' names and times (commits). kept is the source blocks that say word for word what
+    a block said at a base already, by that base: moved, put in another file or in one of another name, they are new lines
+    to git and no change."""
 
     blame: Mapping[FileRel, tuple[Base, ...]]
     rank: Mapping[CommitId, Rank]
     since_base: Mapping[CommitId, Changed]
     uncommitted_source: Changed
     commits: Mapping[CommitId, Since]
+    kept: Mapping[Base, frozenset[BlockIndex]] = field(default_factory=dict[Base, frozenset[BlockIndex]])
 
 
 @dataclass(frozen=True)

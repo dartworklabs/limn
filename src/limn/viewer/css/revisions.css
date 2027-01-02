@@ -161,6 +161,7 @@ button.rc-copy .lbl{display:none}
 .rc-seen::before{flex:0 0 16px}
 #revision-more{width:100%;justify-content:flex-start;padding-left:var(--space-3);padding-right:var(--space-3);border-radius:0;
   border-top:1px solid var(--border);color:var(--muted-foreground);font-size:var(--text-sm)}
+:is(button.rc-row,#revision-more):focus-visible{outline-offset:-2px}   /* inside the row: the list scrolls and clips what passes its sides */
 @media (hover:hover){button.rc-row:where(:not(:disabled,[aria-disabled="true"])):hover{background:var(--accent);color:var(--accent-foreground)}}
 /* A docked outline or pin panel can leave less room than the window suggests. Keep a useful comparison column
    by moving history above it when a 304px list and a 400px comparison no longer fit side by side. */
@@ -227,3 +228,30 @@ body.lay-narrow #revision-view[data-format=source] #revision-source{flex:none;ov
 .card-changes{margin-top:var(--space-2);padding:var(--space-2) var(--space-3);background:var(--muted);border-radius:var(--radius)}
 .card-changes>.review-change-pair:first-child{margin-top:0}
 .card-changes .review-change-detail{margin-left:calc(-1 * var(--space-2));color:var(--muted-foreground)}
+
+/* The changes of a HWP or Word document (revisions/view-paragraph-diff.ts): sentences in the interface's reading type, as the
+   card's pairs. Where the pane has the room the two versions of a paragraph stand side by side, else one under the other. */
+:is(#revision-diff,#revision-other).pd{container:paragraphs / inline-size;overflow:visible;padding:var(--space-4);white-space:normal;
+  font-family:var(--font-sans);font-size:var(--text-lg);line-height:1.7;word-break:keep-all;overflow-wrap:anywhere}
+.pd-place{display:grid;gap:var(--space-3);max-width:46rem;margin-inline:auto}
+.pd-place+.pd-place{margin-top:var(--space-5);padding-top:var(--space-5);border-top:1px solid var(--border)}
+.pd .review-change-pair{margin:0;padding:0;border:0;font-size:inherit;line-height:inherit}
+.pd-side{display:grid;gap:var(--space-2);align-content:start}
+.pd-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2)}
+.pd-head button{margin:calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) auto}
+.pd-none,.pd-empty,.pd-same,.pd-at{color:var(--muted-foreground)}
+.pd-empty,.pd-at{font-size:var(--text-sm)}
+.pd-same summary{list-style:none;cursor:pointer}
+.pd-same:not([open]) .pd-fold{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.pd-note{max-width:46rem;margin-inline:auto;color:var(--muted-foreground)}
+.pd-text{word-break:keep-all}
+.card-changes .pd-place{gap:0}
+.card-changes .pd-place+.pd-place{margin-top:var(--space-2);padding-top:var(--space-2)}
+.pd-place+.pd-note,.pd-note+.pd-place{margin-top:var(--space-4)}
+:is(#revision-diff,#revision-other).pd :is(.rd-add,.rd-del){padding:var(--space-2) var(--space-3);border-radius:var(--radius);color:var(--foreground)}
+:is(#revision-diff,#revision-other).pd .rd-pin{outline:2px solid var(--status-review);outline-offset:2px;border-radius:var(--radius)}
+@container paragraphs (width >= 800px){
+  .pd-place,.pd-note{max-width:calc(2 * 46rem)}
+  .pd-place .review-change-pair{grid-template-columns:1fr 1fr}
+  .pd-place .review-change-pair>.review-change-after:first-child{grid-column:2}
+}

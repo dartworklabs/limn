@@ -102,7 +102,11 @@ export const ALLOWED = [
   ['pins', 'revisions', "a pin's [변경 보기] opens the changes view"],
   ['pins', 'composer', 'editing or re-placing a pin reopens the composer'],
   ['verdict', 'layout', 'the verdict panel stands beside the pages when the frame has room'],
-  ['verdict', 'documents', 'verdict words come from the open document'],
+  [
+    'verdict',
+    'documents',
+    "verdict words come from the open document, and a message on its status line takes no room from a page's line",
+  ],
   ['verdict', 'pdf', 'a page verdict belongs to the page being read'],
   ['verdict', 'markdown', 'a verdict reads the Markdown reading position'],
   ['verdict', 'composer', "a verdict is saved from the composer's verdict row"],

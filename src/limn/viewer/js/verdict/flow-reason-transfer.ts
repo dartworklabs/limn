@@ -6,7 +6,14 @@ import { translateTemplate, translate } from '../platform/i18n.ts';
 import { lineNote, sourceOk } from '../platform/notices.ts';
 import { NOTICE_KIND } from '../platform/tables.ts';
 import { REASON_WRITES, saySavedOn, RETRY_NOTICES, takeWrittenText } from './flow-reason-write.ts';
-import { saveReason, leaveReason, currentLineVerdict, createReasonSession, noteReasonConflict } from './flow-reason.ts';
+import {
+  saveReason,
+  leaveReason,
+  currentLineVerdict,
+  createReasonSession,
+  noteReasonConflict,
+  reopenWritingReason,
+} from './flow-reason.ts';
 import {
   movedPart,
   reasonDraftKey,
@@ -41,7 +48,8 @@ import { targetNameOn, showDraftLine } from './view-reason.ts';
 // never written on the one it replaced - and says where it goes now, keeping its field, focus and composition; an empty
 // one stays open for the new verdict. A draft kept for the previous verdict without a popover (a failed write, a folded
 // one) or for the page (a verdict taken back elsewhere) moves too, and the line marks it on the new verdict. A popover
-// elsewhere, or one whose write is out, moves on. No save opens one: after a click the line offers [이유 추가]; after a
+// elsewhere that was open when the word was pressed (`open`), or one whose write is out, moves on; one opened on another
+// page since the press is being typed in and stays. No save opens one: after a click the line offers [이유 추가]; after a
 // key, 'Enter 이유 쓰기'. A change of a saved reason moves only the person's own text: the lines others added under it
 // ('(추가 HH:MM) …', as the note held them) stay on the verdict they were written on and are not copied as the person's
 // reason (ownReasonText); a change that leaves nothing of the person's own is no draft, and an unchanged one moves
@@ -49,9 +57,22 @@ import { targetNameOn, showDraftLine } from './view-reason.ts';
 // does not move - that write settles first (settleWriteOnto: written, or found landed, it stays the previous verdict's
 // and the status line says so; not landed, the draft moves to the new verdict and its [다시 시도] goes). Moved at once,
 // a write that lands or a [다시 시도] afterwards would put the reason on both verdicts.
-function followSaveWithReason(page: number, id: number, key: string, byKey: boolean, previousId: number) {
-  const session = REASON_SESSION;
+function followSaveWithReason(
+  page: number,
+  id: number,
+  key: string,
+  byKey: boolean,
+  previousId: number,
+  open: ReasonSession | null,
+) {
   rememberReasonSave(id, byKey);
+  moveReasonOnto(page, id, key, previousId, open);
+}
+
+// What followSaveWithReason does with the reasons of the line. By itself for a save that was said to have failed and
+// that the list shows after all (flow-line.ts endSaveError): `open` is null, as nothing is left to move on from.
+function moveReasonOnto(page: number, id: number, key: string, previousId: number, open: ReasonSession | null) {
+  const session = REASON_SESSION;
   if (session && isReasonOpenOn(page) && !session.writing) {
     const own = ownReasonText(session),
       dirty = hasUnsavedReason(session) && !!own.trim(),
@@ -84,6 +105,7 @@ function followSaveWithReason(page: number, id: number, key: string, byKey: bool
       saved: null,
       tried: [],
       clearTried: false,
+      failed: '',
       listed: false,
       escArm: '',
     });
@@ -103,7 +125,7 @@ function followSaveWithReason(page: number, id: number, key: string, byKey: bool
     outWrite.w.then((ok) => settleWriteOnto(writer, ok, page));
   } // its write settles first
   else if (!(previousId && moveDraft(DOC, previousId, id))) moveDraft(DOC, 'p' + page, id);
-  leaveReason();
+  if (REASON_SESSION === open || isReasonOpenOn(page)) leaveReason();
 }
 
 // The text of a reason session that is the person's own: the field's text, less - when it changes a saved reason - the
@@ -327,6 +349,10 @@ function reviveReason(id: number) {
     verdictLineRenderer().drawPageVerdicts();
     return;
   }
+  if (reopenWritingReason(target.page, id)) {
+    verdictLineRenderer().drawPageVerdicts();
+    return;
+  }
   leaveReason();
   const session = createReasonSession(
     target.page,
@@ -345,4 +371,11 @@ function reviveReason(id: number) {
   verdictLineRenderer().drawPageVerdicts();
 }
 
-export { bringBackReason, followSaveWithReason, placeFailedCancelDraft, reviveReason, settleFailedCancelDraft };
+export {
+  bringBackReason,
+  followSaveWithReason,
+  moveReasonOnto,
+  placeFailedCancelDraft,
+  reviveReason,
+  settleFailedCancelDraft,
+};

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from limn.platform.images import ASSET_PATH_MAX, asset_suffix
+from limn.platform.text import split_lines
 
 MAX_PATHS = 64
 # Repeating a short destination can otherwise expand a 1 MiB source to a much larger JSON answer.
@@ -41,7 +42,7 @@ def _ordinary_lines(text: str) -> Iterator[tuple[int, str]]:
     until = ""
     paragraph: list[tuple[int, str]] = []
     ambiguous = False
-    for line, raw in enumerate(text.splitlines(), 1):
+    for line, raw in enumerate(split_lines(text), 1):
         stripped = raw.strip(" \t")
         lower = stripped.lower()
         if line == 1 and stripped.lstrip("\ufeff") == "---":

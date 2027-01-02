@@ -55,7 +55,8 @@ basedpyright는 `all`에서 네 규칙만 끈다. `reportImplicitOverride`는 `@
 - **빠짐없는 `match`.** 닫힌 합 타입·`Literal`·enum 위의 `match`가 경우를 빠뜨리면 실패한다(`reportMatchNotExhaustive`). 와일드카드 `case _`는 몸이 `assert_never(...)` 하나일 때만 쓴다(§R11). `typing.assert_never`는 3.11부터 있으므로 같은 서명의 [`limn.platform.never.assert_never`](../../src/limn/platform/never.py)를 쓴다. 검사기가 이미 빠짐없음을 증명하면 그 팔을 더하지 않는다.
 - **닫힌 값과의 비교.** 닫힌 `Literal`(`Role`·`Via`·`AuthProvider`) 밖의 값과 `==`·`!=`·`in`으로 비교하면 실패한다(`reportUnnecessaryComparison`·`reportUnnecessaryContains`).
 - **타입 검사를 피하는 길이 없다.** `# type: ignore`는 아무것도 막지 않고(`enableTypeIgnoreComments = false`), `# pyright:` 주석과 `typing.cast`는 적합성 검사가 거부한다. `Any`는 쓰지 않는다(`reportExplicitAny`·`reportAny`). 밖의 값은 경계에서 파싱한다(§R3).
-- **기준선은 줄기만 한다.** 게이트가 들어올 때 있던 오류는 `.basedpyright/baseline.json`에 있다. 새 오류는 실패하고, 기준선의 오류를 고치면 기준선을 내려 커밋할 때까지 실패한다. 한 플랫폼에서만 나는 오류는 기준선에 둘 수 없다.
+- **타입 오류는 하나도 없다.** 오류를 적어 두고 넘어가는 기준선 파일이 없고, `tools/check_types.py`는 그런 파일(`.basedpyright/baseline.json`)이 있으면 실패한다.
+- **실행 시점의 검사는 타입보다 더 말할 때만 둔다.** 매개변수의 타입이 이미 말하는 것을 `isinstance`로 다시 묻지 않는다. 생성자는 타입이 말하지 못하는 것을 묻는다. 파일이 담을 수 있는 글인지(`is_text`), 길이와 범위, 허락된 값인지 따위다.
 
 검사 명령과 보장 범위는 [verification.md](verification.md) §9에 있다. 결정의 경위는 [ADR-0041](../adr/0041-strict-backend-fitness-gates.md) D1–D4다.
 
@@ -109,9 +110,10 @@ basedpyright는 `all`에서 네 규칙만 끈다. `reportImplicitOverride`는 `@
 - **I/O.** I/O는 파일·프로세스·소켓·스레드·시계·난수·프로세스 상태를 다루는 표준 라이브러리 모듈의 import와 `open`·`print`·`input`·`datetime.now()` 호출이다. "어떤 경로로도 닿지 않음"은 런타임 import를 따라가 그런 모듈에 닿는 limn 모듈(패키지 초기화 포함)도 import하지 않는다는 뜻이다. `TYPE_CHECKING` 아래 import는 실행되지 않으므로 I/O로 세지 않지만, 역할 사이의 의존으로는 센다. `pathlib`·`json`은 값과 계산이라 I/O로 세지 않는다.
 - **`isinstance`는 파싱 역할만 쓴다.** 밖의 데이터나 저장된 데이터를 타입 있는 값으로 바꾸는 곳이다. 그 밖에서는 닫힌 타입 위의 `match`로 좁힌다. 결과 하나만 처리하고 나머지를 넘기는 셸도 나머지 경우를 패턴으로 적는다.
 - **모든 역할에서.** `typing.cast`, `# type: ignore`·`# pyright:` 주석, 몸이 `assert_never(...)` 하나가 아닌 와일드카드 `case`(`case _`, 이름 하나만 받는 `case x`, 그것을 품은 or 패턴)는 쓰지 않는다.
+- **분기가 30개를 넘는 함수를 쓰지 않는다.** 분기는 조건, 반복, `case`, 예외 처리, 컴프리헨션, `assert`와 `and`·`or`로 잇는 조건 하나하나이고, 함수 안의 함수가 가진 것도 바깥 함수의 것으로 센다. 한도를 넘은 만큼이 위반의 수라서, 기준선에 있는 함수도 분기를 더하면 실패한다. 줄 수는 세지 않는다. 같은 모양의 단계를 늘어놓은 함수(`runtime/args.py`의 `serve_parser`)는 길어도 읽기 어렵지 않다. 넘는 함수는 하는 일마다 이름과 타입 있는 답을 가진 함수로 나눈다. `_part1`·`_part2`로 자르거나 지역 변수를 담기만 하는 클래스로 옮기지 않는다.
 - **원시 타입.** 판단·모델·선언 모듈의 공개 함수, 공개 클래스의 공개 메서드(`__init__`·`__call__`·`__new__` 포함)의 매개변수와 반환, 공개 클래스의 필드에 `str`·`int`·`dict`를 쓰지 않는다. 별칭 뒤에 숨은 원시 타입도 어느 모듈의 별칭이든 펼쳐서 본다. 도메인 개념은 NewType·값 타입·`Literal`로 적는다. 사람이 쓰고 코드가 뜻을 읽지 않는 글(메모·답글·닫는 이유)은 [`limn.platform.text.FreeText`](../../src/limn/platform/text.py)로 적는다. 이 예외의 목록은 검사기의 `PRIMITIVE_ALIASES`이고, 항목을 더하는 것은 설계 리뷰 대상이다. `Any`는 basedpyright가 모든 모듈에서 맡는다(§R8).
 - **역할이 없는 모듈.** 이름이 역할을 말하지 않는 모듈은 역할 자체가 위반이고, 역할의 import·I/O·원시 타입 규칙을 받지 않는다. 다른 역할이 그 모듈을 import하는 것도 위반이다(판단으로 확인되지 않은 것을 판단이 쓸 수 없다). 이름을 바꾸면 새 역할의 규칙이 그 모듈에 걸린다.
-- **기준선.** 규칙이 들어올 때 있던 위반은 최상위 패키지마다 파일 하나인 `tools/fitness-baseline/<슬라이스>.json`(루트 파일은 `root.json`)에 모듈별·규칙별 수로 있다. 수가 오르면 실패하고, 내려가도 `--update`로 기준선을 내릴 때까지 실패한다. `--update`는 수를 올리지 않는다. 모듈을 옮길 때는 `--rename OLD=NEW`로 그 수를 옮기며, 새 이름의 역할이 새로 보는 규칙의 위반은 옮겨 오지 않으므로 먼저 고친다.
+- **기준선.** 규칙이 들어올 때 있던 위반은 최상위 패키지마다 파일 하나인 `tools/fitness-baseline/<슬라이스>.json`(루트 파일은 `root.json`)에 모듈별·규칙별 수로 있다. 수가 오르면 실패하고, 내려가도 `--update`로 기준선을 내릴 때까지 실패한다. `--update`는 수를 올리지 않는다. 모듈을 옮길 때는 `--rename OLD=NEW`로 그 수를 옮기며, 새 이름의 역할이 새로 보는 규칙의 위반은 옮겨 오지 않으므로 먼저 고친다. 모듈을 여럿으로 나눌 때는 `--split OLD=NEW,NEW...`로 나눈 모듈들이 지금 가진 수를 받는다. 이때 규칙마다 나눈 모듈의 합이 원래 모듈의 수를 넘으면 거절한다. 이름이 역할을 말하지 않던 모듈에서 나온 모듈만 역할 없는 이름을 가질 수 있다.
 
 결정의 경위는 [ADR-0041](../adr/0041-strict-backend-fitness-gates.md) D2–D5다.
 

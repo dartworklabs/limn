@@ -1,9 +1,9 @@
-"""Project builds into history and viewer values without reading runtime state: a finished build's history entry and
-build state, and a running build's progress."""
+"""Project finished builds into history and viewer values without reading runtime state: the history entry and the build
+state that each leaves."""
 
 from dataclasses import dataclass
-from typing import Any
 
+from limn.builds.build_history_parse import BuildEntry, LastBuild
 from limn.builds.values import (
     BuildAborted,
     BuildFailed,
@@ -15,7 +15,6 @@ from limn.builds.values import (
     FinishedState,
     Json,
     LatexError,
-    PagesDrawn,
 )
 
 
@@ -27,8 +26,8 @@ class BuildCompletion:
     Payload dictionaries preserve the existing serialized insertion order.
     """
 
-    last: Json
-    entry: Json | None
+    last: LastBuild
+    entry: BuildEntry | None
     pages: int
     log: str
 
@@ -63,7 +62,7 @@ class BuildCompletion:
 def project_completion(
     res: FinishedBuild,
     finished_at: str,
-    started_at: Any,
+    started_at: object,
     src_mtime_for_build: float | None,
     log: str,
 ) -> BuildCompletion:
@@ -74,7 +73,7 @@ def project_completion(
     outcomes naming a page directory receive a history entry; every outcome receives last.
     """
     new_pages = res if isinstance(res, BuildOk | BuildOkWithErrors) else None
-    last = {
+    last: LastBuild = {
         "state": finished_state(res),
         "errors": list(build_errors(res))[:5],
         "finished_at": finished_at,
@@ -84,7 +83,7 @@ def project_completion(
         "pull": build_pull(res),
         "started_at": started_at,
     }
-    entry = None
+    entry: BuildEntry | None = None
     if new_pages is not None and new_pages.build:
         entry = {
             "build": new_pages.build,
@@ -180,14 +179,3 @@ def build_pull(res: FinishedBuild) -> Json | None:
             return p
         case BuildAborted():
             return None
-
-
-def render_progress(state: object, phase: object, drawn: PagesDrawn | None) -> dict[str, int] | None:
-    """GET /api/build `progress` from a build state's state, phase and render count: {"done", "total"} - page images
-    written of the PDF's pages - while a running build is in its page render and has counted its pages; None otherwise
-    (docs/handbook/build-sync.md §진행 폴링). A TeX pass, the copy and the pull have no honest share (how many passes
-    latexmk will run is not known ahead), a render has none until pdfinfo has counted the pages, and a finished build
-    is not in progress - so a count an earlier render left in the state never shows. Pure."""
-    if state != "running" or phase != "render" or drawn is None:
-        return None
-    return {"done": drawn.done, "total": drawn.total}

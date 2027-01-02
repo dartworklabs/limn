@@ -28,7 +28,7 @@ def place_wire(place: Place) -> dict[str, object]:
 
 
 def _piece_wire(piece: Piece) -> dict[str, object]:
-    """One piece of a mark as every mark is sent (limn.pins.location.mapping.mark_wire): {"page", "frac": [x, y, w,
+    """One piece of a mark as every mark is sent (limn.pins.location.mark_boxes.mark_wire): {"page", "frac": [x, y, w,
     h]}."""
     return {"page": piece.page, "frac": [piece.x, piece.y, piece.w, piece.h]}
 

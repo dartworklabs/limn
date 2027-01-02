@@ -278,6 +278,15 @@ class TimelineFixture(BrowserBase):
             pid, text, post_authority(ps.APP.pin_lifecycle.context().store, actor(who), "reply", pid)
         )
 
+    def claim(self, pid):
+        """The agent takes the pin, for a month: a claim ends by the server's clock while the page's starts at NOON, which
+        in the first half of a month is up to two weeks ahead of it."""
+        ps.APP.pin_claims.claim_pin(
+            pid,
+            post_authority(ps.APP.pin_claims.context().store, dict(LOCAL_ACTOR), "claim", pid),
+            31 * 24 * 60,
+        )
+
     def close(self, pid, ref="PR #373", reply="고쳤습니다"):
         """Close the pin as the agent: it waits for review, with a close record in its thread."""
         store = ps.APP.pin_lifecycle.context().store
@@ -324,6 +333,44 @@ class TimelineFixture(BrowserBase):
     def card(self, page, pid):
         """One drawn card, by its pin."""
         return page.locator('#right .pin[data-id="%d"]' % pid)
+
+
+class DoneRows(TimelineFixture):
+    """A done pin's row: its closing words on one line until they are pressed."""
+
+    def test_closing_words_that_do_not_fit_end_in_an_ellipsis(self):
+        """On a phone and on a desktop a long close reply is cut with '…' - on a phone it ended inside a letter - and a
+        press shows it whole. The row of a touch screen is a finger high."""
+        pid = self.pin()
+        said = "겹치는 두 문장을 하나로 합치고 뒤 문단의 첫 문장을 그에 맞춰 고쳤습니다. " * 4
+        ps.APP.pin_lifecycle.close_pin(
+            pid,
+            post_authority(ps.APP.pin_lifecycle.context().store, actor(ALICE), "close", pid),
+            CloseRequest(reply=said),
+        )
+        for name, device in (("desktop", DESKTOP), ("phone", PHONE)):
+            with self.subTest(screen=name):
+                page = self.show(0, device)
+                page.locator("#sheet-tabs [data-sec=done]").click()
+                settle(page)
+                words = page.locator("#done-list .arc-reply")
+                shown = words.screenshot()
+                words.evaluate("e => {e.style.textOverflow = 'clip';}")
+                self.assertNotEqual(words.screenshot(), shown, "no ellipsis was drawn")
+                words.evaluate("e => {e.style.textOverflow = '';}")
+                height = words.bounding_box()["height"]
+                if name == "phone":
+                    self.assertEqual(height, 44)
+                words.click()
+                settle(page)
+                self.assertTrue(
+                    words.evaluate("e => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight")
+                )
+                lines = words.evaluate(
+                    "e => e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)"
+                )
+                self.assertGreater(lines, 2)
+                self.assertLess(words.evaluate("e => parseFloat(getComputedStyle(e).lineHeight)"), 30)
 
 
 class CommentCards(TimelineFixture):
@@ -427,7 +474,7 @@ class CommentCards(TimelineFixture):
         self.assertLess(card.locator(".note-h").bounding_box()["y"], card.locator(".edit").bounding_box()["y"])
 
     HEADS = """c => {const R = e => e.getBoundingClientRect(), C = R(c), L = document.querySelector('#list');
-      return {doc: document.documentElement.scrollWidth - innerWidth, list: L.scrollWidth - L.clientWidth, heads: [...c.querySelectorAll('.tl .msg-h')].map(h => {
+      return {doc: (d=>d.scrollWidth-d.clientWidth)(document.documentElement), list: L.scrollWidth - L.clientWidth, heads: [...c.querySelectorAll('.tl .msg-h')].map(h => {
         const n = h.querySelector('.nm'), t = h.querySelector('.who .rt'), N = R(n), T = R(t);
         return {name: n.textContent, tip: n.closest('b').dataset.tip, cut: n.scrollWidth > n.clientWidth, shown: N.width,
           time: t.textContent, visible: t.checkVisibility(), inside: T.right <= C.right - 12.5 + 0.5, beside: T.left >= N.right && Math.abs(T.bottom - N.bottom) < 2};})};}"""
@@ -1017,7 +1064,7 @@ class OrderControl(TimelineFixture):
                             return [...c.querySelectorAll('*')].filter(e => e.getClientRects().length && !clipped(e) && e.getBoundingClientRect().right > C.right + 0.5).map(e => c.dataset.id + ' ' + e.className);});
                           const bs = [...t.querySelectorAll('button,select')].filter(b => b.getClientRects().length).map(b => {const r = b.getBoundingClientRect(), mid = r.left + r.width / 2, y = r.top + r.height / 2;
                             const at = d => document.elementFromPoint(mid, y + d), hit = d => at(d) === b; return {right: r.right, h: r.height, up: hit(-21), down: hit(21), over: String((at(-21) || {}).className || (at(-21) || {}).id)};});
-                          return {doc: document.documentElement.scrollWidth - innerWidth, list: L.scrollWidth - L.clientWidth, track: [T.left - R.left, R.right - T.right], last: Math.max(...bs.map(b => b.right)) - T.right, bs, overflow};}"""
+                          return {doc: (d=>d.scrollWidth-d.clientWidth)(document.documentElement), list: L.scrollWidth - L.clientWidth, track: [T.left - R.left, R.right - T.right], last: Math.max(...bs.map(b => b.right)) - T.right, bs, overflow};}"""
                     )
                     self.assertLessEqual(got["doc"], 0)
                     self.assertLessEqual(got["list"], 0)

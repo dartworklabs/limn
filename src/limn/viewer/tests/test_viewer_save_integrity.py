@@ -2,7 +2,7 @@
 
 from helpers import add_pin, find_record, ps, trash_records
 from helpers_access import ALICE, BOB, CAROL, actor
-from helpers_browser import BrowserBase, clock_now, clock_still, settle, until
+from helpers_browser import BrowserBase, clock_now, clock_still, ime_commit, ime_compose, settle, until
 
 
 class ComposerRetry(BrowserBase):
@@ -34,6 +34,15 @@ class ComposerRetry(BrowserBase):
         (saved,) = ps.APP.snapshot_pins()
         return page, saved.core.id
 
+    def hold_answer(self, held):
+        """A route on which the server handles the write and its answer waits in held."""
+
+        def take(route):
+            self.answer(route.request)
+            held.append(route)
+
+        return take
+
     def drop_elsewhere(self, page, saved):
         """Send a competing delete through the server without updating the composer's visible pin list."""
         page.evaluate("id=>api('POST /api/pins/{id}/drop',{id,body:{}})", saved)
@@ -51,6 +60,35 @@ class ComposerRetry(BrowserBase):
         page.wait_for_function("!COMPOSE.saving")
         self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
         self.assertEqual(page.get_attribute(".mark:has(.nt-chip)", "data-pin"), str(saved))
+
+    def test_a_save_whose_answer_was_lost_is_not_made_twice_after_a_reload(self):
+        """The server took the pin, the answer was lost and the page was loaded again: the draft that comes back is
+        that same pin, so saving it finds the pin instead of making a second one."""
+        page, saved = self.uncertain_save()
+        page.reload()
+        page.wait_for_function("!!COMPOSE.current&&$('#note').value==='Check wording'")
+        page.click("#btn-save")
+        page.wait_for_function("!COMPOSE.saving&&!COMPOSE.current")
+        self.assertEqual([pin.core.id for pin in ps.APP.snapshot_pins()], [saved])
+        self.assertEqual(page.evaluate("Object.keys(sessionStorage).filter(k=>k.startsWith('limnDraft'))"), [])
+
+    def test_a_page_reloaded_while_the_save_is_out_does_not_make_the_pin_twice(self):
+        """The page goes before the answer comes, with no failure said: the draft still knows the key it was sent
+        with. Other words are another pin."""
+        for later, pins in (("Check wording", 1), ("Check wording again", 2)):
+            with self.subTest(note=later):
+                page = self.open_note()
+                have = len(ps.APP.snapshot_pins())
+                held = []
+                page.route("**/api/pin", self.hold_answer(held), times=1)
+                page.click("#btn-save")
+                until(page, lambda held=held: held)
+                page.reload()
+                page.wait_for_function("!!COMPOSE.current&&$('#note').value==='Check wording'")
+                page.fill("#note", later)
+                page.click("#btn-save")
+                page.wait_for_function("!COMPOSE.saving&&!COMPOSE.current")
+                self.assertEqual(len(ps.APP.snapshot_pins()) - have, pins)
 
     def test_unverified_replay_keeps_the_draft_until_a_retry_confirms_the_live_pin(self):
         """A replay identifies the pin but cannot show whether it is still live when the Trash read fails."""
@@ -444,6 +482,188 @@ class SaveIntegrity(BrowserBase):
         self.assertTrue(pin["done"])
         self.assertEqual((pin["lo"], pin["hi"]), (5, 5))
 
+    def rival_edit(self, page, **fields):
+        """Change the stored pin as another writer would, leaving this page's list and open card as they were."""
+        page.evaluate(
+            "([id,body])=>api('POST /api/pins/{id}/edit',{id,body})",
+            [self.pid, {"base_rev": find_record(ps.APP.snapshot_pins(), self.pid)["rev"], **fields}],
+        )
+
+    def open_edit(self):
+        """Open the pin's edit card on a page that reads the list only when an action does."""
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        page.evaluate("id=>openEdit(id)", self.pid)
+        settle(page)
+        return page
+
+    def press_save(self, page):
+        """Press the card's own [저장] and wait for its answer and the redraw."""
+        page.locator('[data-act="esave"]').click()
+        page.wait_for_function("!EDITOR.saving", timeout=8000)
+        settle(page)
+
+    def test_a_refused_kind_change_never_writes_back_the_note_an_agent_added_to(self):
+        """The person changed only the kind; saving again after the refusal keeps the agent's addition in the note."""
+        page = self.open_edit()
+        page.locator('.e-kind [data-kind="question"]').click()
+        self.rival_edit(page, note_append="Agent addition")
+        added = self.stored_note()
+        self.press_save(page)
+        self.assertEqual(page.locator(".e-note").input_value(), added)
+        self.press_save(page)
+        pin = find_record(ps.APP.snapshot_pins(), self.pid)
+        self.assertEqual((pin["note"], pin["kind_req"]), (added, "question"))
+        self.assertIsNone(page.evaluate("EDITOR.current"))
+
+    def test_a_refused_note_leaves_the_assignee_and_kind_another_writer_chose(self):
+        """Only what the person changed on the card is saved over the pin that another writer handed on meanwhile."""
+        ps.APP.people_directory.record(actor(BOB))
+        page = self.open_edit()
+        page.locator(".e-note").fill("Reworded")
+        self.rival_edit(page, assignee="bob@example.com", kind_req="question")
+        self.press_save(page)
+        self.assertEqual(page.locator(".e-note").input_value(), "Reworded")
+        self.press_save(page)
+        pin = find_record(ps.APP.snapshot_pins(), self.pid)
+        self.assertEqual((pin["note"], pin["assignee"], pin["kind_req"]), ("Reworded", "bob@example.com", "question"))
+
+    def test_a_note_typed_while_another_change_is_refused_does_not_replace_an_unseen_note(self):
+        """The note was untouched when the kind was sent; words typed before the refusal came still ask first."""
+        page = self.open_edit()
+        page.locator('.e-kind [data-kind="question"]').click()
+        self.rival_edit(page, note_append="Agent addition")
+        added = self.stored_note()
+        self.hold_response(page, "/api/pins/%d/edit" % self.pid)
+        page.evaluate("()=>{saveEdit();}")
+        self.wait_response(page)
+        page.locator(".e-note").fill("Typed meanwhile")
+        self.release_response(page)
+        self.press_save(page)
+        self.assertEqual(self.stored_note(), added)
+        self.assertEqual(page.locator(".e-note").input_value(), "Typed meanwhile")
+        self.assertIn("Agent addition", page.locator('[role="alert"]').filter(has_text="지금 메모").inner_text())
+        page.get_by_role("button", name="내 메모로 덮어쓰기").click()
+        page.wait_for_function("EDITOR.current===null&&!EDITOR.saving", timeout=8000)
+        self.assertEqual(self.stored_note(), "Typed meanwhile")
+
+    def test_an_edit_whose_answer_was_lost_is_not_blamed_on_another_writer(self):
+        """Saving again after a lost answer finds the edit already stored: the card closes and no conflict is said."""
+        page = self.open_edit()
+        page.locator(".e-note").fill("Reworded")
+
+        def lose(route):
+            """Let the server take the edit and drop its answer."""
+            self.answer(route.request)
+            route.abort()
+
+        page.route("**/api/pins/%d/edit" % self.pid, lose, times=1)
+        self.press_save(page)
+        self.assertEqual(page.locator(".e-note").input_value(), "Reworded")
+        self.assertEqual(self.stored_note(), "Reworded")
+        revision = find_record(ps.APP.snapshot_pins(), self.pid)["rev"]
+        self.press_save(page)
+        self.assertIsNone(page.evaluate("EDITOR.current"))
+        self.assertEqual(page.locator('[role="alert"]').filter(has_text="다른").count(), 0)
+        self.assertEqual(find_record(ps.APP.snapshot_pins(), self.pid)["rev"], revision)
+
+    def test_a_pin_closed_with_a_new_note_asks_before_the_note_is_replaced(self):
+        """A range change refused by a close still shows the note the other side left before writing over it."""
+        page = self.open_edit()
+        page.locator(".e-note").fill("My note")
+        page.evaluate("()=>{EDITOR.current.lo=4;EDITOR.current.scope=null;renderEdit();}")
+        self.rival_edit(page, note_append="Agent addition")
+        added = self.stored_note()
+        page.evaluate("id=>api('POST /api/pins/{id}/close',{id,body:{reply:'Done'}})", self.pid)
+        self.press_save(page)
+        self.press_save(page)
+        self.assertEqual(self.stored_note(), added)
+        self.assertEqual(page.locator(".e-note").input_value(), "My note")
+
+    def test_the_banner_about_a_changed_note_is_readable_on_a_narrow_screen(self):
+        """The banner that asks before a note is replaced names the other note and has a long button. In a panel too
+        narrow for both the button goes under the words, which keep at least eleven letters a line; in a wide one they
+        share the row."""
+        for width, height, touch in ((320, 720, True), (344, 882, True), (841, 673, True), (1024, 768, True)):
+            with self.subTest(width=width):
+                page = self.open(1, viewport={"width": width, "height": height}, has_touch=touch)
+                page.evaluate(
+                    "()=>{setSide(true); bannerNote(NOTICE_HOST.LIST,LONG_NOTE,NOTICE_KIND.WARN,{label:"
+                    "'내 메모로 덮어쓰기',fn(){}},{literal:true});}".replace("LONG_NOTE", repr(self.LONG_NOTE))
+                )
+                settle(page)
+                box = page.evaluate(self.BANNER_BOXES)
+                self.assertGreaterEqual(box["words"]["width"], 11 * box["em"], box)
+                self.assertLessEqual(box["button"]["right"], box["banner"]["right"], box)
+                if box["button"]["top"] < box["words"]["bottom"]:
+                    self.assertGreaterEqual(box["button"]["left"], box["words"]["right"], box)
+
+    LONG_NOTE = "핀 #1 메모를 저장하지 않았습니다 · 그사이 다른 곳에서 메모가 바뀌었습니다 — 지금 메모: 평균은 표 2에 맞춰 적습니다."
+    BANNER_BOXES = """()=>{const banner=document.querySelector('.nt-banner'),
+      box=element=>{const {left,right,top,bottom,width}=element.getBoundingClientRect(); return {left,right,top,bottom,width};};
+      return {em:parseFloat(getComputedStyle(banner).fontSize),banner:box(banner),words:box(banner.querySelector('.nt-t')),
+        button:box(banner.querySelector('.nt-act'))};}"""
+
+    def suggest_then_close(self, note=None):
+        """The edit card with "Suggested words" written as its suggested edit (and `note`, when given), its pin closed
+        by another writer before the first [저장]."""
+        page = self.open_edit()
+        page.locator('.edit [data-act="sg-toggle"]').click()
+        page.wait_for_function("EDITOR.current.sg.base!==null", timeout=8000)
+        page.locator(".e-sg-text").fill("Suggested words")
+        if note is not None:
+            page.locator(".e-note").fill(note)
+        page.evaluate("id=>api('POST /api/pins/{id}/close',{id,body:{reply:'Done'}})", self.pid)
+        return page
+
+    def check_suggestion_kept(self, page):
+        """The card is still open with the written suggestion, and the list's banner says that it was not saved."""
+        self.assertEqual(page.locator(".e-sg-text").input_value(), "Suggested words")
+        self.assertIn(
+            "핀 #%d 은 이미 닫혀 제안 수정을 저장하지 않았습니다" % self.pid,
+            page.evaluate("Array.from(BANNERS.values(),note=>note.title).join('|')"),
+        )
+        self.assertNotIn("suggest", find_record(ps.APP.snapshot_pins(), self.pid))
+
+    def test_the_note_of_a_closed_pin_saves_and_the_refused_suggestion_stays_in_the_card(self):
+        """A pin closed while a note and a suggested edit were written refuses both once. The next save writes the note
+        alone; the suggestion the pin does not take stays in the open card."""
+        page = self.suggest_then_close(note="My note")
+        self.press_save(page)
+        self.assertEqual(self.stored_note(), "Original note")
+        self.check_suggestion_kept(page)
+        self.press_save(page)
+        pin = find_record(ps.APP.snapshot_pins(), self.pid)
+        self.assertEqual((pin["note"], pin["done"]), ("My note", True))
+        self.check_suggestion_kept(page)
+
+    def test_a_suggestion_a_closed_pin_refuses_stays_until_the_pin_is_open_again(self):
+        """Only the suggested edit was changed and the pin was closed meanwhile: however often it is saved the card keeps
+        the text, and once the pin is open again the same [저장] stores it."""
+        page = self.suggest_then_close()
+        self.press_save(page)
+        self.check_suggestion_kept(page)
+        self.press_save(page)
+        self.check_suggestion_kept(page)
+        page.evaluate("id=>api('POST /api/pins/{id}/reopen',{id,body:{reply:'Not yet'}})", self.pid)
+        # The card's revision is older than the reopened pin's: refused once as any rival change, then stored.
+        self.press_save(page)
+        self.press_save(page)
+        pin = find_record(ps.APP.snapshot_pins(), self.pid)
+        self.assertEqual((pin.get("suggest") or {}).get("text"), "Suggested words")
+        self.assertIsNone(page.evaluate("EDITOR.current"))
+
+    def test_a_note_saved_on_a_pin_opened_again_takes_the_suggestion_with_it(self):
+        """The pin refused note and suggestion while closed and is open again at the next [저장]: one press stores both."""
+        page = self.suggest_then_close(note="My note")
+        self.press_save(page)
+        page.evaluate("id=>api('POST /api/pins/{id}/reopen',{id,body:{reply:'Not yet'}})", self.pid)
+        page.evaluate("rev=>{EDITOR.current.base_rev=rev;}", find_record(ps.APP.snapshot_pins(), self.pid)["rev"])
+        page.locator('[data-act="esave"]').click()
+        page.wait_for_function("EDITOR.current===null&&!EDITOR.saving", timeout=8000)
+        pin = find_record(ps.APP.snapshot_pins(), self.pid)
+        self.assertEqual((pin["note"], (pin.get("suggest") or {}).get("text")), ("My note", "Suggested words"))
+
     def test_edit_resaves_later_mention_choice_when_the_note_text_is_unchanged(self):
         """An ambiguous autocomplete choice made during save remains dirty even when its visible text is identical. The
         second choice replaced the text that held the first tag, so its hint went with it (docs/handbook/viewer.md §담당:
@@ -508,6 +728,74 @@ class SaveIntegrity(BrowserBase):
         page.locator('[data-act="notice-act"]').filter(has_text="되돌리기").click()
         settle(page)
         self.assertEqual(self.stored_note(), remote_note)
+
+    def lose_append(self, page, times=1):
+        """The next append reaches the server and its answer never comes back."""
+
+        def lose(route):
+            self.answer(route.request)
+            route.abort()
+
+        page.route("**/api/pins/%d/edit" % self.pid, lose, times=times)
+
+    def test_an_append_whose_answer_was_lost_is_found_in_the_pin(self):
+        """The server took the append and the answer was lost: the list read after it has the words, so the composer
+        closes as after an append that was answered, and its undo takes them back."""
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        before = self.stored_note()
+        self.open_composer(page)
+        page.locator("#note").fill("Append once")
+        self.lose_append(page)
+        page.locator('[data-act="overlap-append"]').click()
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual(self.stored_note().count("Append once"), 1)
+        self.assertTrue(page.locator("#composer").evaluate("node=>node.hidden"))
+        self.assertEqual(page.evaluate("[...BANNERS.values()].filter(Boolean).length"), 0)
+        page.locator('[data-act="notice-act"]').filter(has_text="되돌리기").click()
+        settle(page)
+        self.assertEqual(self.stored_note(), before)
+
+    def test_an_append_pressed_again_after_a_lost_answer_is_not_written_twice(self):
+        """The list could not be read either, so the failure is said and the words stay; pressed again - on the same
+        page or after a reload - the pin already has them."""
+        for reload in (False, True):
+            with self.subTest(reload=reload):
+                page = self.open(1)
+                page.evaluate("clearInterval(LIGHT_TIMER)")
+                words = "Append once, reload %s" % reload
+                self.open_composer(page)
+                page.locator("#note").fill(words)
+                self.lose_append(page)
+                page.route("**/api/pins?all=1", lambda route: route.abort(), times=1)
+                page.locator('[data-act="overlap-append"]').click()
+                page.wait_for_function("!COMPOSE.saving")
+                self.assertEqual(page.locator("#note").input_value(), words)
+                if reload:
+                    page.reload()
+                    page.wait_for_function("!!COMPOSE.current&&!!$('#note').value")
+                page.evaluate("async id=>{await loadPins(); await appendToPin(id,$('#note').value.trim());}", self.pid)
+                self.assertEqual(self.stored_note().count(words), 1)
+                self.assertTrue(page.locator("#composer").evaluate("node=>node.hidden"))
+
+    def test_an_append_the_browser_sent_twice_is_not_blamed_on_another_writer(self):
+        """A browser sends a request again by itself when a kept connection ends with no answer: the second copy is
+        refused by the first one's revision, and the pin it carries has the words."""
+        page = self.open(1)
+        page.evaluate("clearInterval(LIGHT_TIMER)")
+        self.open_composer(page)
+        page.locator("#note").fill("Append once")
+
+        def twice(route):
+            self.answer(route.request)
+            route.fallback()
+
+        page.route("**/api/pins/%d/edit" % self.pid, twice, times=1)
+        page.locator('[data-act="overlap-append"]').click()
+        page.wait_for_function("!COMPOSE.saving")
+        self.assertEqual(self.stored_note().count("Append once"), 1)
+        self.assertTrue(page.locator("#composer").evaluate("node=>node.hidden"))
+        self.assertEqual(page.evaluate("[...BANNERS.values()].filter(Boolean).length"), 0)
 
     def test_append_keeps_note_typed_while_the_submission_is_pending(self):
         """A successful append retains later composer text without appending it implicitly."""
@@ -722,3 +1010,75 @@ class ManuscriptChangedSincePick(BrowserBase):
         settle(page)
         self.assertEqual(find_record(ps.APP.snapshot_pins(), pin)["lo"], 9)
         self.assertIn(GONE[1] + " — " + GONE[0], page.inner_text("#banner"))
+
+
+class ComposedSyllable(BrowserBase):
+    """A field in a pin card keeps the syllable an input method is composing in it when the list changes."""
+
+    def test_a_syllable_being_composed_is_not_cut_by_someone_elses_change(self):
+        """Another person's pin arrives between two keys of a syllable, in a reply and in an edit card. The syllable ends
+        whole, the field keeps its focus, and the list shows the new pin once the typing rests."""
+        for card in ("reply", "edit"):
+            with self.subTest(card):
+                pid = add_pin(
+                    {"file": str(self.main), "lo": 9, "hi": 9, "page": 1, "note": "본문"}, actor(ALICE)
+                ).core.id
+                page = self.open(1)
+                page.evaluate("clearInterval(LIGHT_TIMER)")
+                page.evaluate("id=>openReply(id)" if card == "reply" else "id=>openEdit(id)", pid)
+                field = page.locator("#list .reply-box textarea" if card == "reply" else "#list .e-note")
+                field.fill("")
+                cdp = page.context.new_cdp_session(page)
+                ime_compose(cdp, "ㅎ", "하")
+                arrived = add_pin(
+                    {"file": str(self.main), "lo": 12, "hi": 12, "page": 1, "note": "새 핀"}, actor(BOB)
+                ).core.id
+                page.evaluate("loadPins()")
+                ime_compose(cdp, "한")
+                ime_commit(cdp, "한")
+                self.assertEqual(field.input_value(), "한")
+                page.wait_for_selector('#list .pin.card[data-id="%d"]' % arrived)
+                self.assertEqual(field.input_value(), "한")
+                self.assertTrue(field.evaluate("field=>field===document.activeElement"))
+
+
+class HeldSaveKey(BrowserBase):
+    """A save key kept down is one press, however often the keyboard repeats it."""
+
+    WHO = ALICE
+
+    def hold_pick(self, page):
+        """Leave the next picks unanswered; returns the held requests."""
+        held = []
+        page.route("**/api/pick", lambda route: held.append(route))
+        return held
+
+    def test_a_held_key_queues_one_save_while_the_place_is_being_found(self):
+        """Ctrl+Enter, or Enter on [핀 저장], held right after a drag: the save waits for the place and runs. Each repeat
+        took the wait back or asked for it again, so whether the pin was saved hung on their number."""
+        for name, focus, keys in (
+            ("shortcut", "#sel-pop textarea", ("Control", "Enter")),
+            ("button", "#sel-pop [data-act=pop-save]", ("Enter",)),
+        ):
+            for repeats in (1, 2):
+                with self.subTest(key=name, repeats=repeats):
+                    page = self.open(len(ps.APP.snapshot_pins()))
+                    held = self.hold_pick(page)
+                    page.evaluate("() => {const pg=$('#p1');finishRect(pg,newBox(pg),.3,.1,.6,.14);}")
+                    page.wait_for_function("COMPOSE.picking")
+                    page.fill("#sel-pop textarea", "누르고 있어도 한 번")
+                    page.focus(focus)
+                    before = len(ps.APP.snapshot_pins())
+                    for key in keys:
+                        page.keyboard.down(key)
+                    for _ in range(repeats):
+                        page.keyboard.down("Enter")
+                    for key in reversed(keys):
+                        page.keyboard.up(key)
+                    self.assertTrue(page.evaluate("COMPOSE.pendingSave"))
+                    page.unroute("**/api/pick")
+                    for route in held:
+                        route.fallback()
+                    page.wait_for_function("!COMPOSE.saving&&!COMPOSE.current&&!COMPOSE.picking", timeout=8000)
+                    self.assertEqual(len(ps.APP.snapshot_pins()), before + 1)
+                    page.context.close()

@@ -4,7 +4,7 @@ import re
 from typing import NamedTuple
 
 from limn.platform.values import is_int
-from limn.revisions.core import REVISION_ID_RE, REVISION_PAGE_MAX, REVISION_RECENT, HistoryPage
+from limn.revisions.history_parse import REVISION_ID_RE, REVISION_PAGE_MAX, REVISION_RECENT, HistoryPage
 from limn.web.errors import InputRejected
 from limn.web.parse import Json, Query, query_first
 from limn.web.request_input import query_names
@@ -26,7 +26,7 @@ def parse_pin_param(v: object) -> int | None | InputRejected:
 
 
 class RevisionQuery(NamedTuple):
-    """A revision request's commit (a full lowercase SHA-1), optional pin and optional range base (issue #188: the old
+    """A revision request's commit (a whole lowercase id), optional pin and optional range base (issue #188: the old
     side of a two-commit comparison; never together with pin)."""
 
     commit: str
@@ -35,7 +35,7 @@ class RevisionQuery(NamedTuple):
 
 
 def parse_commit(v: object) -> str | InputRejected:
-    """A commit id as the revision routes take it: a full lowercase SHA-1 string. Whether it is one of the document's
+    """A commit id as the revision routes take it: a whole lowercase commit id as a string (REVISION_ID_RE). Whether it is one of the document's
     recent commits is the service's to decide."""
     if not isinstance(v, str) or not REVISION_ID_RE.fullmatch(v):
         return InputRejected("올바른 커밋 ID가 아닙니다.", "bad_commit")
@@ -43,8 +43,8 @@ def parse_commit(v: object) -> str | InputRejected:
 
 
 def parse_base(v: object) -> str | None | InputRejected:
-    """A range's optional base: None when absent or empty (the single-commit request, unchanged), else a full lowercase
-    SHA-1 (bad_commit otherwise). Whether it lies in the document's history is the service's to decide."""
+    """A range's optional base: None when absent or empty (the single-commit request, unchanged), else a whole
+    lowercase commit id (bad_commit otherwise). Whether it lies in the document's history is the service's to decide."""
     if v is None or v == "":
         return None
     if not isinstance(v, str) or not REVISION_ID_RE.fullmatch(v):
@@ -105,13 +105,14 @@ def parse_source_query(q: Query) -> RevisionQuery | InputRejected:
 
 def parse_revision_build(d: Json) -> RevisionQuery | InputRejected:
     """POST /api/revision-build's body: only commit, base, doc and pin; pin, when present, a JSON integer in range;
-    then the commit (parse_commit), then base when the body names it - a full SHA-1 string (null and "" are refused,
+    then the commit (parse_commit), then base when the body names it - a whole commit id (null and "" are refused,
     unlike the query's empty base=), never together with pin."""
     if set(d) - REVISION_BUILD_FIELDS:
         return InputRejected("허용되지 않는 비교 PDF 요청 필드입니다.", "unknown_fields")
-    if "pin" in d and not is_int(d["pin"]):
+    named: object = d.get("pin")
+    if "pin" in d and not is_int(named):
         return InputRejected("pin 은 핀 번호(양의 정수)여야 합니다.", "bad_pin")
-    pin = parse_pin_param(d.get("pin"))
+    pin = parse_pin_param(named)
     if isinstance(pin, InputRejected):
         return pin
     commit = parse_commit(d.get("commit"))
@@ -119,7 +120,7 @@ def parse_revision_build(d: Json) -> RevisionQuery | InputRejected:
         return commit
     if "base" not in d:
         return RevisionQuery(commit, pin)
-    base = d["base"]  # in a body, a named base is a range: null and "" are refused, never read as absent
+    base: object = d.get("base")  # in a body, a named base is a range: null and "" are refused, never read as absent
     if not isinstance(base, str) or not REVISION_ID_RE.fullmatch(base):
         return InputRejected("올바른 기준 커밋 ID가 아닙니다.", "bad_commit")
     return _combined(commit, pin, base)
@@ -127,7 +128,7 @@ def parse_revision_build(d: Json) -> RevisionQuery | InputRejected:
 
 def parse_history_query(q: Query) -> HistoryPage | None | InputRejected:
     """GET /api/revisions: None without before and limit (the REVISION_RECENT newest, as before paging), else the page
-    asked: before a full SHA-1 (bad_commit otherwise), limit 1..REVISION_PAGE_MAX in decimal digits (bad_limit
+    asked: before a whole commit id (bad_commit otherwise), limit 1..REVISION_PAGE_MAX in decimal digits (bad_limit
     otherwise; REVISION_RECENT when absent). Empty values are absent."""
     before, limit = query_first(q, "before") or None, query_first(q, "limit") or None
     if before is None and limit is None:

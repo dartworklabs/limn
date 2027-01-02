@@ -1,9 +1,19 @@
 """Shared pure pin thread, revision and claim display primitives."""
 
 from collections.abc import Sequence
-from typing import Any, TypeVar
+from typing import TypeVar
 
-from limn.pins.model import Actor, DonePin, OpenPin, Person, Record, ReviewPin, ThreadEntry, ThreadEv, claim_unexpired
+from limn.pins.model import (
+    Actor,
+    DonePin,
+    OpenPin,
+    Person,
+    Record,
+    ReviewPin,
+    ThreadEntry,
+    ThreadEv,
+    claim_unexpired,
+)
 
 PinT = TypeVar("PinT", OpenPin, ReviewPin, DonePin)
 
@@ -49,14 +59,14 @@ def thread_message(
     ev: ThreadEv | None = None,
     ref: str | None = None,
     mentions: Sequence[str] | None = None,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """The next thread entry, as stored: its id is one past the largest integer id already in thread (ids are never
     reused; no thread counts as empty).
 
     ev marks a state-transition record (close, reopen, confirm, assign); ref and mentions are kept only when given.
     """
     mid = max((entry.id for entry in thread or () if entry.id is not None), default=0) + 1
-    msg: dict[str, Any] = {"id": mid, "by": by, "at": at, "text": text or ""}
+    msg: dict[str, object] = {"id": mid, "by": by, "at": at, "text": text or ""}
     if ev:
         msg["ev"] = ev
     if ref:
@@ -66,7 +76,7 @@ def thread_message(
     return msg
 
 
-def with_entry(thread: Sequence[ThreadEntry] | None, message: Record) -> list[Any]:
+def with_entry(thread: Sequence[ThreadEntry] | None, message: Record) -> list[object]:
     """The stored thread with `message` (thread_message's) appended: every earlier entry written back as stored."""
     return [*(entry.record for entry in thread or ()), message]
 

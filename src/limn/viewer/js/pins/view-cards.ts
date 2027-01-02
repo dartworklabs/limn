@@ -9,6 +9,7 @@ import {
   SHOW_ALL,
   DOC,
 } from '../app/state.ts';
+import { BASE, at } from '../platform/base.ts';
 import { html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { LANG, translateTemplate, translate, translateMessage, TIP_TEXT, josa } from '../platform/i18n.ts';
 import { NOTICES, drawTrashOffers } from '../platform/notices.ts';
@@ -42,6 +43,7 @@ import {
   isQuestion,
   locCopy,
   locText,
+  placeWords,
   messageHtml,
   nodeAvatar,
   noteHead,
@@ -103,7 +105,7 @@ function card(pin: Pin) {
         html`<span class="badge" data-tip="${translateTemplate(
           '원고가 고쳐져 {n}줄 밀렸고, 핀을 찍을 때 떠 둔 첫·끝 문장으로 새 위치를 다시 찾았습니다',
           { n: moved[1].replace('+', '') },
-        )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1] })}</span>`,
+        )}">${lucideIcon('move-vertical')}${translateTemplate('줄 {delta} 이동', { delta: moved[1], n: Math.abs(+moved[1]) })}</span>`,
       );
   }
   if (reading && estimatedSentence(pin))
@@ -224,17 +226,14 @@ function card(pin: Pin) {
       inReview ? '검토 대기' : lost ? '위치 잃음' : claimed ? '처리 중' : reopened ? '다시 열림' : '열림',
       pressable,
     );
-  // compact's head link (CSS shows it in place of the number, the line range and N쪽): one 44px target that does what
+  // compact's head link (CSS shows it in place of the number, the place and N쪽): one 44px target that does what
   // [보기] does - the same data-act, so it also replaces the row's [보기] there.
   // A pin of a Markdown document has no page (ADR-0025 D2): its head says the lines alone.
   // Only the explicit change action leaves the manuscript.
   const at = past ? reading?.[0].page : pin.el && isElementLost(pin) ? currentFigurePage(pin) : pinPlace(pin).page,
     page = typeof at === 'number' && !isMarkdownPin(pin) ? translateTemplate('{page}쪽', { page: at }) : '',
     viewTip = past && !reading ? translate('카드 펼치기') : TIP_TEXT.view;
-  // Its words and the reply count are in .lbl: compact trims them to their cap height, so the head row's dot, words,
-  // count and chevron share one centre in any font.
   const pinNumber = html`<span class="pin-id">No. ${pin.id}</span>`;
-  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${viewTip}"><span class="lbl">${pinNumber} · ${locText(pin)}${page ? ' · ' + page : ''}</span></span>`;
   const replyTotal = replyCount(pin),
     pair = pairPress(pin);
   const replyCountLink = replyTotal
@@ -250,6 +249,11 @@ function card(pin: Pin) {
             : CARD_DOT.OPEN,
     ),
     unfold = open || (!inReview && editing);
+  // The head link's words and the reply count are in .lbl: compact trims them to their cap height, so the head row's
+  // dot, words, count and chevron share one centre in any font. Folded, the link names the place by the words chosen there; the open card shows them whole under the link, which then
+  // says the lines.
+  const place = [page, unfold ? locText(pin) : placeWords(pin)].filter(Boolean);
+  const go = html`<span class="go-all" role="button" tabindex="0" data-act="view" data-tip="${viewTip}"><span class="lbl">${pinNumber}${place.map((part) => html` · ${part}`)}</span></span>`;
   // Who wrote the note is said by the comment's head (noteHead). A folded compact card draws no such head, so its own
   // head keeps the avatar.
   const folded = LAYOUT !== LAYOUT_MODE.WIDE && !unfold;
@@ -273,7 +277,7 @@ function card(pin: Pin) {
   );
   const number = html`<span class="n go" role="button" tabindex="0" data-act="view" data-tip="${past ? viewTip : TIP_TEXT.n}">${pinNumber}</span>`;
   const head = html`<div class="row head">${dot}${go}${number}${docChip(pin)}\
-<span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
+<span class="loc" role="button" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' ' + loc}" data-tip="${isRegion(pin) ? '영역이 있는 PDF 쪽. 클릭하면 복사' : TIP_TEXT.loc}">${locText(pin)}</span>\
 ${page ? html`<span class="pg-link" role="button" tabindex="0" data-act="view" data-tip="${translate('클릭하면 그 쪽으로 이동')}">${page}</span>` : ''}\
 <span class="sp"></span><span class="h-meta">${replyCountLink}${authorAvatar}</span>\
 <button class="btn-icon btn-sm btn-ghost cmp b-fold" data-act="card-toggle" aria-expanded="${unfold}" aria-label="${open ? '카드 접기' : '카드 펼치기'}">${lucideIcon(unfold ? 'chevron-down' : 'chevron-right')}</button></div>\
@@ -295,7 +299,7 @@ ${canConfirmReview() ? '' : html`<div class="dim review-access">${confirmAccessT
   const body = editing
     ? html`${comment('')}<div class="edit-slot"></div>${metadata}`
     : html`${quote}${comment(html`${isVerdictOnly ? '' : html`<div class="note" translate="no"${noteEdit}>${pin.note ? fmtText(pin.note, pin.mentions) : noNote}</div>`}\
-${suggestView(pin)}${metadata}`)}<div class="acts">${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin), pair)}</div>`;
+${suggestView(pin)}${metadata}`)}<div class="acts">${agentButton(pin.id)}${cardActs(claimed, LAYOUT !== LAYOUT_MODE.WIDE, !(verdictOf(pin) && isAgentRole()), !!verdictOf(pin), pair)}</div>`;
   return html`<div class="pin card${pin.stale || isElementLost(pin) ? ' st' : ''}${claimed ? ' claimed' : ''}${editing ? ' editing' : ''}${open ? ' open' : ''}" data-id="${pin.id}" data-doc="${pdoc(pin)}">${head}${body}</div>`;
 }
 // An open card's action row, in the order it is seen so that Tab follows it. wide: [보기] ([짝 자리 보기]) [수정]
@@ -323,6 +327,22 @@ function cardActs(claimed: boolean, compact: boolean, canDrop = true, verdict = 
     pair: pairButton(pair),
   };
   return html`${(compact ? (['drop', 'edit', 'unclaim', 'reply', 'pair', 'close'] as const) : (['view', 'pair', 'edit', 'reply', 'unclaim', 'drop', 'close'] as const)).map((name) => buttons[name])}`;
+}
+// An open card's [에이전트에 부탁], before the row's own buttons: it copies a request to paste to an agent, with this
+// paper's address and the pin's number (data-copy, main.ts). Only where one server holds several papers (BASE): an agent
+// set up for one paper's server is told the number alone, here it has to be told which paper too. It names the command
+// that prints how, so an agent without the skill does the same. An icon on every
+// layout, as the pair's is. Nothing for the viewer role, who may not ask for a change.
+function agentButton(id: number): Html | string {
+  if (!BASE || isViewer()) return '';
+  const request = translateTemplate(
+    '{url} 의 {n}번 핀을 처리해 줘 (방법은 `limn skill` 실행, limn이 없으면 https://github.com/dartworklabs/limn)',
+    {
+      url: window.location.origin + at('/'),
+      n: id,
+    },
+  );
+  return html`<button class="btn-sm b-ask" data-copy="${request}" aria-label="에이전트에 부탁" data-tip="이 핀을 처리해 달라는 말을 이 논문의 주소와 함께 복사합니다. 에이전트와의 채팅창에 붙이세요">${lucideIcon('bot')}</button>`;
 }
 // A card's [짝 자리 보기] for pair (pairPress): it shows the pin's pair place in pair.doc (documents/flow-pair.ts
 // showPairPlace). The pair link's icon on every layout, its name in aria-label and the tooltip: five syllables take
@@ -382,7 +402,7 @@ function arcLoc(pin: Pin) {
     String(pin.file || pin.pdf || '')
       .split('/')
       .pop();
-  return html`<span class="loc" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' L' + pin.lo + '-L' + pin.hi}" data-tip="${TIP_TEXT.loc}">${isRegion(pin) ? translateTemplate('{page}쪽 영역', { page: pinPlace(pin).page }) : lineRange(pin.lo, pin.hi)}</span>`;
+  return html`<span class="loc" role="button" tabindex="0" data-copy="${isRegion(pin) ? locCopy(pin) : name + ' L' + pin.lo + '-L' + pin.hi}" data-tip="${TIP_TEXT.loc}">${isRegion(pin) ? translateTemplate('{page}쪽 영역', { page: pinPlace(pin).page }) : lineRange(pin.lo, pin.hi)}</span>`;
 }
 // One expandable line of an archive row: text (a close reply or a deleted pin's note) is user text (translate="no"), so
 // its Korean description tip is translated here.

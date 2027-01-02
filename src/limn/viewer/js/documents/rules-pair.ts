@@ -9,6 +9,8 @@ import { readableHead } from './rules-pair-head.ts';
 // How long a tab switch waits for the pair place before it stays at the remembered spot (ms), and where the reading
 // point stands in the pane (a fraction of its height from the top).
 const PAIR_TIMING = Object.freeze({ waitMs: 250, pointDepth: 1 / 3 });
+// How far apart a place and its box's top may be measured and still be one place (a fraction of the page's height).
+const SAME_TOP = 0.01;
 
 // The visit a pair-place request was made in, and the one when its answer comes: the switch's own count (seq), the
 // navigation count, the pair touches (a press or a poll that moved the pair), the build on screen and the link.
@@ -111,7 +113,7 @@ function landingHolds(asked: AskedPlace, now: AskedPlace, answer: PairPlaceAnswe
 function stayHolds(asked: AskedPlace, now: AskedPlace, answer: PairPlaceAnswer, elapsedMs: number) {
   return visitHolds(asked, now, elapsedMs) && (answer.level === 'none' || !!(answer.to && answer.to.place_error));
 }
-// Where a side's place stands on its pages: its page and y - where its first range's first line prints (spec §4) -,
+// Where a side's place stands on its pages: its page and y - where its first range starts to print (spec §4) -,
 // unless the side is one range none of whose boxes is on that page: a float the build carried to a later page leaves
 // its first line's record behind, so the place is its first box's page and top. With more ranges a box elsewhere can
 // be a later range's (a first range too long to mark gives none), and a box on the page keeps the first line's place,
@@ -122,6 +124,22 @@ function placeOnPage(side: PairSide | undefined) {
     page = side.page;
   if (side.ranges.length !== 1 || !boxes.length || boxes.some((box) => box.page === page)) return { page, y: side.y };
   return { page: boxes[0].page, y: boxes[0].frac[1] };
+}
+// How tall a side's place is, as a fraction of its page: from the place (placeOnPage) to the foot of the one box the
+// side takes, when that box starts there - a figure with its caption, a paragraph on one page; 0 for a side of several
+// boxes, or whose place is not its box's top. Pure.
+function placeHeight(side: PairSide | undefined) {
+  const place = placeOnPage(side),
+    boxes = (side && side.boxes) || [];
+  if (!place || boxes.length !== 1 || boxes[0].page !== place.page) return 0;
+  const [, top, , height] = boxes[0].frac;
+  return Math.abs(top - place.y) > SAME_TOP ? 0 : Math.max(0, top + height - place.y);
+}
+// The depth (px) at which a place height px tall stands whole between top and bottom, as near to depth as that goes;
+// depth itself for a place too tall to be seen whole there, or of no known height. Pure.
+function wholeDepth(depth: number, height: number, top: number, bottom: number) {
+  if (height <= 0 || height > bottom - top) return depth;
+  return Math.min(Math.max(depth, top), bottom - height);
 }
 // How far under the PDF pane's top an arriving place stands (px): as far from the reading point's depth as the leaving
 // block's place (from, placeOnPage) stood from the point, when from was measured on the point's page and on the build
@@ -262,6 +280,7 @@ export {
   visitHolds,
   landingHolds,
   stayHolds,
+  placeHeight,
   placeOnPage,
   arrivalDepth,
   arrivalNote,
@@ -278,5 +297,6 @@ export {
   lagHead,
   switchTip,
   sectionShown,
+  wholeDepth,
 };
 export type { AskedPlace };

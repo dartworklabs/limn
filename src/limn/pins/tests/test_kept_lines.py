@@ -13,6 +13,7 @@ store; the second goes through the run's composition (Base).
 Run: uv run pytest -q src/limn/pins/tests/test_kept_lines.py
 """
 
+import contextlib
 import json
 import os
 import sys
@@ -20,11 +21,12 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from hypothesis import given, settings, strategies as st
 
 from limn.pins import record as record_module
-from limn.pins.model import TrashedPin, parse_pin
+from limn.pins.model import DonePin, OpenPin, ReviewPin, TrashedPin, parse_pin
 from limn.pins.record import Broken
 from limn.pins.store import KeptLines, KeptPinReader, PinFiles, PinLines, PinReader, PinStore, dump_jsonl, line_value
 from limn.security.access import LOCAL_ACTOR
@@ -432,6 +434,19 @@ class ARunParsesAStoredLineOnce(Base):
                 fresh_runtime()
                 self.assertGreater(self.checked(read), 0)
                 self.assertEqual(self.checked(read), 0)
+
+    def test_a_second_list_builds_no_pin_from_its_record(self):
+        """The list is made of the pins the reader kept: read again, it turns no stored record back into a pin. Every
+        open viewer reads the whole list, closed pins included, after every change."""
+        self.fill(40)
+        ps.APP.pin_listing.list_payload(True)
+        with contextlib.ExitStack() as patches:
+            built = [
+                patches.enter_context(mock.patch.object(state, "from_record", wraps=state.from_record))
+                for state in (OpenPin, ReviewPin, DonePin)
+            ]
+            again = ps.APP.pin_listing.list_payload(True)
+        self.assertEqual((len(again), sum(state.call_count for state in built)), (40, 0))
 
     def test_what_one_read_kept_serves_the_others(self):
         """After the list was read once, no other read of the live pins runs a line of the record check."""

@@ -18,7 +18,7 @@ import shutil
 from pathlib import Path
 
 from limn.administration import serve_documents
-from limn.builds import artifacts as limn_build
+from limn.builds import build_inputs_queries, source_list_queries, source_mtime_store, source_scan_queries
 from limn.builds.queries import document_build_queries
 from limn.documents import reads as meta
 from limn.platform.git import run_git
@@ -80,8 +80,8 @@ class Fixture(AccessBase):
         and the files `read` of the main file's folder, with the baseline measured now."""
         pages = write_build(doc, name, None)
         (pages / (doc.main.stem + ".fls")).write_text(fls_reading(doc.main.name, *read), encoding="utf-8")
-        limn_build.expire_src_mtime(doc)
-        limn_build.write_built_src_mtime(doc, self.state)
+        source_mtime_store.expire_src_mtime(doc)
+        source_mtime_store.write_built_src_mtime(doc, self.state)
 
     def both_on_screen(self) -> None:
         """Both documents built: each read its own main file and the preamble, and en its section file too."""
@@ -97,8 +97,8 @@ class Fixture(AccessBase):
 
     def sources(self, doc: Doc) -> list[str]:
         """The files of doc's source list, as src_mtime and the fingerprint read it against the build on screen."""
-        reads = limn_build.build_inputs(doc)
-        return [rel for rel, _ in limn_build.iter_sources(doc, doc.src, self.state, reads)]
+        reads = build_inputs_queries.build_inputs(doc)
+        return [rel for rel, _ in source_list_queries.iter_sources(doc, doc.src, self.state, reads)]
 
 
 class FileOnlyRequests(Fixture):
@@ -178,12 +178,15 @@ class EditsOfOneLanguage(Fixture):
         self.both_on_screen()
         self.assertEqual(self.stale(), {"ms": False, "en": False})
         before = (
-            limn_build.src_mtime(self.en, self.state, force=True),
-            limn_build.doc_fingerprint(self.en, self.state),
+            source_mtime_store.src_mtime(self.en, self.state, force=True),
+            source_scan_queries.doc_fingerprint(self.en, self.state),
         )
         rewrite_ahead(self.src / KR, (BODY % "고친 한글 본문").encode())
         self.assertEqual(self.stale(), {"ms": True, "en": False})
-        after = (limn_build.src_mtime(self.en, self.state, force=True), limn_build.doc_fingerprint(self.en, self.state))
+        after = (
+            source_mtime_store.src_mtime(self.en, self.state, force=True),
+            source_scan_queries.doc_fingerprint(self.en, self.state),
+        )
         self.assertEqual(after, before)
 
     def test_an_edit_of_the_english_main_file_leaves_the_korean_document_current(self):
@@ -226,8 +229,8 @@ class EditsOfOneLanguage(Fixture):
         was before the rule."""
         self.on_screen(self.ms)
         write_build(self.en, BUILD1, None)
-        limn_build.expire_src_mtime(self.en)
-        limn_build.write_built_src_mtime(self.en, self.state)
+        source_mtime_store.expire_src_mtime(self.en)
+        source_mtime_store.write_built_src_mtime(self.en, self.state)
         rewrite_ahead(self.src / KR)
         self.assertEqual(self.stale(), {"ms": True, "en": True})
 
@@ -365,8 +368,8 @@ class OtherLayouts(AccessBase):
         """Put a build of doc on screen whose recorder file lists its main file and `read`, baseline measured now."""
         pages = write_build(doc, BUILD1, None)
         (pages / (doc.main.stem + ".fls")).write_text(fls_reading(doc.main.name, *read), encoding="utf-8")
-        limn_build.expire_src_mtime(doc)
-        limn_build.write_built_src_mtime(doc, ps.APP.C.state)
+        source_mtime_store.expire_src_mtime(doc)
+        source_mtime_store.write_built_src_mtime(doc, ps.APP.C.state)
 
     def stale(self) -> dict[str, bool]:
         """stale_build of each document as GET /api/docs answers it, with the 2 second memo expired."""

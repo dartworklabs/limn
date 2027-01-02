@@ -2,19 +2,19 @@
 
 While the flag is on, people.json is the source of truth for who is admitted and the owner manages members from the
 viewer. This module holds only the file: its read (read_access), its stored text (access_text) and its write
-(write_access). It knows no run arguments, no HTTP and no admission rule; the caller decides what the flag means.
+(staged_access). It knows no run arguments, no HTTP and no admission rule; the caller decides what the flag means.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
-import sys
-import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
 
-from limn.platform.files import atomic_write
+from limn.platform.files import settle_folder, staged_write, text_if_there
+from limn.platform.text import is_text
 from limn.security.values import ManagedAccess
 
 
@@ -36,8 +36,8 @@ def _unusable(reason: str) -> AccessFile:
 
 
 def _text_or_none(value: object) -> str | None:
-    """value when it is a string, else None (a stamp or actor that is not text is left out, not an error)."""
-    return value if type(value) is str else None
+    """value when it is a text (limn.platform.text.is_text), else None (a stamp or actor that no answer can hold is left out, not an error)."""
+    return value if is_text(value) else None
 
 
 class _Object(dict[str, object]):
@@ -60,14 +60,15 @@ def _parse(text: str) -> object:
 
 def read_access(path: Path) -> AccessFile:
     """The access flag at path. Same split as limn.security.people_store.load_people: a file that does not exist is the
-    ordinary "not managed" (nothing was ever switched on); a file that exists but cannot be used - it cannot be read,
-    is not UTF-8 JSON (including a document nested past the parser's depth), is not an object, has a `version` other
-    than 1, or a `managed` that is not a boolean - is "unusable" with a reason naming the file. Never raises for a bad
-    file."""
+    ordinary "not managed" (nothing was ever switched on); a file that exists but cannot be used - it cannot be read
+    (a link to a file that is away included), is not UTF-8 JSON (including a document nested past the parser's depth),
+    is not an object, has a `version` other than 1, or a `managed` that is not a boolean - is "unusable" with a reason
+    naming the file. Never raises for a bad file."""
     try:
-        d = _parse(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return AccessFile("not-managed", None, None, None)
+        text = text_if_there(path)
+        if text is None:
+            return AccessFile("not-managed", None, None, None)
+        d = _parse(text)
     # UnicodeDecodeError and JSONDecodeError are ValueErrors; a document nested past the parser's depth raises
     # RecursionError, which is neither (limn.platform.tailnet reads a status body the same way).
     except (OSError, ValueError, RecursionError) as e:
@@ -86,33 +87,6 @@ def read_access(path: Path) -> AccessFile:
     )
 
 
-class UnusableWarning:
-    """The stderr warning about an unusable access.json, printed once per breakage: the first read that finds the file
-    unusable warns, later ones stay quiet, and a good read re-arms it so a new breakage warns again. The running
-    server owns one for the process (RuntimeResources.access_warning), like people.UnreadableWarning. Thread-safe."""
-
-    def __init__(self) -> None:
-        """The file is not known to be broken yet."""
-        self._lock: threading.Lock = threading.Lock()
-        self._broken: bool = False
-
-    def note(self, read: AccessFile) -> None:
-        """Record what a read gave: warn for an unusable file unless this breakage was warned about already; forget
-        the breakage after a good read."""
-        with self._lock:
-            if read.managed != "unusable":
-                self._broken = False
-                return
-            if self._broken:
-                return
-            self._broken = True
-        print(
-            "warning: %s - every person a header identifies is refused (access_unreadable) until it is fixed or "
-            "removed" % read.reason,
-            file=sys.stderr,
-        )
-
-
 def access_text(managed: bool, at: str, by: str) -> str:
     """The stored text of access.json: {"version": 1, "managed", "managed_at", "managed_by"}, one-space indent,
     non-ASCII kept, ending in a newline."""
@@ -120,8 +94,17 @@ def access_text(managed: bool, at: str, by: str) -> str:
     return json.dumps(doc, ensure_ascii=False, indent=1) + "\n"
 
 
-def write_access(path: Path, managed: bool, at: str, by: str) -> None:
-    """Writes the access file at path (RunConfig.access_file) atomically with mode 0600. Takes no lock: the caller
-    holds store_lock(state, "people"), the cross-process lock that serialises the flag against people.json.
-    Raises OSError when the write fails."""
-    atomic_write(path, access_text(managed, at, by), mode=0o600)
+@contextlib.contextmanager
+def staged_access(path: Path, managed: bool, at: str, by: str) -> Generator[Callable[[], None], None, None]:
+    """The access file (RunConfig.access_file) written beside path with mode 0600, and the step that puts it in place in
+    one piece and makes it outlive a loss of power. What needs room on the disk has then succeeded before the caller
+    changes another file (limn.platform.files.staged_write). Takes no lock: the caller holds store_lock(state,
+    "people"), the cross-process lock that serialises the flag against people.json. OSError when it cannot be written."""
+    with staged_write(path, access_text(managed, at, by), mode=0o600) as put_in_place:
+
+        def put() -> None:
+            """The new flag from here on."""
+            put_in_place()
+            settle_folder(path.parent)
+
+        yield put

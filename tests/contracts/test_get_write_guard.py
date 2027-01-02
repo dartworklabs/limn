@@ -7,12 +7,14 @@ import inspect
 import json
 import os
 import shutil
+import stat
 import subprocess
 import threading
+import time
 from pathlib import Path
 from unittest import mock
 
-from limn.builds import artifacts
+from limn.builds import document_store
 from limn.pins.maintenance import PinMaintenance
 from limn.platform import files, git as gitrun
 from limn.platform.diagnostics import BoundedDiagnostics
@@ -37,15 +39,21 @@ FAMILIES = {
 
 def tree(root: Path):
     """Snapshot bytes, inode and nanosecond mtime of every file and directory, without following links."""
-    return {
-        str(p.relative_to(root)): (
-            p.lstat().st_ino,
-            p.lstat().st_mtime_ns,
-            hashlib.sha256(p.read_bytes()).digest() if p.is_file() else None,
-        )
-        for p in [root, *sorted(root.rglob("*"))]
-        if not p.is_symlink()
-    }
+    found = {}
+    waiting = [(".", str(root))]
+    while waiting:
+        name, path = waiting.pop()
+        at = os.lstat(path)
+        if stat.S_ISLNK(at.st_mode):
+            continue
+        digest = None
+        if stat.S_ISREG(at.st_mode):
+            with open(path, "rb") as file:
+                digest = hashlib.sha256(file.read()).digest()
+        elif stat.S_ISDIR(at.st_mode):
+            waiting += [(os.path.join(name, child), os.path.join(path, child)) for child in os.listdir(path)]
+        found[name] = (at.st_ino, at.st_mtime_ns, digest)
+    return found
 
 
 class TestReadContract(Base):
@@ -105,7 +113,7 @@ class TestReadContract(Base):
             "/api/meta?after=bad",
             "/api/pins/" + "9" * 5000,
         ]
-        pages = artifacts.cur_pages(ps.APP.docs[0])
+        pages = document_store.cur_pages(ps.APP.docs[0])
         pages.mkdir(parents=True, exist_ok=True)
         (pages / ps.APP.docs[0].pdf_name).write_bytes(minimal_pdf())
         (pages / "page-1.png").write_bytes(blank_png(10, 10))
@@ -186,7 +194,7 @@ class TestReadContract(Base):
         from contextlib import redirect_stderr
 
         stderr = io.StringIO()
-        with mock.patch("limn.web.handler.diagnostics", BoundedDiagnostics()), redirect_stderr(stderr):
+        with mock.patch("limn.web.guarded.diagnostics", BoundedDiagnostics()), redirect_stderr(stderr):
             for headers in (
                 ALICE,
                 BOB,
@@ -271,6 +279,8 @@ class TestReadContract(Base):
         path = self.state / "pins.jsonl"
         path.write_text(path.read_text().replace("invalid\n", ""))
         upkeep = PinMaintenance(ps.APP.pin_store, 30)
+        with mock.patch("limn.pins.maintenance.time.time", return_value=time.time() - 8 * 86400):
+            upkeep.run()  # finds the entry past its days; a week later it is deleted
         upkeep.run()
         self.assertEqual((self.state / "pins.dropped.jsonl").read_text(), "")
         self.assertEqual(json.loads(path.read_text().splitlines()[0])["lo"], 5)
@@ -472,7 +482,7 @@ class TestComparisonReads(ScopedRepo):
                     with gitrun.open_git(["blame", self.fix, "--", "ms/main.tex"], clone) as proc:
                         proc.communicate(timeout=10)
                         self.assertNotEqual(proc.returncode, 0)
-                    from limn.revisions.core import git_exec
+                    from limn.revisions.git_service import git_exec
 
                     self.assertNotEqual(git_exec(["show", self.fix + ":ms/main.tex"], clone, 10, 4096)[0], 0)
                 self.assertEqual(tree(clone / ".git"), before)

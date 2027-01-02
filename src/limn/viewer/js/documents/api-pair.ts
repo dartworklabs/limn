@@ -2,7 +2,7 @@
 // The pair paths (docs/handbook/api.md §번역 짝 문서): where a point or a line range of one document stands in the other
 // (GET /api/pair-place), a page of the lag list (GET /api/pair), and the link switch (POST /api/pair-link). Each names
 // its document in the query as withDocQuery() does.
-import { api } from '../platform/api.ts';
+import { API_WAIT, api } from '../platform/api.ts';
 import { withDocQuery } from './state.ts';
 
 // How many lag rows one GET /api/pair asks for.
@@ -54,6 +54,7 @@ async function setLink(doc: string, linked: boolean) {
       what: '번역 짝 연결 바꾸기',
       expect: [403, 500, 503],
       source: PAIR_LINK_SOURCE,
+      wait: API_WAIT.SAVE,
     })
   ).data;
 }

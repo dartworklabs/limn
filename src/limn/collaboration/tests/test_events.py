@@ -21,8 +21,9 @@ from pathlib import Path
 from unittest import mock
 
 from limn.collaboration import events
+from limn.collaboration.event_parse import event_line
 from limn.collaboration.events import EventLog, events_since, make_event
-from limn.pins.location import mapping
+from limn.platform.text import flat
 
 from helpers import Base, ps, req, split_resp
 from helpers_access import ALICE, BOB, CAROL, actor, configure, reset_access, talk_to
@@ -66,7 +67,7 @@ class ModuleBoundary(unittest.TestCase):
 
     def test_imports_only_the_standard_library_files_and_the_pure_text_rule(self):
         """No server, HTTP or subprocess import; of limn only limn.platform.files (atomic_write), limn.platform.text (flat, the one-line
-        rule the excerpt shares with pins.md), limn.platform.values (is_int), and fixed state paths."""
+        rule the excerpt shares with pins.md) and the slice's own contracts and line parser."""
         tree = ast.parse(EVENTS_PY.read_text(encoding="utf-8"))
         modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         modules |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
@@ -75,9 +76,8 @@ class ModuleBoundary(unittest.TestCase):
             {
                 "limn.platform.files",
                 "limn.platform.text",
-                "limn.platform.values",
-                "limn.runtime.paths",
                 "limn.collaboration.contracts",
+                "limn.collaboration.event_parse",
             },
         )
         self.assertFalse({"http", "http.server", "urllib", "subprocess", "time"} & modules)
@@ -128,11 +128,11 @@ class MakeEvent(unittest.TestCase):
         self.assertNotIn("excerpt", notice("dropped", r, ALICE_PICTURED, [BOB_LOGIN], text="  "))
 
     def test_the_excerpt_is_pins_md_one_line_rule_at_140_characters(self):
-        """The excerpt is limn.pins.location.mapping.flat at EXCERPT_CHARS: whitespace collapsed, cut with an ellipsis."""
+        """The excerpt is limn.platform.text.flat at EXCERPT_CHARS: whitespace collapsed, cut with an ellipsis."""
         r = {"id": 3, "doc": "main"}
         text = "a  b\n\tc " + "x" * 500
         ev = notice("replied", r, ALICE_PICTURED, [BOB_LOGIN], text=text)
-        self.assertEqual(ev["excerpt"], mapping.flat(text, events.EXCERPT_CHARS))
+        self.assertEqual(ev["excerpt"], flat(text, events.EXCERPT_CHARS))
         self.assertEqual(len(ev["excerpt"]), events.EXCERPT_CHARS)
         self.assertTrue(ev["excerpt"].startswith("a b c x"))
 
@@ -211,6 +211,33 @@ class Log(unittest.TestCase):
         rows, _ = self.log.read()
         self.assertEqual([(e["seq"], e["by"]["name"]) for e in rows], list(enumerate(names, 1)))
 
+    def test_a_notice_leaves_the_lines_before_it_as_they_are(self):
+        """The file is appended to: what stands in it keeps its bytes, also a line another program wrote with its own
+        spacing. Writing five thousand records anew for each notice kept every other pin write waiting."""
+        before = '{"seq":7,"type":"x","excerpt":"\\ud55c"}\n{"type": "y", "seq": 8}\n'
+        self.log.path.write_text(before, encoding="utf-8")
+        self.log.emit([{"type": "z"}])
+        text = self.log.path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(before), text)
+        self.assertEqual([e["seq"] for e in self.log.read()[0]], [7, 8, 9])
+        self.log.emit([{"type": "a"}, {"type": "b"}], keep=3)
+        kept = self.log.path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(line)["seq"] for line in kept], [9, 10, 11])
+        self.log.emit([{"type": "c"}, {"type": "d"}], keep=1)
+        self.assertEqual([e["seq"] for e in self.log.read()[0]], [13])
+        self.log.cache.clear()
+        self.assertEqual([e["seq"] for e in self.log.read()[0]], [13])
+
+    def test_the_notice_just_written_is_not_parsed_again(self):
+        """Every open viewer polls the notices, and the first poll after each one parsed the whole file again."""
+        self.log.emit([{"type": "t%d" % i} for i in range(50)])
+        with mock.patch("limn.collaboration.events.event_line", side_effect=event_line) as parsed:
+            self.log.emit([{"type": "new", "excerpt": "한글"}])
+            rows, _ = self.log.read()
+        self.assertEqual(parsed.call_count, 0)
+        self.log.cache.clear()
+        self.assertEqual(self.log.read()[0], rows)
+
     def test_an_empty_batch_writes_nothing(self):
         """No notice, no file."""
         self.log.emit([None])
@@ -238,6 +265,24 @@ class Log(unittest.TestCase):
             self.log.emit([{"type": "a"}])
         self.assertIn("failed to write events.jsonl", err.getvalue())
         self.assertFalse(self.log.path.exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file of mode 0")
+    def test_a_file_that_cannot_be_read_gives_no_events_and_is_never_replaced(self):
+        """A log this process may not read (restored by another user) reads as empty, and a notice is dropped with a
+        warning rather than written over the records that are there."""
+        self.log.emit([{"type": "a"}])
+        kept = self.log.path.read_bytes()
+        self.log.cache.clear()  # as after a restart
+        self.log.path.chmod(0)
+        self.assertEqual(self.log.read(), ([], None))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.log.emit([{"type": "b"}])
+        self.assertIn("events.jsonl", err.getvalue())
+        self.log.path.chmod(0o600)
+        self.assertEqual(self.log.path.read_bytes(), kept)
+        self.log.emit([{"type": "c"}])
+        self.assertEqual([(e["seq"], e["type"]) for e in self.log.read()[0]], [(1, "a"), (2, "c")])
 
     def test_the_stored_lines_are_compact_json_with_non_ascii_kept(self):
         """One JSON object per line, ensure_ascii off."""

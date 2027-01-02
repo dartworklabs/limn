@@ -13,6 +13,8 @@ import argparse
 import ast
 import dataclasses
 import errno
+import inspect
+import io
 import ipaddress
 import os
 import shutil
@@ -20,6 +22,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
+import typing
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -39,6 +43,7 @@ from limn.administration.serve_documents import (
     DocMainAbsolute,
     DocMainOutsideRoot,
     DocNameEmpty,
+    DocNameNotText,
     DocNameTooLong,
     DocNameUnseparated,
     DocNotKeyed,
@@ -56,6 +61,7 @@ from limn.security.access import LOOPBACK_AGENT_DEPRECATION
 
 from helpers import DEFAULT_ACCESS, MINI_PDF, TEX as FIXTURE_TEX, ps, run_config
 from helpers_folder_names import another_name
+from helpers_odd_names import LINE_ENDS, is_text, odd_names
 
 SRC = Path(__file__).resolve().parents[4] / "src" / "limn"
 TEX = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n"
@@ -376,6 +382,15 @@ class Port(unittest.TestCase):
             )
         self.assertIsNone(startup.probe_port("127.0.0.1", port))
 
+    def test_probe_refuses_a_number_that_is_no_port(self):
+        """A --port outside 1-65535 is one line naming the number, not the socket module's OverflowError."""
+        for port in (-5, 65536, 70000):
+            with self.subTest(port=port):
+                self.assertEqual(
+                    startup.probe_port("127.0.0.1", port),
+                    StartupRefused("limn serve: --port takes a number from 1 to 65535: %d" % port),
+                )
+
     def test_no_free_port_is_a_refusal(self):
         """Every port of the range answers: the refusal names the range."""
         with mock.patch.object(startup.socket, "socket") as sock:
@@ -415,11 +430,11 @@ class Documents(unittest.TestCase):
         )
         self.assertEqual(
             startup_documents.pick_documents(self.ms, ["x=y:none.tex"], None),
-            StartupRefused("--doc x: 파일이 없습니다: %s" % (self.ms / "none.tex")),
+            StartupRefused("--doc x: the file does not exist: %s" % (self.ms / "none.tex")),
         )
         self.assertEqual(
             startup_documents.pick_documents(self.ms, [], "none.tex"),
-            StartupRefused("Top-level .tex does not exist: %s" % (self.ms / "none.tex")),
+            StartupRefused("The main file does not exist: %s" % (self.ms / "none.tex")),
         )
 
     def test_main_is_the_first_latex_document_or_the_detected_one(self):
@@ -436,6 +451,12 @@ class Documents(unittest.TestCase):
             startup_documents.pick_documents(self.ms, [], "main.tex"), RunDocuments(None, self.ms / "main.tex")
         )
 
+    def test_an_empty_data_home_is_the_usual_one(self):
+        """`XDG_DATA_HOME= limn serve` kept its pins below the folder it was started in."""
+        usual = Path.home() / ".local/share"
+        self.assertEqual([startup.data_home(env) for env in ({}, {"XDG_DATA_HOME": ""})], [usual, usual])
+        self.assertEqual(startup.data_home({"XDG_DATA_HOME": "/d"}), Path("/d"))
+
     def test_state_dir(self):
         """--state-dir resolved, else the per-manuscript slug under the data home."""
         self.assertEqual(startup.state_dir(str(self.ms / "st" / ".." / "st2"), self.ms, Path("/d")), self.ms / "st2")
@@ -443,6 +464,69 @@ class Documents(unittest.TestCase):
             startup.state_dir(None, self.ms, Path("/d")), Path("/d") / "limn" / "serve" / startup.state_slug(self.ms)
         )
         self.assertTrue(startup.state_slug(self.ms).startswith("ms-"))
+
+    def test_the_state_folder_of_any_manuscript_can_be_made(self):
+        """A folder with a name of 255 bytes, the longest there is, left no room for the mark after it, and the run ended in
+        a traceback. A name that leaves room is whole, as every folder made before has it."""
+        for name in (*filter(is_text, odd_names()), "a" * 255, "가" * 85, "a" + "가" * 84):
+            with self.subTest(name=name):
+                slug = startup.state_slug(Path("/m") / name)
+                self.assertLessEqual(len(slug.encode()), 255)
+                self.assertRegex(slug, "-[0-9a-f]{8}\\Z")
+                kept = slug[:-9]
+                self.assertTrue(kept == name or name.startswith(kept) and len(name.encode()) > 246, slug)
+                (self.ms / slug).mkdir()
+
+    def test_a_name_no_answer_can_tell_is_refused_and_any_other_is_not(self):
+        """The refusal is one line that names the document, the reason and the name, all of it printable; the name is
+        refused just when a JSON answer or a line of pins.md would lose it."""
+        for name in odd_names():
+            with self.subTest(name=ascii(name)):
+                got = startup.name_refusal("document m", Path("/m") / (name + ".tex"))
+                ended = [end for end in LINE_ENDS if end in name]
+                if is_text(name) and not ended:
+                    self.assertIsNone(got)
+                    continue
+                self.assertTrue(got.message.startswith("limn serve: the name of document m "), got.message)
+                self.assertEqual(got.message.count("\n"), 1)
+                self.assertTrue(got.message.isascii())
+                self.assertIn("line break" if is_text(name) else "not valid UTF-8", got.message)
+
+    def test_a_run_is_refused_for_such_a_name_before_it_makes_a_state_folder(self):
+        """A Latin-1 name of one document ended the whole run in a traceback; a line break in one gave agents another
+        name. The manuscript folder's own name is judged too."""
+        folder = self.ms / "one\u2028two"
+        folder.mkdir()
+        (folder / "main.tex").write_text(TEX, encoding="utf-8")
+        got = startup_documents.pick_documents(folder, [], None)
+        self.assertRegex(got.message, "the manuscript folder holds a line break .U.2028.")
+        for name, why in ((os.fsdecode(b"r\xe9sum\xe9.md"), "not valid UTF-8"), ("a\nb.md", "line break")):
+            try:
+                (self.ms / name).write_text("x\n", encoding="utf-8")
+            except OSError:
+                self.skipTest("this disk takes no such name")
+            got = startup_documents.pick_documents(self.ms, ["ok=Ok:main.tex", "m=Notes:" + name], None)
+            self.assertRegex(got.message, "the name of document m .*" + why)
+
+    def test_a_latex_main_no_build_can_end_with_is_refused_by_name(self):
+        """latexmk cannot take a backtick, and TeX leaves no SyncTeX beside a main file whose name is too long, which the
+        build's log put down to a switch. The longest name TeX takes is served, and so is a text document of any."""
+        for stem, why in (
+            ("a`b", "holds a backtick"),
+            ("a" * 242, "is 242 bytes long without its suffix"),
+            ("가" * 81, "is 243 bytes long without its suffix"),
+            ("a" * 241, None),
+        ):
+            with self.subTest(stem=stem[:4]):
+                for suffix in (".tex", ".txt"):
+                    (self.ms / (stem + suffix)).write_text(TEX, encoding="utf-8")
+                got = startup_documents.pick_documents(self.ms, [], stem + ".tex")
+                if why is None:
+                    self.assertEqual(got, RunDocuments(None, self.ms / (stem + ".tex")))
+                else:
+                    self.assertRegex(got.message, "the main file of document main " + why)
+                text = startup_documents.pick_documents(self.ms, ["t=T:%s.txt" % stem], None)
+                self.assertIsInstance(text, RunDocuments)
 
     def test_tighten_only_group_or_world_writable_people_json(self):
         """0666 becomes 0600; 0644 and a missing file are left alone."""
@@ -546,6 +630,17 @@ class LabelAndAccent(unittest.TestCase):
         self.assertEqual(startup.run_label(None, Path("/m/paper"), None), "paper")
         self.assertEqual(startup.run_label(" A\nB ", Path("/m"), None), "A B")
 
+    def test_every_label_can_be_told(self):
+        """A label given in bytes that are not UTF-8 is refused, and a remote's name of such bytes is told with a mark in
+        their place: with either as it was, each answer that holds the label failed."""
+        for name in odd_names():
+            with self.subTest(name=ascii(name)):
+                given = startup.run_label(name[:20], Path("/m"), None)
+                self.assertEqual(isinstance(given, StartupRefused), not is_text(name[:20]))
+                found = startup.run_label(None, Path("/m"), "ssh://git@example.com/x/%s.git" % name)
+                self.assertTrue(is_text(found))
+                self.assertLessEqual(len(found), startup.LABEL_MAX)
+
     def test_accent_given_lowercased_or_picked(self):
         """--accent is lowercased when #rrggbb, refused otherwise; absent, the label picks one from the palette."""
         self.assertEqual(startup.run_accent("#ABCDEF", "x"), "#abcdef")
@@ -572,6 +667,19 @@ class Summary(unittest.TestCase):
                 "pdf.js      /p (vector rendering)",
             ],
         )
+
+    def test_the_address_line_names_the_way_in_of_the_run_s_identity_mode(self):
+        """Only the tailscale mode is opened with tailscale serve: behind a proxy it would hand the tailnet a server that
+        believes the proxy's headers, and a local run is for this computer."""
+        ways = {
+            "tailscale": "(external exposure only via tailscale serve)",
+            "trusted-proxy": "(reached only through the proxy that signs people in)",
+            "local": "(for this computer only)",
+        }
+        for auth, way in ways.items():
+            c = run_config(Path("/m"), Path("/m/main.tex"), Path("/s"), port=18300, auth=auth)
+            line = startup.summary_lines(c, False, [], True)[3]
+            self.assertEqual(line, "address     http://127.0.0.1:18300/   " + way)
 
     def test_documents_ipv6_and_optional_features(self):
         """The folder under --doc, a bracketed IPv6 address, allow, --no-origin-check, --git-pull, missing pdf.js, and
@@ -687,6 +795,55 @@ class DocBuildArgs(unittest.TestCase):
             refused = ps.configure_run(ps.build_arg_parser().parse_args(base), DEFAULT_ACCESS)
             self.assertIsInstance(refused, StartupRefused)
             self.assertIn("figures.limnmap.json", refused.message)
+
+
+class UnusableStateFolder(unittest.TestCase):
+    """A --state-dir that cannot be made or written stops the start with one line that names it and the OS's reason."""
+
+    def setUp(self):
+        """A manuscript and the folder the state folders are put in."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        (self.root / "main.tex").write_text(TEX, encoding="utf-8")
+
+    def test_a_folder_that_cannot_be_made_is_refused(self):
+        """The state folder's place is taken by a file, or lies under one."""
+        taken = self.root / "taken"
+        taken.write_text("a file\n", encoding="utf-8")
+        for state in (taken, taken / "state"):
+            with self.subTest(state=state.name):
+                argv = ["--manuscript", str(self.root), "--state-dir", str(state), "--no-build"]
+                got = ps.configure_run(ps.build_arg_parser().parse_args(argv), DEFAULT_ACCESS)
+                assert isinstance(got, StartupRefused), got
+                self.assertEqual(got.status, 1)
+                self.assertTrue(got.message.startswith("limn serve: cannot use the state folder %s: " % state))
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a read-only directory")
+    def test_a_folder_that_cannot_be_written_is_refused(self):
+        """The folder is there but its lock file cannot be made."""
+        state = self.root / "state"
+        state.mkdir(mode=0o500)
+        self.addCleanup(state.chmod, 0o700)
+        self.assertEqual(
+            ps.hold_state(state),
+            StartupRefused("limn serve: cannot use the state folder %s: Permission denied" % state),
+        )
+
+    def test_a_file_system_without_locks_is_named_as_the_reason(self):
+        """The lock on the folder is refused because its file system has none (some network and FUSE mounts): the
+        refusal says so and what to do, where the OS's words alone ("Operation not supported") name neither. Any
+        other refusal of the lock keeps the OS's words."""
+        state = self.root / "state"
+        plain = "limn serve: cannot use the state folder %s: " % state
+        advice = "its file system has no file locks (%s); give a --state-dir on a local disk"
+        for number in (errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOSYS):
+            words = os.strerror(number)
+            refused = mock.patch.object(files.fcntl, "flock", side_effect=OSError(number, words))
+            with self.subTest(errno=errno.errorcode[number]), refused:
+                self.assertEqual(ps.hold_state(state), StartupRefused(plain + advice % words))
+        with mock.patch.object(files.fcntl, "flock", side_effect=OSError(errno.EIO, "Input/output error")):
+            self.assertEqual(ps.hold_state(state), StartupRefused(plain + "Input/output error"))
 
 
 class ManuscriptThroughALink(unittest.TestCase):
@@ -850,8 +1007,63 @@ class DocumentClaims(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
 
+def _fits(value: object, hint: object) -> bool:
+    """Whether value is of the declared type hint: a class, a Literal, a list of one of them, or a union with None."""
+    origin, inner = typing.get_origin(hint), typing.get_args(hint)
+    if origin is typing.Literal:
+        return value in inner
+    if origin is list:
+        return isinstance(value, list) and all(_fits(item, inner[0]) for item in value)
+    if inner:
+        return any(_fits(value, one) for one in inner)
+    return type(value) is hint
+
+
+def declared_options() -> dict[str, object]:
+    """The type that ServeOptions declares for each option."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(args.ServeOptions.__init__)))
+    return {
+        node.target.attr: eval(ast.unparse(node.annotation), vars(args))
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Attribute)
+    }
+
+
 class Parser(unittest.TestCase):
     """serve_parser(): the command line takes the server's description, version and --float-envs default."""
+
+    def test_a_resolution_and_a_build_limit_are_positive_numbers(self):
+        """--dpi 0 started a server whose pages never came: every read of the document answered 500. It, a negative one
+        and a build limit no build can meet are usage errors, before anything is written."""
+        for option in ("--dpi", "--build-timeout"):
+            for value in ("0", "-150", "1.5"):
+                with (
+                    self.subTest(option=option, value=value),
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as said,
+                    self.assertRaises(SystemExit),
+                ):
+                    parse(option, value)
+                self.assertIn("%s: must be a positive integer" % option, said.getvalue())
+        self.assertEqual((parse("--dpi", "200").dpi, parse("--build-timeout", "60").build_timeout), (200, 60))
+
+    def test_the_declared_options_are_those_of_the_parser(self):
+        """ServeOptions names every option and no other, a command line without options leaves what it says, and one
+        with all of them is of the declared types: nothing else checks what argparse fills in."""
+        ap = args.serve_parser("d", "v", "e")
+        declared = declared_options()
+        actions = [a for a in ap._actions if a.dest not in ("help", "version")]
+        self.assertEqual(sorted(declared), sorted({a.dest for a in actions}))
+        given: list[str] = []
+        for a in actions:
+            if a.option_strings != ["--no-agent-loopback"]:
+                value = str(next(iter(a.choices))) if a.choices else "7"
+                given += [a.option_strings[0], *([] if a.nargs == 0 else [value])]
+        for argv in (["--manuscript", "m"], given, ["--manuscript", "m", "--no-agent-loopback"]):
+            parsed = ap.parse_args(argv, args.ServeOptions("e"))
+            self.assertEqual(vars(parsed), vars(ap.parse_args(argv)))
+            for name, hint in declared.items():
+                with self.subTest(argv=argv[2:3], option=name):
+                    self.assertTrue(_fits(getattr(parsed, name), hint), (getattr(parsed, name), hint))
 
     def test_given_values_reach_help_version_and_defaults(self):
         """What the composition root passes is what `limn serve --help` / --version show and --float-envs defaults to."""
@@ -873,7 +1085,7 @@ class Parser(unittest.TestCase):
 
 
 # Each origin URL shape and what the server keeps of it (redact_remote_url). The same table drives the shell's
-# redaction in src/limn/administration/tests/test_instances.sh (limn snippet); keep the two in step.
+# redaction in src/limn/administration/tests/test_instances_commands.sh (limn snippet); keep the two in step.
 REMOTE_URL_REDACTIONS = [
     ("https://x-access-token:ghp_FAKE123@github.com/example/paper.git", "https://github.com/example/paper.git"),
     ("https://ghp_FAKE123@github.com/example/paper.git", "https://github.com/example/paper.git"),
@@ -1037,7 +1249,8 @@ class AccentValidation(unittest.TestCase):
         self.assertTrue(startup.valid_accent("#AABBCC"))
 
     def test_invalid_formats_rejected(self):
-        for bad in ("1d4ed8", "#1d4ed", "#1d4ed8ff", "#gggggg", "red", "", None):
+        """Only # and six hexadecimal digits are a colour."""
+        for bad in ("1d4ed8", "#1d4ed", "#1d4ed8ff", "#gggggg", "red", ""):
             self.assertFalse(startup.valid_accent(bad))
 
     def test_pick_accent_is_deterministic_for_same_label(self):
@@ -1064,7 +1277,7 @@ class DocArgs(unittest.TestCase):
         (self.ms / "sub" / "rr").mkdir(parents=True)
         (self.ms / "sub" / "rr" / "rr.tex").write_text(FIXTURE_TEX, encoding="utf-8")
         (self.ms / "sub" / "review.pdf").write_bytes(MINI_PDF)
-        (self.ms / "notes.docx").write_text("x")
+        (self.ms / "notes.xlsx").write_text("x")
         (Path(self.tmp.name) / "outside.tex").write_text(FIXTURE_TEX)
         self.paths = RunPaths(self.ms, self.ms / "main.tex", Path(self.tmp.name) / "st")
 
@@ -1095,9 +1308,37 @@ class DocArgs(unittest.TestCase):
         d = startup_documents.parse_doc_arg("rr=답변서:%s" % (self.ms / "sub" / "rr" / "rr.tex"), self.ms)
         self.assertEqual(d["kind"], "tex")
 
+    def test_a_path_names_the_file_that_has_that_name(self):
+        """Every name a file can have opens that file: white space at its start, which was taken off, is part of it when
+        a file of that name is there, and is still a slip of the hand when none is."""
+        for name in filter(is_text, odd_names()):
+            for written in (name + ".md", "sub/" + name + ".md", "sub::" + name + ".limnmap.json"):
+                path = self.ms / written.replace("::", "/")
+                if ("::" in written and "::" in name) or len(os.fsencode(path.name)) > 255:
+                    continue
+                try:
+                    path.write_text("{}\n", encoding="utf-8")
+                except OSError:
+                    continue
+                with self.subTest(written=written):
+                    got = startup_documents.parse_doc_arg("m=Notes:" + written, self.ms)
+                    self.assertEqual(got["main"], path.resolve())
+        self.assertEqual(
+            startup_documents.parse_doc_arg("m=Notes: sub/rr/rr.tex ", self.ms)["main"],
+            (self.ms / "sub" / "rr" / "rr.tex").resolve(),
+        )
+
+    def test_a_display_name_that_is_not_utf8_is_refused(self):
+        """Served, it made every answer that lists the documents fail."""
+        got = startup_documents.parse_doc_arg("rr=r\udce9:sub/rr/rr.tex", self.ms)
+        self.assertEqual(got, DocNameNotText("rr", "r\udce9"))
+        self.assertEqual(
+            startup_documents.doc_refusal_message(got), "--doc rr: the display name is not valid UTF-8: 'r\\udce9'"
+        )
+
     def test_rejects_bad_specs(self):
         """Each malformed --doc returns the refusal naming the first rule it breaks (never raises), and
-        doc_refusal_message words it as the server always has."""
+        doc_refusal_message says it in English, the language of the command line."""
         ms = self.ms.resolve()
         rr, m2 = ms / "sub" / "rr", ms / "manuscript"
         name41 = "가" * 41
@@ -1105,72 +1346,72 @@ class DocArgs(unittest.TestCase):
             (
                 "rr답변서:sub/rr/rr.tex",
                 DocNotKeyed("rr답변서:sub/rr/rr.tex"),
-                "--doc 는 <키>=<표시 이름>:<경로> 형식입니다: 'rr답변서:sub/rr/rr.tex'",
+                "--doc takes <key>=<display name>:<path>: 'rr답변서:sub/rr/rr.tex'",
             ),
-            ("RR=답변서:sub/rr/rr.tex", DocKeyInvalid("RR"), "--doc 키는 영문 소문자·숫자·'-' 1–24자여야 합니다: 'RR'"),
+            ("RR=답변서:sub/rr/rr.tex", DocKeyInvalid("RR"), "a --doc key is 1 to 24 of a-z, 0-9 and '-': 'RR'"),
             (
                 "a" * 25 + "=x:sub/rr/rr.tex",
                 DocKeyInvalid("a" * 25),
-                "--doc 키는 영문 소문자·숫자·'-' 1–24자여야 합니다: '%s'" % ("a" * 25),
+                "a --doc key is 1 to 24 of a-z, 0-9 and '-': '%s'" % ("a" * 25),
             ),
             (
                 "rr=답변서",
                 DocNameUnseparated("rr", "rr=답변서"),
-                "--doc rr: 표시 이름과 경로 사이에 ':' 가 없습니다: 'rr=답변서'",
+                "--doc rr: no ':' between the display name and the path: 'rr=답변서'",
             ),
-            ("rr=:sub/rr/rr.tex", DocNameEmpty("rr"), "--doc rr: 표시 이름이 비었습니다"),
+            ("rr=:sub/rr/rr.tex", DocNameEmpty("rr"), "--doc rr: the display name is empty"),
             (
                 "rr=" + name41 + ":sub/rr/rr.tex",
                 DocNameTooLong("rr", name41),
-                "--doc rr: 표시 이름은 40자 이하여야 합니다: '%s'" % name41,
+                "--doc rr: the display name must be 40 characters or fewer: '%s'" % name41,
             ),
-            ("rr=답변서:", DocPathEmpty("rr"), "--doc rr: 경로가 비었습니다"),
+            ("rr=답변서:", DocPathEmpty("rr"), "--doc rr: the path is empty"),
             (
                 "rr=답변서:../outside.tex",
                 DocOutsideManuscript("rr", "path", ms, ms.parent / "outside.tex"),
-                "--doc rr: 경로 가 --manuscript(%s) 밖입니다: %s" % (ms, ms.parent / "outside.tex"),
+                "--doc rr: the path is outside --manuscript (%s): %s" % (ms, ms.parent / "outside.tex"),
             ),
             (
                 "ms=본문:..::outside.tex",
                 DocOutsideManuscript("ms", "root", ms, ms.parent),
-                "--doc ms: 빌드 루트 가 --manuscript(%s) 밖입니다: %s" % (ms, ms.parent),
+                "--doc ms: the build root is outside --manuscript (%s): %s" % (ms, ms.parent),
             ),
             (
                 "rr=답변서:sub/rr/none.tex",
                 DocFileMissing("rr", rr / "none.tex"),
-                "--doc rr: 파일이 없습니다: %s" % (rr / "none.tex"),
+                "--doc rr: the file does not exist: %s" % (rr / "none.tex"),
             ),
             (
-                "rr=답변서:notes.docx",
-                DocKindUnknown("rr", ms / "notes.docx"),
-                "--doc rr: .tex(LaTeX), .typ(Typst), .pdf(보기 전용), .limnmap.json(그림), .md(Markdown), 텍스트(%s)만 받습니다: %s"
-                % (" ".join(sorted(TEXT_SUFFIXES)), ms / "notes.docx"),
+                "rr=답변서:notes.xlsx",
+                DocKindUnknown("rr", ms / "notes.xlsx"),
+                "--doc rr: only .tex (LaTeX), .typ (Typst), .hwp or .hwpx (HWP), .docx (Word), .pdf (view-only), .limnmap.json (figure), .md (Markdown) or a text suffix (%s) are accepted: %s"
+                % (" ".join(sorted(TEXT_SUFFIXES)), ms / "notes.xlsx"),
             ),
             (
                 "rv=코멘트:sub::review.pdf",
                 DocExtendedWrongKind("rv", ms / "sub" / "review.pdf"),
-                "--doc rv: '::' 표기는 LaTeX 문서(.tex), Typst 문서(.typ)와 그림 지도(.limnmap.json)에만 씁니다: %s"
+                "--doc rv: the '::' form is only for LaTeX (.tex) and Typst (.typ) documents and figure maps (.limnmap.json): %s"
                 % (ms / "sub" / "review.pdf"),
             ),
             (
                 "ms=본문:manuscript::../outside.tex",
                 DocMainOutsideRoot("ms", ms / "outside.tex"),
-                "--doc ms: 메인 .tex 가 빌드 루트 밖입니다: %s" % (ms / "outside.tex"),
+                "--doc ms: the main file is outside the build root: %s" % (ms / "outside.tex"),
             ),
             (
                 "ms=본문:manuscript::/abs/m.tex",
                 DocMainAbsolute("ms", Path("/abs/m.tex")),
-                "--doc ms: '::' 뒤 메인은 빌드 루트 기준 상대경로입니다: /abs/m.tex",
+                "--doc ms: the main file after '::' must be relative to the build root: /abs/m.tex",
             ),
             (
                 "ms=본문:manuscript::2nd/m.tex::x",
                 DocExtendedMalformed("ms", "manuscript::2nd/m.tex::x"),
-                "--doc ms: 확장 표기는 <빌드 루트>::<메인.tex> 하나입니다: 'manuscript::2nd/m.tex::x'",
+                "--doc ms: the '::' form is one <build root>::<main file>: 'manuscript::2nd/m.tex::x'",
             ),
             (
                 "ms=본문:nope::2nd/m.tex",
                 DocRootMissing("ms", ms / "nope"),
-                "--doc ms: 빌드 루트 폴더가 없습니다: %s" % (ms / "nope"),
+                "--doc ms: the build root folder does not exist: %s" % (ms / "nope"),
             ),
         ]
         for spec, refusal, message in cases:
@@ -1188,30 +1429,28 @@ class DocArgs(unittest.TestCase):
         (ms / ".Private" / "main.tex").write_text(FIXTURE_TEX, encoding="utf-8")
         (ms / "sub" / "rr" / ".draft.tex").write_text(FIXTURE_TEX, encoding="utf-8")
         (ms / "linked").symlink_to(".Private", target_is_directory=True)
-        why = "원고 폴더에서 점 이름(.git·.env 같은) 아래의 파일은 Limn 이 읽지 않으므로 이 문서를 보일 수 없습니다"
+        why = "Limn never reads a file under a dot-named part of the manuscript (.git, .env, ...), so it cannot serve this document"
         cases = [
             (
                 "pp=논문:.Private/main.tex",
                 DocDotNamed("pp", "path", ".Private", ms / ".Private" / "main.tex"),
-                "--doc pp: 경로 에 점으로 시작하는 이름(.Private)이 있습니다 - %s: %s"
-                % (why, ms / ".Private" / "main.tex"),
+                "--doc pp: the path has a dot-named part (.Private) - %s: %s" % (why, ms / ".Private" / "main.tex"),
             ),
             (
                 "pp=논문:linked/main.tex",
                 DocDotNamed("pp", "path", ".Private", ms / ".Private" / "main.tex"),
-                "--doc pp: 경로 에 점으로 시작하는 이름(.Private)이 있습니다 - %s: %s"
-                % (why, ms / ".Private" / "main.tex"),
+                "--doc pp: the path has a dot-named part (.Private) - %s: %s" % (why, ms / ".Private" / "main.tex"),
             ),
             (
                 "rr=답변서:sub/rr/.draft.tex",
                 DocDotNamed("rr", "path", ".draft.tex", ms / "sub" / "rr" / ".draft.tex"),
-                "--doc rr: 경로 에 점으로 시작하는 이름(.draft.tex)이 있습니다 - %s: %s"
+                "--doc rr: the path has a dot-named part (.draft.tex) - %s: %s"
                 % (why, ms / "sub" / "rr" / ".draft.tex"),
             ),
             (
                 "pp=논문:.Private::main.tex",
                 DocDotNamed("pp", "root", ".Private", ms / ".Private"),
-                "--doc pp: 빌드 루트 에 점으로 시작하는 이름(.Private)이 있습니다 - %s: %s" % (why, ms / ".Private"),
+                "--doc pp: the build root has a dot-named part (.Private) - %s: %s" % (why, ms / ".Private"),
             ),
         ]
         for spec, refusal, message in cases:
@@ -1227,7 +1466,7 @@ class DocArgs(unittest.TestCase):
             startup_documents.make_docs(["rr=a:sub/rr/rr.tex", "rr=b:sub/rr/rr.tex"], self.ms, self.paths),
             DocKeyRepeated("rr"),
         )
-        self.assertEqual(startup_documents.doc_refusal_message(DocKeyRepeated("rr")), "--doc 키가 겹칩니다: rr")
+        self.assertEqual(startup_documents.doc_refusal_message(DocKeyRepeated("rr")), "--doc key is given twice: rr")
         self.assertEqual(
             startup_documents.make_docs(["rr=a:sub/rr/rr.tex", "RR=b:x.tex"], self.ms, self.paths), DocKeyInvalid("RR")
         )
@@ -1244,7 +1483,8 @@ class DocArgs(unittest.TestCase):
         self.assertEqual(startup_documents.make_docs(too_many, self.ms, self.paths), TooManyDocs(DOCS_MAX + 1))
         self.assertEqual(
             startup_documents.doc_refusal_message(TooManyDocs(DOCS_MAX + 1)),
-            "--doc 는 %d개까지입니다(지금 %d개)" % (DOCS_MAX, DOCS_MAX + 1),
+            "--doc allows at most %d documents (got %d); serve the others from another instance"
+            % (DOCS_MAX, DOCS_MAX + 1),
         )
 
 

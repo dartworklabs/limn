@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 from limn.pins.listing import http
 from limn.pins.listing.http import ListingApp
-from limn.web.reply import Reply, json_reply
+from limn.web.reply import JSON_TYPE, Reply, json_reply
 from limn.web.routes import GetRequest
 
 
@@ -20,7 +20,7 @@ def get(
         base = remote_base_for(request.host_raw)
         return Reply(200, http.markdown(app, request, base).encode("utf-8"), "text/markdown; charset=utf-8")
     if path == "/api/pins":
-        return json_reply(http.pins(app, request.query, request.doc.key))
+        return Reply(200, http.pins(app, request.query, request.doc.key, request.arrived), JSON_TYPE)
     if path == "/api/pins/dropped":
         return json_reply(http.dropped(app))
     match = re.fullmatch(r"/api/pins/([0-9]{1,20})", path)

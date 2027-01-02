@@ -66,7 +66,7 @@
 > - 되돌리기 어려운 결정과 그 이유: [`docs/adr/`](../adr/index.md)의 결정 기록(§결정 기록)
 > - 그 밖의 경위: git 이력
 
-결함을 막는 현재 규칙은 실패 조건과 이유로 설명한다(예: "핀 쓰기는 잠금 아래에서 한다. 동시 요청이 서로의 변경을 덮어쓰지 않게 하기 위해서다"). 사건의 경위와 수치는 PR·커밋 기록에 둔다. [`tests/architecture/test_handbook_refs.py`](../../tests/architecture/test_handbook_refs.py)는 topic 산문의 ISO 날짜와 깨진 `§절 제목` 참조를 잡는다.
+결함을 막는 현재 규칙은 실패 조건과 이유로 설명한다(예: "핀 쓰기는 잠금 아래에서 한다. 동시 요청이 서로의 변경을 덮어쓰지 않게 하기 위해서다"). 사건의 경위와 수치는 PR·커밋 기록에 둔다. [`tests/architecture/test_handbook_refs.py`](../../tests/architecture/test_handbook_refs.py)는 topic 산문의 ISO 날짜, 깨진 `§절 제목` 참조와 상대 링크, 코드에 없는 이름을 잡는다. 다른 프로그램의 이름을 새로 인용하면 그 파일의 `FOREIGN`에 더한다.
 
 ## 결정 기록
 
@@ -89,7 +89,7 @@
 
 ## 사용 안내서 게시
 
-저장소의 Pages 설정에서 게시 소스를 **GitHub Actions**로 둔다. `main`에 푸시하면 [Publish user guide](../../.github/workflows/pages.yml)가 [검증 절차](verification.md#사용-안내서-html-빌드)와 같은 명령으로 두 언어를 빌드한다. 빌드가 성공하면 `build/docs`만 GitHub Pages에 올린다. [영어판](https://dartworklabs.github.io/limn/)과 [한국어판](https://dartworklabs.github.io/limn/ko/)을 다시 게시하려면 Actions에서 이 워크플로를 골라 `main`으로 실행한다.
+저장소의 Pages 설정에서 게시 소스를 **GitHub Actions**로 둔다. `main`에 푸시하면 [Publish user guide](../../.github/workflows/pages.yml)가 [검증 절차](verification.md#사용-안내서-html-빌드)와 같은 명령으로 두 언어를 빌드한다. 빌드가 성공하면 `build/docs`만 GitHub Pages에 올린다. 소개 페이지와 안내서를 함께 싣는 [영어판](https://dartworklabs.github.io/limn/)과 [한국어판](https://dartworklabs.github.io/limn/ko/)을 다시 게시하려면 Actions에서 이 워크플로를 골라 `main`으로 실행한다.
 
 PR에서는 안내서 빌드와 검증만 실행한다. 빌드 스크립트가 게시 권한을 쓸 수 없도록 `github-pages` 환경의 배포 작업에만 `pages: write`와 `id-token: write`를 준다. 이 작업은 저장소를 체크아웃하지 않고 같은 실행에서 만든 안내서만 게시한다.
 

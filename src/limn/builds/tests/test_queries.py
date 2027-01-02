@@ -5,7 +5,7 @@ import unittest
 
 import pytest
 
-from limn.builds.artifacts import BuildMapCache
+from limn.builds.published_maps import BuildMapCache
 from limn.builds.queries import BuildQueries, _same_source, position_basis
 from limn.runtime.documents import Doc, RunPaths
 
@@ -222,11 +222,10 @@ class HistoryFacts(unittest.TestCase):
         """Hashes decide when both exist; otherwise src_mtime within 0.01 s; a missing entry is a different source."""
         self.assertTrue(_same_source({"src_hash": "x", "src_mtime": 1}, {"src_hash": "x", "src_mtime": 9}))
         self.assertTrue(_same_source({"src_mtime": 100.0}, {"src_hash": "y", "src_mtime": 100.004}))
-        self.assertFalse(_same_source({"src_mtime": True}, {"src_mtime": True}))
-        self.assertFalse(_same_source(None, {"src_hash": "x"}))
+        self.assertFalse(_same_source({}, {"src_hash": "x"}))
 
     def test_est_basis_fills_a_current_build_missing_from_history(self):
-        """Before the history has the current build, it is judged by the recorded mtime; without one, by history."""
+        """Before the history has the current build, the recorded mtime is told as it is; without one, by history."""
         c = position_basis("pages-2", {}, 50.0, 60.0)
         self.assertEqual(
             (c.exact_builds, c.built_src_mtime, c.built_at),
@@ -237,9 +236,17 @@ class HistoryFacts(unittest.TestCase):
         position_basis("pages-2", history, None, None)
         self.assertEqual(history, {"pages-1": {}})  # the history read is not changed
 
+    def test_a_current_build_missing_from_history_shares_its_source_with_none(self):
+        """Right after the pages are swapped the recorded mtime is still the build's before: taken for the new build's
+        it would call that one its equal, and a pin of it a mark that is certain on pages that moved."""
+        before = {"pages-1": {"src_mtime": 50.0, "src_hash": "x"}}
+        self.assertEqual(position_basis("pages-2", before, 50.0, 60.0).exact_builds, frozenset({"pages-2"}))
+        after = before | {"pages-2": {"src_mtime": 70.0, "src_hash": "x"}}
+        self.assertEqual(position_basis("pages-2", after, 70.0, 80.0).exact_builds, frozenset({"pages-1", "pages-2"}))
+
     def test_same_source_falls_back_to_src_mtime_without_hash(self):
         a = {"src_hash": None, "src_mtime": 100.0}
         self.assertTrue(_same_source(a, {"src_hash": None, "src_mtime": 100.0}))
         self.assertFalse(_same_source(a, {"src_hash": None, "src_mtime": 101.0}))
-        self.assertFalse(_same_source(a, None))
+        self.assertFalse(_same_source(a, {}))
         self.assertFalse(_same_source({"src_hash": "x"}, {"src_hash": "y", "src_mtime": 1}))

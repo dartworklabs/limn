@@ -5,6 +5,7 @@ found in the table, and composed strings go through translateTemplate() with a p
 contract (pins.md, API) is not translated.
 """
 
+import ast
 import importlib.util
 import json
 import re
@@ -21,10 +22,12 @@ from urllib.parse import urlparse
 
 from limn.administration import member_state, serve_documents as startup_documents
 from limn.administration.targets import cli_audit
+from limn.builds import answer as build_answer
 from limn.pins.claims import input as claims_input
 from limn.pins.lifecycle.rules import CloseRequest
 from limn.pins.location import http as location_http
-from limn.revisions.answer import scope_http_error
+from limn.pins.location.resolve import SourceNotNamed
+from limn.revisions import answer as revision_answer, execution
 from limn.revisions.scope import ScopeUnreadable
 from limn.runtime import config
 from limn.security.access import LOCAL_ACTOR
@@ -43,6 +46,7 @@ from helpers import (
     extract_js_fn,
     fresh_runtime,
     js_const,
+    js_i18n,
     page_for,
     run_config,
     run_node,
@@ -190,6 +194,13 @@ class MessageTable(unittest.TestCase):
         used = composed_keys(HTML)
         self.assertGreater(len(used), 150)
         self.assertEqual(sorted(k for k in used if k not in UI_EN), [])
+
+    def test_every_named_request_has_a_translation(self):
+        """A failed request is said by the name its caller gives it (what: '핀 읽기'), which api() translates where
+        composed_keys() cannot see it: every such name has an English entry."""
+        names = {m.group(2) for m in re.finditer(r"\bwhat:\s*(['\"])((?:\\.|(?!\1)[^\\])*)\1", HTML)}
+        self.assertGreater(len(names), 20)
+        self.assertEqual(sorted(n for n in names if HANGUL.search(n) and n not in UI_EN), [])
 
     def test_every_tooltip_text_has_a_translation(self):
         """The tooltip table TIP_TEXT (platform/i18n.ts) reaches the screen through translate(TIP_TEXT.x), which composed_keys() cannot see: every text
@@ -424,6 +435,45 @@ class ComposedMessages(unittest.TestCase):
             ],
         )
 
+    def test_english_says_one_as_one(self):
+        """A count of 1 takes the singular in what the status line, the outline, a card and the access screen say: '1
+        offline pin', not '1 offline pins'. 2 keeps the plural."""
+        cases = [
+            ("오프라인 핀 {n}개 · 연결되면 반영합니다", {}, "offline pin"),
+            ("오프라인 핀 {n}개 · {h}개는 확인이 필요합니다", {"h": 1}, "offline pin"),
+            ("오프라인 핀 {n}개를 아직 보내지 못했습니다 — 연결되면 다시 보냅니다", {}, "offline pin"),
+            (
+                "오프라인 핀 {n}개는 반영하지 못했습니다 — 쌓인 핀 목록에서 까닭을 보고 다시 찍거나 버리세요",
+                {},
+                "offline pin",
+            ),
+            ("결과 {n}개", {}, "result"),
+            ("화면에서 관리 중 · 멤버 {n}명", {}, "member"),
+            (
+                "목차 항목 {n}개를 생략했습니다 — 읽는 한도는 {max}개, {depth}단계입니다",
+                {"max": 9, "depth": 9},
+                "entry",
+            ),
+            (
+                "생략한 목차 항목 {n}개는 검색하지 않았습니다 — 읽는 한도는 {max}개, {depth}단계입니다",
+                {"max": 9, "depth": 9},
+                "entry",
+            ),
+            ("#{id} 줄 {delta} 이동", {"id": 4, "delta": "+1"}, "line"),
+            ("줄 {delta} 이동", {"delta": "-1"}, "line"),
+            ("HTML {lines}줄 · 그리지 않습니다", {"lines": 1}, "line"),
+            ("문서 {n}개", {}, "document"),
+            ("파일 {n}개", {}, "file"),
+        ]
+        calls = [[key, {**values, "n": n}] for key, values, _ in cases for n in (1, 2)]
+        out = self.run_js("en", "%s.map(([key,values])=>translateTemplate(key,values))" % json.dumps(calls))
+        for (key, _, noun), one, two in zip(cases, out[::2], out[1::2], strict=True):
+            plural = {"entry": "entries"}.get(noun, noun + "s")
+            with self.subTest(key=key):
+                self.assertRegex(one, r"\b%s\b" % noun)
+                self.assertNotRegex(one, r"\b1 (?:\w+ ){0,2}%s\b" % plural)
+                self.assertRegex(two, r"\b%s\b" % plural)
+
 
 def pick_warning_sentences():
     """The Korean sentences a pick's `warn` is made of (location_http.PICK_WARNINGS), as templates: each %d / %.0f
@@ -446,6 +496,7 @@ class PickWarnings(unittest.TestCase):
                 table,
                 extract_js_fn("translate"),
                 extract_js_fn("translateTemplate"),
+                extract_js_fn("templatePattern"),
                 extract_js_fn("warnText"),
                 "console.log(JSON.stringify(%s));" % body,
             ]
@@ -483,6 +534,104 @@ class PickWarnings(unittest.TestCase):
             "이 영역은 원문 대조가 약합니다(23%). 줄 범위를 눈으로 확인하세요. 빌드 중이라 결과가 흔들릴 수 있습니다."
         )
         self.assertEqual(self.run_js("ko", "warnText(%s)" % json.dumps(warn, ensure_ascii=False)), warn)
+
+
+def server_line_sentences():
+    """The Korean lines the server writes into a build's log, a comparison PDF's notes and a comparison's failure, as
+    templates with {x} for each value: every Korean string of the modules that write them, documentation aside. The
+    answers' refusals (builds/answer.py, builds/http.py) have a reason code of their own, so only the failures' table
+    of builds/answer.py, the two failures that share a code and the pick refusal that shares one are taken from the
+    modules of answers."""
+    package = Path(build_answer.__file__).parents[1]
+    modules = [path for path in sorted((package / "builds").glob("*.py")) if path.name not in ("answer.py", "http.py")]
+    modules += [package / "revisions" / "execution.py", package / "platform" / "process.py"]
+    said = [*build_answer.BUILD_FAILURES.values(), revision_answer.FONTS_MISSING, revision_answer.LUA_NEEDED]
+    said.append(location_http.PICK_REFUSALS[SourceNotNamed][0])
+    for module in modules:
+        tree = ast.parse(module.read_text(encoding="utf-8"))
+        documentation = {
+            id(node.body[0].value)
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef))
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+        }
+        said += [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in documentation
+            and HANGUL.search(node.value)
+        ]
+    return {re.sub(r"%[sd]|\{\w+\}", "{x}", sentence).strip() for sentence in said}
+
+
+class ServerLines(unittest.TestCase):
+    """What the server writes in Korean around words of its own - why a build failed and what to do about it, what a
+    comparison PDF does not show - reads in English on the English screen (serverLines)."""
+
+    def shown(self, lang, *texts):
+        """What the viewer's serverLines() makes of each text in the language lang."""
+        if not shutil.which("node"):
+            self.skipTest("node not available")
+        js = "\n".join(
+            [
+                "var LANG=%s,I18N_EN=%s;" % (json.dumps(lang), json.dumps(UI_EN, ensure_ascii=False)),
+                js_const("SERVER_LINES"),
+                *map(extract_js_fn, ("translate", "translateTemplate", "templatePattern", "serverLines")),
+                "console.log(JSON.stringify(%s.map(serverLines)));" % json.dumps(texts, ensure_ascii=False),
+            ]
+        )
+        return json.loads(run_node(js))
+
+    def test_every_line_the_server_writes_has_a_template_with_english(self):
+        """The templates of SERVER_LINES are the server's sentences, no more and no fewer, and each has English."""
+        templates = re.findall(r"'((?:[^'\\]|\\.)*)'", helpers_js.declaration_init(HTML, "SERVER_LINES"))
+        self.assertEqual(sorted(re.sub(r"\{\w+\}", "{x}", one) for one in templates), sorted(server_line_sentences()))
+        self.assertEqual([one for one in templates if not isinstance(UI_EN.get(one), str)], [])
+
+    def test_the_english_screen_says_why_a_word_document_was_not_drawn_and_what_to_do(self):
+        """The guidance inside a failure's line is put into English too, and the command to run stays."""
+        guidance = "문서를 그리는 도구가 없습니다. Docker를 설치하고 켠 뒤 터미널에서 `limn para setup`을 실행하세요."
+        log = build_answer.BUILD_FAILURES["word"].format(detail=guidance)
+        [said] = self.shown("en", log)
+        self.assertFalse(HANGUL.search(said), said)
+        self.assertIn("Word", said)
+        self.assertIn("`limn para setup`", said)
+        self.assertEqual(self.shown("ko", log), [log])
+
+    def test_only_the_lines_of_the_server_change_in_a_log(self):
+        """The compiler's own lines stay as they came, wherever the server's line stands."""
+        log = (
+            build_answer.BUILD_FAILURES["timeout"]
+            + "\n! Undefined control sequence.\nl.7 \\제목\n[시간 초과 300초 — 빌드를 중단했습니다]"
+        )
+        [said] = self.shown("en", log)
+        first, *own, last = said.split("\n")
+        self.assertEqual(own, ["! Undefined control sequence.", "l.7 \\제목"])
+        self.assertFalse(HANGUL.search(first + last), said)
+        self.assertIn("300", last)
+
+    def test_a_comparisons_notes_keep_the_names_they_carry(self):
+        """A note names files and commands of the manuscript: those stay as they are, also when they are Korean or look
+        like a template's place."""
+        [said] = self.shown("en", execution.UNMARKED_FILES_NOTE % "그림/{files}.tex, $&.tex")
+        self.assertTrue(said.endswith(": 그림/{files}.tex, $&.tex"), said)
+        self.assertFalse(HANGUL.search(said.replace("그림/", "")), said)
+
+    def test_a_comparison_that_misses_a_font_names_it_in_english(self):
+        """The failures that share compile_failed's code are more exact than that code's English."""
+        missing = {"error": revision_answer.FONTS_MISSING % "Noto Serif KR", "reason": "compile_failed"}
+        other = {"error": "비교 PDF 컴파일에 실패했습니다.", "reason": "compile_failed"}
+        js = "%s\nconsole.log(JSON.stringify(%s.map(errText)));" % (
+            js_i18n("en"),
+            json.dumps([missing, other], ensure_ascii=False),
+        )
+        named, general = json.loads(run_node(js))
+        self.assertIn("Noto Serif KR", named)
+        self.assertFalse(HANGUL.search(named), named)
+        self.assertEqual(general, UI_EN["reason:compile_failed"])
 
 
 TEX = (
@@ -769,6 +918,16 @@ class EnglishChrome(ChromiumTestCase):
         )
         self.assert_english(page, "user text that reads like UI words", USER_TEXT + ("그림", "완료", "검토 대기"))
 
+    def test_a_card_that_moved_by_one_line_says_line(self):
+        """The badge of a pin whose lines the server moved: '+1' and '-1' are one line, '+2' two."""
+        page = self.open("en", viewport={"width": 1400, "height": 850})
+        said = page.evaluate(
+            """() => ['+1', '-1', '+2'].map(delta => {const box = document.createElement('div');
+              setHtml(box, card({...OPEN_ALL[0], sync: 'moved ' + delta}));
+              return [...box.querySelectorAll('.tags .badge')].map(badge => badge.textContent).find(text => /Moved/.test(text));})"""
+        )
+        self.assertEqual(said, ["Moved +1 line", "Moved -1 line", "Moved +2 lines"])
+
     def test_desktop_chrome_is_english(self):
         page = self.open("en", viewport={"width": 1400, "height": 850})
         self.assert_english(page, "desktop list")
@@ -810,7 +969,7 @@ class EnglishChrome(ChromiumTestCase):
         message's title, its description). The requests are refused, so the shared fixture state never changes."""
         page = self.open(lang, viewport={"width": 1400, "height": 850})
         pid = page.evaluate("PINS.find(p=>p.note==='Tighten this sentence').id")
-        scope = scope_http_error(ScopeUnreadable())  # built by the worker; no git in this fixture
+        scope = revision_answer.scope_http_error(ScopeUnreadable())  # built by the worker; no git in this fixture
         self.canned = {"/api/revision-build": (scope.code, scope.body)}
         self.addCleanup(lambda: (setattr(self, "canned", {}), setattr(self, "who", ALICE_ACTOR)))
         cases = (
@@ -932,3 +1091,59 @@ class EnglishChrome(ChromiumTestCase):
                 self.assertEqual(
                     page.locator("#btn-rebuild").evaluate("e=>getComputedStyle(e).borderColor"), "rgba(0, 0, 0, 0)"
                 )
+
+
+class HelpSaysWhereThingsAre(unittest.TestCase):
+    """What the help dialog says about the tools window and about closing a pin, in both languages."""
+
+    #: Control in the tools window: its Korean and its English name in the help text.
+    TOOLS = {
+        'data-act="theme"': ("테마", "Theme"),
+        'data-act="lang"': ("언어", "language"),
+        'id="m-notify"': ("알림", "notifications"),
+        'id="update-check"': ("업데이트 확인", "Check for updates"),
+        'data-act="zoom-out"': ("배율", "zoom"),
+        'id="m-marks"': ("핀 표시", "pin marks"),
+        'id="m-split"': ("나란히 보기", "Side by side"),
+        'data-act="reload"': ("핀 다시 읽기", "Reload pins"),
+        'id="m-trash"': ("휴지통", "Trash"),
+        'id="m-rebuild"': ("재빌드", "rebuilding"),
+        'id="m-download"': ("내려받기", "downloading"),
+    }
+    #: Tools group: its Korean and its English name, as the window's own tabs and the help text write them.
+    GROUPS = {"view": ("[보기]", "[View]"), "pins": ("[핀]", "[Pin]"), "document": ("[문서]", "[Document]")}
+
+    def row(self, term):
+        """The Korean text of the help table row whose first cell is `term`."""
+        found = re.search(rf"<tr><td>(?:<kbd>)?{term}(?:</kbd>)?</td><td>(.*?)</td>", HTML)
+        self.assertIsNotNone(found, term)
+        return found[1]
+
+    def test_the_settings_row_puts_each_tool_in_the_group_that_holds_it(self):
+        """Every tool the row names stands behind the name of its own group; settings come first, unnamed."""
+        korean = self.row("설정")
+        for language, text in enumerate((korean, UI_EN[korean])):
+            heads = {"settings": 0}
+            for group, names in self.GROUPS.items():
+                self.assertIn(names[language], text)
+                heads[group] = text.index(names[language])
+            for control, names in self.TOOLS.items():
+                tag = next(line for line in HTML.splitlines() if "data-tools=" in line and control in line)
+                before = tag[: tag.index(control)]
+                group = re.findall(r'data-tools="(\w+)"', before + tag[tag.index(control) :].split(">")[0])[-1]
+                with self.subTest(language=language, control=control):
+                    self.assertIn(names[language], text)
+                    at = text.index(names[language])
+                    self.assertEqual(max((h, g) for g, h in heads.items() if h <= at)[1], group)
+
+    def test_the_first_step_reads_as_a_sentence_in_english(self):
+        """The bold "drag" follows the English of the words before it, so those words may not hold the verb."""
+        found = re.search(r'<li><span class="kbd-only">([^<]+)<b>([^<]+)</b>([^<]+)</span>', HTML)
+        words = [UI_EN.get(part.strip(), part.strip()) for part in found.groups()]
+        self.assertEqual(" ".join(words[:2]), "To pick the spot to fix on the PDF, drag")
+
+    def test_a_person_who_closes_a_pin_need_not_be_on_the_tailnet(self):
+        """Any person's [완료] is final, with every --auth mode, so the glossary does not name the tailnet."""
+        korean = self.row("검토 대기")
+        self.assertNotIn("테일넷", korean)
+        self.assertNotIn("tailnet", UI_EN[korean])

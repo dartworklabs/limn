@@ -44,10 +44,8 @@ from limn.platform.images import (
     AssetNotImage,
     AssetTooLarge,
     AssetTooManyPixels,
-    asset_kind as asset_kind,
     asset_suffix,
     image_error,
-    raster_size as raster_size,
 )
 
 # The most images (by resolved path and suffix) one run keeps the content tag of (AssetTags), far more than a document

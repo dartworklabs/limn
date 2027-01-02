@@ -11,6 +11,7 @@
 //   (documents/view-status.ts);
 // - back after a while, what came meanwhile is said as one message (platform/notices.ts digestBegin,
 //   documents/flow-polling.ts).
+import { own } from '../platform/base.ts';
 import {
   DOC,
   DOCS,
@@ -67,7 +68,7 @@ function seenStore(): Record<string, unknown> {
   let raw = SEEN_MEM;
   if (raw === null)
     try {
-      raw = localStorage.getItem('limnSeen');
+      raw = localStorage.getItem(own('limnSeen'));
     } catch (error) {
       raw = SEEN_MEM = '{}';
     }
@@ -86,7 +87,7 @@ function seenSave(all: Record<string, unknown>) {
     return;
   }
   try {
-    localStorage.setItem('limnSeen', raw);
+    localStorage.setItem(own('limnSeen'), raw);
   } catch (error) {
     SEEN_MEM = raw;
   }
@@ -695,10 +696,11 @@ function goToNextChange(doc: string) {
 // ---------------- Others' new pins
 // Each pin snapshot (pins/flow-list.ts applyPinLists): pins others made since the highest number this tab - or, on the
 // first snapshot, this device (limnSeen.pin) - had seen, one message per document. The first visit of a device says
-// nothing.
-function noteNewPins(rows: Pin[]) {
+// nothing. The numbers in the Trash (dropped) are seen with the list's: a pin restored from it, by the person at this
+// screen too, is no new pin.
+function noteNewPins(rows: Pin[], dropped: Pin[]) {
   const me = (META && META.me && META.me.login) || '',
-    max = (rows || []).reduce((highest, pin) => Math.max(highest, pin.id), 0);
+    max = [...rows, ...dropped].reduce((highest, pin) => Math.max(highest, pin.id), 0);
   // the highest this device has seen stands even when the pins above the list's highest were deleted since: one
   // restored later keeps its number, and it is no new pin
   if (UPDATE_STATE.top === null) {
@@ -765,9 +767,8 @@ function announceNewPins(pins: Pin[]) {
             : typeof pin.lo === 'number'
               ? 'L' + pin.lo
               : '',
-          note: String(pin.note || '')
-            .split('\n')[0]
-            .slice(0, 40),
+          // cut in code points: half an emoji shows as a broken letter
+          note: [...String(pin.note || '').split('\n')[0]].slice(0, 40).join(''),
         })),
       },
       newPinsView,

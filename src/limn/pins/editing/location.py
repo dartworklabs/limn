@@ -1,10 +1,11 @@
 """Validate line and PDF region locations for pin creation and editing."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TypeGuard, TypeVar
 
 from limn.pins.editing.fields import parse_scope
-from limn.pins.editing.values import PDF_QUOTE_MAX, Scope
+from limn.pins.editing.values import KIND_MAX, PDF_QUOTE_MAX, Scope
 from limn.pins.element import (
     EL_FILE_MAX,
     EL_LINE_MAX,
@@ -12,13 +13,14 @@ from limn.pins.element import (
     EL_TEXT_MAX,
     ElementImpl,
     PinElement,
-    canonical_impl_path,
 )
-from limn.pins.location.mapping import VIAS, Via, norm, truncate_quote
-from limn.pins.model import Record
+from limn.pins.location.range_choice import VIAS, Via
+from limn.pins.location.tex_lines import norm
+from limn.pins.model import Record, is_list, is_object, is_texts
+from limn.platform.text import is_canonical_path, truncate_quote
 from limn.platform.values import is_int
 from limn.web.errors import InputRejected
-from limn.web.parse import PDF_BUILD_REFUSAL, DocumentFacts, Frac, Json, int_field, num_field, source_file
+from limn.web.parse import PDF_BUILD_REFUSAL, DocumentFacts, Frac, int_field, num_field, source_file
 
 
 @dataclass(frozen=True)
@@ -53,7 +55,7 @@ class LineLoc:
         """The fields as a pin record stores them: file, name, lo, hi, page (none without pages), then each optional
         field that was sent, in this order (the key order pin records have always had; frac as a JSON list), a figure
         pin's el last. counted_in is no field of a record and is not among them."""
-        out: dict[str, Any] = {"file": self.file, "name": self.name, "lo": self.lo, "hi": self.hi}
+        out: dict[str, object] = {"file": self.file, "name": self.name, "lo": self.lo, "hi": self.hi}
         if self.page is not None:
             out["page"] = self.page
         optional: tuple[tuple[str, object], ...] = (
@@ -91,7 +93,7 @@ class RegionLoc:
     def to_record(self) -> Record:
         """The fields as a pin record stores them: pdf, name, kind "region", page, frac (a JSON list), then quote,
         pdf_build and a figure pin's el when present - the key order region pins have always had, el last."""
-        out: dict[str, Any] = {
+        out: dict[str, object] = {
             "pdf": self.pdf,
             "name": self.name,
             "kind": "region",
@@ -110,7 +112,7 @@ class RegionLoc:
 def _frac4(v: object, refusal: InputRejected) -> Frac | InputRejected:
     """Four finite JSON numbers as a Frac, or the first one's num_field refusal; `refusal` when v is not a list of
     exactly four."""
-    if not isinstance(v, list) or len(v) != 4:
+    if not is_list(v) or len(v) != 4:
         return refusal
     nums: list[float] = []
     for x in v:
@@ -134,7 +136,7 @@ def parse_el(v: object) -> PinElement | None | InputRejected:
 
     id is a non-empty string; path a list of 1..EL_PATH_MAX non-empty strings ending with id; label and part strings
     when sent (an empty one counts as not sent, as the pick leaves it out); impl, when sent, {file, lo, hi} with file a
-    canonical relative POSIX path of at most EL_FILE_MAX characters (limn.builds.figure_map.is_canonical_path: no '..',
+    canonical relative POSIX path of at most EL_FILE_MAX characters (limn.platform.text.is_canonical_path: no '..',
     '.' or empty part, no leading '/', backslash or NUL) and 1 <= lo <= hi <= EL_LINE_MAX; frac, when sent, four finite
     numbers inside the page with positive area (parse_frac); every other string at most EL_TEXT_MAX characters. Keys
     other than these are dropped, as unknown top-level fields are: the value is the canonical element, and is what is
@@ -142,18 +144,18 @@ def parse_el(v: object) -> PinElement | None | InputRejected:
     if v is None:
         return None
     bad = InputRejected(EL_REFUSAL, "bad_el")
-    if not isinstance(v, dict):
+    if not is_object(v):
         return bad
     eid = v.get("id")
     if not isinstance(eid, str) or not 0 < len(eid) <= EL_TEXT_MAX:
         return bad
     path = v.get("path")
-    if not isinstance(path, list) or not 1 <= len(path) <= EL_PATH_MAX or path[-1] != eid:
+    if not is_texts(path) or not 1 <= len(path) <= EL_PATH_MAX or path[-1] != eid:
         return bad
-    if not all(isinstance(p, str) and 0 < len(p) <= EL_TEXT_MAX for p in path):
+    if not all(0 < len(p) <= EL_TEXT_MAX for p in path):
         return bad
     label, part = v.get("label"), v.get("part")
-    if any(t is not None and not (isinstance(t, str) and len(t) <= EL_TEXT_MAX) for t in (label, part)):
+    if not (_is_el_text(label) and _is_el_text(part)):
         return bad
     impl = _el_impl(v.get("impl"))
     if isinstance(impl, InputRejected):
@@ -167,29 +169,143 @@ def parse_el(v: object) -> PinElement | None | InputRejected:
     return PinElement(eid, tuple(path), label or None, part or None, impl, frac)
 
 
+def _is_el_text(v: object) -> TypeGuard[str | None]:
+    """An el's label or part as sent: absent, null or a string of at most EL_TEXT_MAX characters."""
+    return v is None or (isinstance(v, str) and len(v) <= EL_TEXT_MAX)
+
+
 def _el_impl(v: object) -> ElementImpl | None | InputRejected:
     """An el's impl as sent -> ElementImpl, None when absent or null, or parse_el's refusal (see its rule)."""
     if v is None:
         return None
     bad = InputRejected(EL_REFUSAL, "bad_el")
-    if not isinstance(v, dict):
+    if not is_object(v):
         return bad
     file, lo, hi = v.get("file"), v.get("lo"), v.get("hi")
-    if not (isinstance(file, str) and 0 < len(file) <= EL_FILE_MAX and canonical_impl_path(file)):
+    if not (isinstance(file, str) and 0 < len(file) <= EL_FILE_MAX and is_canonical_path(file)):
         return bad
     if not (is_int(lo) and is_int(hi) and 1 <= lo <= hi <= EL_LINE_MAX):
         return bad
     return ElementImpl(file, lo, hi)
 
 
-def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> LineLoc | InputRejected:
+def _build_name(v: object, facts: DocumentFacts) -> str | None | InputRejected:
+    """The page directory a location's pdf_build names, None when absent or null, or 400 bad_pdf_build."""
+    if v is None:
+        return None
+    if not isinstance(v, str) or not facts.valid_build_name(v):
+        return InputRejected(PDF_BUILD_REFUSAL, "bad_pdf_build")
+    return v
+
+
+_Field = TypeVar("_Field")
+
+
+def _sent(v: object, parse: Callable[[object], _Field | InputRejected]) -> _Field | None | InputRejected:
+    """An optional field's value as parse reads it, or its refusal; None when absent or null."""
+    return None if v is None else parse(v)
+
+
+@dataclass(frozen=True)
+class _SentSpan:
+    """The lines a request names, 1 <= lo <= hi, and the version of the file it counted them in (its src_mtime), None
+    when it did not say."""
+
+    lo: int
+    hi: int
+    counted_in: float | None
+
+
+def _sent_span(d: Record, line_count: int, mtime: float) -> _SentSpan | InputRejected:
+    """lo, hi and src_mtime of a request about a file that has line_count lines at mtime. hi is held to line_count only
+    when the lines were counted in this version of the file, or the request does not say in which."""
+    lo = int_field(d.get("lo"), "lo")
+    if isinstance(lo, InputRejected):
+        return lo
+    hi = int_field(d.get("hi"), "hi")
+    if isinstance(hi, InputRejected):
+        return hi
+    match _sent(d.get("src_mtime"), lambda v: num_field(v, "src_mtime")):
+        case InputRejected() as refusal:
+            return refusal
+        case float() | int() | None as counted_in:
+            pass
+    counted_here = counted_in is None or counted_in == mtime
+    if not 1 <= lo <= hi or (counted_here and hi > max(line_count, 1)):
+        return InputRejected("줄 범위가 파일(%d줄) 밖입니다: L%d-L%d" % (line_count, lo, hi), "range_outside_file")
+    return _SentSpan(lo, hi, counted_in)
+
+
+def _page_from_one(v: object) -> int | InputRejected:
+    """A line pin's page, an integer from 1 on: the count of the build's pages is not asked."""
+    page = int_field(v, "page")
+    if isinstance(page, InputRejected) or page >= 1:
+        return page
+    return InputRejected("page 는 1 이상이어야 합니다.", "bad_page")
+
+
+@dataclass(frozen=True)
+class _HowFound:
+    """What a pick told of the lines it answered, sent back with the pin: the lines before the range was widened, the
+    range's kind, the way the lines were found and how well they fit. None for what was not sent."""
+
+    raw_lo: int | None
+    raw_hi: int | None
+    kind: str | None
+    via: Via | None
+    score: float | None
+    fill: float | None
+    rival: bool | None
+
+
+def _how_found(d: Record) -> _HowFound | InputRejected:
+    """The fields of _HowFound in a request, or the refusal of the first that is wrong, in that order."""
+    match _sent(d.get("raw_lo"), lambda v: int_field(v, "raw_lo")):
+        case InputRejected() as refusal:
+            return refusal
+        case int() | None as raw_lo:
+            pass
+    match _sent(d.get("raw_hi"), lambda v: int_field(v, "raw_hi")):
+        case InputRejected() as refusal:
+            return refusal
+        case int() | None as raw_hi:
+            pass
+    kind = d.get("kind")
+    if kind is not None and (not isinstance(kind, str) or len(kind) > KIND_MAX):
+        return InputRejected("kind 가 올바르지 않습니다.", "bad_kind")
+    via = d.get("via")
+    if via is not None and via not in VIAS:
+        return InputRejected("via 는 %s 입니다." % "|".join(VIAS), "bad_via")
+    score = _sent(d.get("score"), lambda v: num_field(v, "score"))
+    if isinstance(score, InputRejected):
+        return score
+    fill = _sent(d.get("fill"), lambda v: num_field(v, "fill"))
+    if isinstance(fill, InputRejected):
+        return fill
+    rival = d.get("rival")
+    if rival is not None and not isinstance(rival, bool):
+        return InputRejected("rival 은 true 나 false 입니다.", "bad_rival")
+    return _HowFound(raw_lo, raw_hi, kind, via, score, fill, rival)
+
+
+def _line_frac(v: object) -> Frac | InputRejected:
+    """A line pin's frac: any four finite numbers, since its lines say where it is."""
+    return _frac4(v, InputRejected("frac 은 숫자 4개 목록입니다.", "bad_frac"))
+
+
+def _quote_text(v: object) -> str | InputRejected:
+    """A quote as sent, uncut."""
+    return v if isinstance(v, str) else InputRejected("quote 는 문자열입니다.", "bad_quote")
+
+
+def parse_loc(d: Record, facts: DocumentFacts, *, pages: bool | None = None) -> LineLoc | InputRejected:
     """A line pin's location, or the first field refused.
 
     file must be a file inside the manuscript tree and 1 <= lo <= hi <= its line count, so this reads that file
     (facts.snapshot) before checking the range. src_mtime, when sent, is the version of the file lo and hi were counted
     in (a pick's, a snippet's or a source's src_mtime): a finite number, checked right after them. When it is not the
     version read here, the file's line count says nothing about them, and only 1 <= lo <= hi is asked. page defaults to 1; raw_lo, raw_hi, kind, via (one of
-    mapping.VIAS), score, fill, rival (a figure map pick's, a boolean), frac, scope (one of edit.SCOPES), quote (truncated to 60 characters) and pdf_build (a page
+    range_choice.VIAS), score, fill, rival (a figure map pick's, a boolean), frac, scope (one of edit.SCOPES), quote (truncated to PDF_QUOTE_MAX characters) and pdf_build (a page
     directory name) are checked in that order when sent (a null counts as not sent), then el on a figure document
     (parse_el; on any other document it is dropped like an unknown field). On a document the browser draws
     (facts.renders_in_browser) there are no pages: page, frac and pdf_build are dropped unread, like an el outside a
@@ -203,77 +319,34 @@ def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> Li
     if isinstance(f, InputRejected):
         return f
     lines, mtime = facts.snapshot(f)
-    n = len(lines)
-    lo = int_field(d.get("lo"), "lo")
-    if isinstance(lo, InputRejected):
-        return lo
-    hi = int_field(d.get("hi"), "hi")
-    if isinstance(hi, InputRejected):
-        return hi
-    counted_in: float | None = None
-    sent_mtime: object = d.get("src_mtime")
-    if sent_mtime is not None:
-        match num_field(sent_mtime, "src_mtime"):
-            case InputRejected() as refusal:
-                return refusal
-            case float() | int() as counted_in:
-                pass
-    counted_here = counted_in is None or counted_in == mtime
-    if not 1 <= lo <= hi or (counted_here and hi > max(n, 1)):
-        return InputRejected("줄 범위가 파일(%d줄) 밖입니다: L%d-L%d" % (n, lo, hi), "range_outside_file")
+    match _sent_span(d, len(lines), mtime):
+        case InputRejected() as refusal:
+            return refusal
+        case _SentSpan() as span:
+            pass
     paged = not facts.renders_in_browser if pages is None else pages
-    page: int | None = None
-    if paged:
-        sent_page = int_field(d.get("page", 1), "page")
-        if isinstance(sent_page, InputRejected):
-            return sent_page
-        if sent_page < 1:
-            return InputRejected("page 는 1 이상이어야 합니다.", "bad_page")
-        page = sent_page
-    raw: dict[str, int] = {}
-    for k in ("raw_lo", "raw_hi"):
-        if d.get(k) is not None:
-            v = int_field(d[k], k)
-            if isinstance(v, InputRejected):
-                return v
-            raw[k] = v
-    kind = d.get("kind")
-    if kind is not None and (not isinstance(kind, str) or len(kind) > 80):
-        return InputRejected("kind 가 올바르지 않습니다.", "bad_kind")
-    via = d.get("via")
-    if via is not None and via not in VIAS:
-        return InputRejected("via 는 %s 입니다." % "|".join(VIAS), "bad_via")
-    score = d.get("score")
-    if score is not None:
-        score = num_field(score, "score")
-        if isinstance(score, InputRejected):
-            return score
-    fill = d.get("fill")
-    if fill is not None:
-        fill = num_field(fill, "fill")
-        if isinstance(fill, InputRejected):
-            return fill
-    rival = d.get("rival")
-    if rival is not None and not isinstance(rival, bool):
-        return InputRejected("rival 은 true 나 false 입니다.", "bad_rival")
-    frac = d.get("frac") if paged else None
-    if frac is not None:
-        frac = _frac4(frac, InputRejected("frac 은 숫자 4개 목록입니다.", "bad_frac"))
-        if isinstance(frac, InputRejected):
-            return frac
-    scope = d.get("scope")
-    if scope is not None:
-        scope = parse_scope(scope)
-        if isinstance(scope, InputRejected):
-            return scope
-    quote = d.get("quote")
-    if quote is not None:
-        if not isinstance(quote, str):
-            return InputRejected("quote 는 문자열입니다.", "bad_quote")
-        quote = truncate_quote(quote, PDF_QUOTE_MAX)
-    pdf_build = d.get("pdf_build") if paged else None  # the build on screen at drag time (from the pick response)
-    if pdf_build is not None and not facts.valid_build_name(pdf_build):
-        return InputRejected(PDF_BUILD_REFUSAL, "bad_pdf_build")
+    match _page_from_one(d.get("page", 1)) if paged else None:
+        case InputRejected() as refusal:
+            return refusal
+        case int() | None as page:
+            pass
+    match _how_found(d):
+        case InputRejected() as refusal:
+            return refusal
+        case _HowFound() as found:
+            pass
+    frac = _sent(d.get("frac") if paged else None, _line_frac)
+    if isinstance(frac, InputRejected):
+        return frac
+    scope = _sent(d.get("scope"), parse_scope)
+    if isinstance(scope, InputRejected):
+        return scope
+    quote = _sent(d.get("quote"), _quote_text)
+    if isinstance(quote, InputRejected):
+        return quote
+    pdf_build = _build_name(d.get("pdf_build"), facts) if paged else None  # on screen at drag time (from the pick)
+    if isinstance(pdf_build, InputRejected):
+        return pdf_build
     # a figure pin's element (docs/handbook/api.md §그림 문서의 pick·핀)
     el = parse_el(d.get("el")) if facts.has_element_map else None
     if isinstance(el, InputRejected):
@@ -281,22 +354,22 @@ def parse_loc(d: Json, facts: DocumentFacts, *, pages: bool | None = None) -> Li
     return LineLoc(
         file=str(f),
         name=f.path.name,
-        lo=lo,
-        hi=hi,
+        lo=span.lo,
+        hi=span.hi,
         page=page,
-        raw_lo=raw.get("raw_lo"),
-        raw_hi=raw.get("raw_hi"),
-        kind=kind,
-        via=via,
-        score=score,
-        fill=fill,
-        rival=rival,
+        raw_lo=found.raw_lo,
+        raw_hi=found.raw_hi,
+        kind=found.kind,
+        via=found.via,
+        score=found.score,
+        fill=found.fill,
+        rival=found.rival,
         frac=frac,
         scope=scope,
-        quote=quote,
+        quote=None if quote is None else truncate_quote(quote, PDF_QUOTE_MAX),
         pdf_build=pdf_build,
         el=el,
-        counted_in=counted_in,
+        counted_in=span.counted_in,
     )
 
 
@@ -315,7 +388,7 @@ def parse_frac(fr: object) -> Frac | InputRejected:
     return frac
 
 
-def parse_region(d: Json, facts: DocumentFacts) -> RegionLoc | InputRejected:
+def parse_region(d: Record, facts: DocumentFacts) -> RegionLoc | InputRejected:
     """A region pin's location - on a view-only PDF document (the document's own PDF) or, for an element drawn without
     code, on a figure document (the PDF its build's map names) - or the first field refused.
 
@@ -334,21 +407,20 @@ def parse_region(d: Json, facts: DocumentFacts) -> RegionLoc | InputRejected:
     page = int_field(d.get("page"), "page")
     if isinstance(page, InputRejected):
         return page
-    want = d.get("pdf_build")
-    if want is not None and not facts.valid_build_name(want):
-        return InputRejected(PDF_BUILD_REFUSAL, "bad_pdf_build")
+    want = _build_name(d.get("pdf_build"), facts)
+    if isinstance(want, InputRejected):
+        return want
     n = facts.page_count(want)
     if page < 1 or (n and page > n):
         return InputRejected("page 는 1..%d 이어야 합니다." % max(n, 1), "page_out_of_range")
     frac = parse_frac(d.get("frac"))
     if isinstance(frac, InputRejected):
         return frac
-    quote: str | None = None
-    if d.get("quote") is not None:
-        if not isinstance(d["quote"], str):
-            return InputRejected("quote 는 문자열입니다.", "bad_quote")
-        quote = truncate_quote(norm(d["quote"]), PDF_QUOTE_MAX)
+    quote = _sent(d.get("quote"), _quote_text)
+    if isinstance(quote, InputRejected):
+        return quote
     el = parse_el(d.get("el")) if facts.has_element_map else None
     if isinstance(el, InputRejected):
         return el
-    return RegionLoc(str(pdf), pdf.name, page, frac, quote, want, el)
+    shown = None if quote is None else truncate_quote(norm(quote), PDF_QUOTE_MAX)
+    return RegionLoc(str(pdf), pdf.name, page, frac, shown, want, el)

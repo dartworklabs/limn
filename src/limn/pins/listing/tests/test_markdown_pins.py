@@ -39,7 +39,7 @@ def page(rows, pin_facts=None, docs=(MAIN,)):
     """A PinsMdInput over rows: loopback, frozen clock; facts default to facts() for every row."""
     return PinsMdInput(
         rows=rows,
-        facts=pin_facts if pin_facts is not None else {r["id"]: facts() for r in rows},
+        facts={i: facts() if pin_facts is None else pin_facts[r["id"]] for i, r in enumerate(rows)},
         base=None,
         port=18999,
         manuscript="/ms",

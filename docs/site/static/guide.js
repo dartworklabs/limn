@@ -162,6 +162,12 @@
     }).observe(results, { childList: true, subtree: true });
   }
 
+  /* Sphinx has the end of a search in Korean, but no words in it: the line over the results would be empty. */
+  if (korean && typeof Documentation !== 'undefined')
+    Documentation.TRANSLATIONS['Search finished, found one page matching the search query.'] = [
+      '검색을 마쳤습니다. ${resultCount}쪽을 찾았습니다.',
+    ];
+
   /* A search result opens the symptoms and the tab that hold its words. Sphinx marks them 10 ms after the page is ready. */
   addEventListener('load', () => {
     setTimeout(() => {

@@ -22,7 +22,7 @@ import unittest
 from urllib.parse import parse_qs, urlparse
 
 from helpers import extract_js_fn, run_node
-from helpers_browser import BrowserBase, open_details, settle
+from helpers_browser import BrowserBase, open_details, settle, until
 
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
 # First-visit hints off: their line would stand over the pages the boxes are read from.
@@ -746,6 +746,88 @@ class SelectionBoxesOnScreen(BrowserBase):
         drawn = self.boxes(page)
         self.assertEqual([piece["page"] for piece in drawn], ["p1"])
         self.assertAlmostEqual(drawn[0]["frac"][3], 0.125, places=3)
+
+    def test_a_redraw_before_the_answer_comes_does_not_ask_again(self):
+        """The panel is drawn again while the range's question is out, as it is when the excerpt's lines arrive late: the
+        range is not asked a second time, and the answer still moves the box."""
+        page = self.view()
+        self.drag(page)
+        paragraph = self.height(page)
+        self.details(page)
+        held = []
+        # the answers about marks are kept back
+        page.route("**/api/snippet?*boxes=1*", lambda route: held.append(route))
+        page.click('#c-levels [data-act=level][data-level="env"]')
+        until(page, lambda: held)
+        page.evaluate("renderComposer()")
+        until(page, "__limnIdle.timers.size===0")  # a question this redraw had put off has gone out by now
+        for route in held:
+            self.route(route)
+        settle(page)
+        self.assertEqual(self.asked_boxes, [(3, 9)])
+        self.assertGreater(self.height(page), paragraph)
+
+    def test_a_question_that_fails_after_a_redraw_is_asked_again(self):
+        """The redraw that came while the question was out left the range to its answer. The question fails: the range is
+        asked again with nothing else happening, and the box goes to it."""
+        page = self.view()
+        self.drag(page)
+        paragraph = self.height(page)
+        self.details(page)
+        held = []
+        page.route("**/api/snippet?*boxes=1*", lambda route: held.append(route), times=1)
+        page.click('#c-levels [data-act=level][data-level="env"]')
+        until(page, lambda: held)
+        page.evaluate("renderComposer()")
+        held[0].abort()
+        until(page, lambda: self.asked_boxes)
+        settle(page)
+        self.assertEqual(self.asked_boxes, [(3, 9)])
+        self.assertGreater(self.height(page), paragraph)
+
+    def test_a_rung_left_and_taken_again_does_not_ask_twice(self):
+        """The dragged lines are chosen and the environment again, before the question about the dragged lines has gone:
+        the one that then goes out would be the environment's a second time. The same whether the environment's own
+        question is still out or was answered."""
+        there_and_back = (
+            "() => {for (const level of ['raw', 'env'])"
+            " document.querySelector(`#c-levels [data-act=level][data-level='${level}']`).click();}"
+        )
+        held: list = []
+        for answered in (False, True):
+            with self.subTest(answered=answered):
+                self.asked_boxes.clear()
+                held.clear()
+                page = self.view()
+                self.drag(page)
+                self.details(page)
+                page.route("**/api/snippet?*boxes=1*", lambda route: held.append(route))
+                page.click('#c-levels [data-act=level][data-level="env"]')
+                until(page, lambda: held)
+                if answered:
+                    self.route(held.pop())
+                    settle(page)
+                page.evaluate(there_and_back)
+                until(page, "__limnIdle.timers.size===0")
+                for route in held:
+                    self.route(route)
+                settle(page)
+                self.assertEqual(self.asked_boxes, [(3, 9)])
+                self.assertEqual(page.evaluate("[COMPOSE.current.lo, COMPOSE.current.hi]"), [3, 9])
+
+    def test_a_range_whose_question_failed_is_asked_again(self):
+        """A question that got no answer is not taken as one that is still out: the next redraw asks again."""
+        page = self.view()
+        self.drag(page)
+        paragraph = self.height(page)
+        self.details(page)
+        page.route("**/api/snippet?*boxes=1*", lambda route: route.abort(), times=1)
+        self.rung(page, "env")
+        self.assertEqual(self.asked_boxes, [])
+        page.evaluate("renderComposer()")
+        settle(page)
+        self.assertEqual(self.asked_boxes, [(3, 9)])
+        self.assertGreater(self.height(page), paragraph)
 
     def test_moving_up_the_ladder_and_back_leaves_no_box_behind(self):
         """Back down to the paragraph: its one piece is drawn and the environment's second piece is gone, so no box

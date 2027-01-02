@@ -33,7 +33,7 @@ interface PageVerdicts {
   holdReasonFocus(): unknown;
   /** Gives the focus back to what holdReasonFocus kept. */
   restoreReasonFocus(held: unknown): void;
-  /** Sizes the page verdict lines for the pages' width now. */
+  /** Sizes the page verdict lines for the pages' scale now, and reads the page being read again at the next frame. */
   sizeLines(): void;
   /** The verdict pins of each page, the newest first. */
   pagePins(): Map<number, Pin[]>;

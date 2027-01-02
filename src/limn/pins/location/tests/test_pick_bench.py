@@ -19,8 +19,8 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from limn.administration.serve_documents import RunDocuments, pick_documents
-from limn.builds import artifacts
-from limn.builds.artifacts import BuildOk
+from limn.builds import document_store
+from limn.builds.values import BuildOk
 
 from helpers import Base, needs_tex, pick, ps, set_config
 
@@ -117,7 +117,7 @@ def run_bench(base):
     assert isinstance(built, BuildOk), built
     line_of = {m.group(1): n for n, line in enumerate(text.splitlines(), 1) for m in TOKEN_RE.finditer(line)}
     pairs = []
-    for number, page in enumerate(pdf_pages(artifacts.cur_pages(doc) / doc.pdf_name), 1):
+    for number, page in enumerate(pdf_pages(document_store.cur_pages(doc) / doc.pdf_name), 1):
         found = page.findall("{*}word")
         for a, b in zip(found, found[1:], strict=False):
             ka, kb = (TOKEN_RE.match(w.text or "") for w in (a, b))

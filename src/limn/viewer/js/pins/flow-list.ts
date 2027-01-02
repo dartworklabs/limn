@@ -37,12 +37,16 @@ import {
   EDITOR,
   setEditorCurrent,
   findAnyPin,
+  imeHeldIn,
+  IME_ON_FREE,
 } from '../app/state.ts';
+import { imeOpen } from '../platform/composition.ts';
+import { PAGE_FONTS, onFontsIn } from '../platform/fonts.ts';
 import { historyLines } from './flow-history.ts';
 import { sourceObject } from './flow-source-place.ts';
 import { clearPassage, readPassage } from './flow-reading.ts';
 import { restoreDroppedPin } from './flow-restore.ts';
-import { html, lucideIcon, setHtml } from '../platform/markup.ts';
+import { type Html, html, lucideIcon, setHtml } from '../platform/markup.ts';
 import { translateTemplate, translate } from '../platform/i18n.ts';
 import {
   ORDER,
@@ -54,7 +58,7 @@ import {
   selectSection,
   setSectionSeen,
 } from '../platform/prefs.ts';
-import { api } from '../platform/api.ts';
+import { API_WAIT, api } from '../platform/api.ts';
 import {
   drawBanners,
   drawChips,
@@ -68,6 +72,7 @@ import {
 import { drawDocTabs, multiDoc } from '../documents/view-tabs.ts';
 import { setViewMode } from '../revisions/flow.ts';
 import { docTitle, switchDoc, viaDoc } from '../documents/flow-switch.ts';
+import { setLastPinsRevision } from '../documents/flow-polling.ts';
 import { noteNewPins } from '../documents/flow-updates.ts';
 import { syncPinWalk, revealListRow } from './view-walk.ts';
 import { popoverFreeArea } from '../pdf/view-area.ts';
@@ -79,7 +84,7 @@ import { QUOTE_OPEN } from '../composer/view-text.ts';
 import { movingPin } from '../pdf/input-selection.ts';
 import { jumpToPinLines, drawPinMarks } from '../markdown/view-marks.ts';
 import { recomputeOverlap, renderOverlapBanner } from '../composer/view-overlap.ts';
-import { mentionsMe } from './view-card-parts.ts';
+import { badgeName, mentionsMe } from './view-card-parts.ts';
 import { doneCard, drawTrash, openTrash, listDropped } from './view-cards.ts';
 import { syncMarkReview } from './view-mark-review.ts';
 import { seatCardChanges } from './flow-inline-change.ts';
@@ -91,7 +96,17 @@ import { marksShow } from './input-hide-marks.ts';
 import { renderAssignNew } from '../composer/input-mentions.ts';
 import { parkReply, renderReplyOutcome, replyNote } from './view-reply.ts';
 import { NOTICE_DOT, NOTICE_HOST, NOTICE_KIND } from '../platform/tables.ts';
-import { $, $$, eventElement, findAll, findMaybe, focusedElement, findClosest } from '../platform/dom.ts';
+import {
+  $,
+  $$,
+  badgeFocus,
+  badgeRefocus,
+  eventElement,
+  findAll,
+  findMaybe,
+  focusedElement,
+  findClosest,
+} from '../platform/dom.ts';
 import { LAYOUT_MODE, PIN_STATE, VIEW_MODE } from '../app/rules-tables.ts';
 import { pinState } from '../app/rules-pins.ts';
 import { isMarkdownDoc, docInfo, pdoc } from '../documents/state.ts';
@@ -99,7 +114,7 @@ import { notePinChanges, noteReviewChanges } from './flow-changes.ts';
 import { endJumpForScroll } from '../layout/flow-scroll.ts';
 import { selectReviewStop, syncReviewRoute } from './view-review-route.ts';
 import { pinVerdicts } from './state-seams.ts';
-import { CONFIRMING, CONFIRMING_PIN, PURGING } from './state.ts';
+import { CONFIRMING, CONFIRMING_PIN, DELETING, PURGING } from './state.ts';
 import { editDirty, renderEdit } from './view-edit.ts';
 import { arrivePage } from '../pdf/view-page-jump.ts';
 import { roveSegment } from '../platform/segments.ts';
@@ -116,6 +131,8 @@ import {
   LAZY_IO,
   LAZY_WIDTH,
   LAZY_HEIGHT,
+  drawCards,
+  drawDoneRows,
   lazyCards,
   lazyWatch,
   lazyAgain,
@@ -134,16 +151,22 @@ import {
 import { REVISION_VIEW } from '../revisions/state.ts';
 import { drawPinGuideActions } from '../revisions/view-pin-guide.ts';
 
+/** What the cards show of the people: when one of them was last here is not on a card. */
+function peopleOnCards(): string {
+  return JSON.stringify(PEOPLE.map((person) => ({ ...person, last_seen: '' })));
+}
+/** Read who can be named and draw the cards again when that changes what they show. Before the first list there is no
+ * card to draw. */
 async function loadPeople() {
   try {
     const answer = (await api('GET /api/people', { what: '사람 목록', silent: true })).data;
     if (Array.isArray(answer.people)) {
-      const was = JSON.stringify(PEOPLE),
+      const was = peopleOnCards(),
         first = !PEOPLE_KNOWN;
       setPeople(answer.people);
       setPeopleKnown(true);
-      const changed = JSON.stringify(PEOPLE) !== was;
-      if (changed) drawPins();
+      const changed = peopleOnCards() !== was;
+      if (changed && PINS_APPLIED_SEQ) drawPins();
       if (changed || first) renderAssignNew();
     }
   } catch (error) {}
@@ -164,7 +187,7 @@ function applyPinLists(rows: Pin[], dropped: Pin[], lists: ReturnType<typeof der
     reviewBefore = REVIEW_ALL;
   notePinChanges(openBefore, rows, dropped, gotoReview, (id) => restoreDroppedPin(id, loadPins));
   noteReviewChanges(reviewBefore, rows);
-  noteNewPins(rows); // others' new pins (documents/flow-updates.ts)
+  noteNewPins(rows, dropped); // others' new pins (documents/flow-updates.ts)
   setOpenAll(lists.openAll);
   setReviewAll(lists.reviewAll);
   setDoneAll(lists.doneAll);
@@ -222,45 +245,79 @@ function afterPins(read: () => void) {
 }
 // Fetches one pin snapshot and its Trash. Returns whether it applied; only a newer applied snapshot supersedes it: a
 // read another one started later overtook (a light poll's, an action's) returns false and draws nothing, and the list
-// stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도].
-/** Prepare both lists before advancing the sequence. A lost body leaves the last applied pair intact. */
+// stays as the newer one drew it. A failed read is a banner on top of the panel with [다시 시도], which goes by itself once
+// the light poll has read the list.
+// The reads of the list on their way, by their sequence: a newer one that is applied ends the older ones, whose failure
+// would be said of a list that is there.
+const LIST_READS = new Map<number, AbortController>();
+/** Read the list and the Trash and show them. Prepare both lists before advancing the sequence. A lost body leaves the
+ * last applied pair intact. */
 async function loadPins() {
   const seq = ++PINS_LOAD_SEQ;
+  const overtaken = new AbortController();
+  LIST_READS.set(seq, overtaken);
+  try {
+    return await readPins(seq, overtaken.signal);
+  } finally {
+    LIST_READS.delete(seq);
+  }
+}
+/** One read of the list, the seq-th of this page: whether it was applied. */
+async function readPins(seq: number, signal: AbortSignal) {
   // A replay needs the identity of every pin. A response with no readable body cannot establish absence.
   const identified = (pin: Pin) => Number.isSafeInteger(pin?.id);
   let rows: Pin[], dropped: Pin[];
   let lists, serverIds;
+  // A transport failure on either read stops the refresh and belongs on the list banner.
+  const readTrash = () =>
+    api('GET /api/pins/dropped', {
+      what: '핀 읽기', // one read of the list to its reader: its own words read as a deletion that failed
+      where: NOTICE_HOST.LIST,
+      wait: API_WAIT.FILE, // the whole list is lost with it: on a thin line it stands behind a page picture or PDF.js
+      signal,
+      retry: () => {
+        loadPins();
+      },
+    });
+  let trashRead: ReturnType<typeof readTrash> | undefined;
   try {
     const active = await api('GET /api/pins', {
       query: '?all=1',
       what: '핀 읽기',
       where: NOTICE_HOST.LIST,
+      signal,
       retry: () => {
         loadPins();
+      },
+      // Not before the server has read the pins, or one deleted in between would be in neither list; and not after they
+      // have come, which on a thin line is long, with the few bytes of the Trash behind whatever was asked for since.
+      began: () => {
+        trashRead = readTrash();
+        trashRead.catch(() => {}); // awaited below, unless the pins themselves do not come
       },
     });
     rows = active.data;
     if (seq < PINS_APPLIED_SEQ || !rows?.every(identified)) return false;
-    // A transport failure on either read stops the refresh and belongs on the list banner.
-    const trash = await api('GET /api/pins/dropped', {
-      what: '삭제한 핀',
-      where: NOTICE_HOST.LIST,
-      retry: () => {
-        loadPins();
-      },
-    });
+    const trash = await (trashRead || readTrash());
     dropped = trash.data?.dropped;
     if (seq < PINS_APPLIED_SEQ || !dropped?.every(identified)) return false;
     serverIds = active.cached || trash.cached ? null : new Set(rows.map((pin) => pin.id));
-    lists = derivePinLists(rows, DOC, DEFAULT_DOC, CONFIRMING);
+    // A pin whose [삭제] is out is off the lists already: a snapshot from before the server heard of it does not bring it
+    // back for a moment, on its card or as its page's verdict.
+    const listed = rows.filter((pin) => !DELETING.has(pin.id));
+    lists = derivePinLists(listed, DOC, DEFAULT_DOC, CONFIRMING);
   } catch (error) {
+    // the newest read is lost: the next light poll that is answered reads the list again, though its revision stands
+    if (seq === PINS_LOAD_SEQ) setLastPinsRevision(null);
     return false;
   }
   loadPeople();
   // All-document lists drive notices; only the current document's open and done pins drive its marks and rows.
   // before the redraw it makes: a page verdict line stops reading '판정 읽는 중…' with this list (pageLineHtml)
   PINS_APPLIED_SEQ = seq;
+  for (const [older, read] of LIST_READS) if (older < seq) read.abort();
   SERVER_ACTIVE_PIN_IDS = serverIds;
+  for (const id of DELETING.keys()) DELETING.set(id, rows.find((pin) => pin.id === id) || null);
   applyPinLists(rows, dropped, lists);
   LIST_READERS.forEach((read) => read());
   return true;
@@ -380,8 +437,34 @@ function findPins() {
     ),
   );
 }
-/** Redraw active lists and retain the live editor, even when a rival close moved its pin out of the open list. */
+// A redraw waiting for a syllable to end (composingInCard), and how long typing must rest before it runs: the next
+// syllable starts in the same key press or the one after, and a redraw there would cut that one.
+let DRAW_WAITS = false;
+const DRAW_REST_MS = 500;
+/** Whether an input method is composing in the list's reply or edit card, or the key that ended its composition still
+ * holds the field (imeHeldIn). A redraw takes the card off the page and puts it back, which ends the composition: the
+ * syllable stays cut and its next letter starts another. */
+function composingInCard(): boolean {
+  const field = imeOpen() ? document.activeElement : imeHeldIn();
+  return (
+    field instanceof Element &&
+    !!field.closest('#list') &&
+    (!!REPLY?.el.contains(field) || !!EDITOR.current?.el.contains(field))
+  );
+}
+/** Run the redraw that waited, unless a syllable is being composed again. */
+function drawWaited() {
+  if (DRAW_WAITS && !composingInCard()) drawPins();
+}
+IME_ON_FREE.push(() => setTimeout(drawWaited, DRAW_REST_MS));
+document.addEventListener('compositionend', () => {
+  if (DRAW_WAITS) setTimeout(drawWaited, DRAW_REST_MS);
+});
+/** Redraw active lists and retain the live editor, even when a rival close moved its pin out of the open list. Waits
+ * while a syllable is being composed in that editor. */
 function drawPins() {
+  DRAW_WAITS = composingInCard();
+  if (DRAW_WAITS) return;
   dropStaleReview();
   findPins();
   // the rows in the list's view: one of them is put back where it stood once the cards are drawn (lazyCards)
@@ -446,11 +529,14 @@ function drawPins() {
   $('#empty').hidden = openShown.length > 0 || OPEN_ALL.length > 0 || REVIEW_ALL.length > 0 || !!EDITOR.current;
   // Empty list: the header's count already says it - a separate '아직 없습니다.' line is never added too. Only a note
   // that another document has pins is left.
-  setHtml(
+  const openCards = new Map<number, string>(),
+    reviewCards = new Map<number, string>();
+  drawCards(
     $('#pins'),
     openFound.length
-      ? cardRows(openFound, 'open')
+      ? cardRows(openFound, 'open', openCards)
       : html`${cardRows([], 'open')}${!finding() && multiDoc() && !SHOW_ALL && OPEN_ALL.length ? html`<div class="dim list-empty">${translateTemplate('이 문서에는 없습니다 · 다른 문서에 {n}건', { n: OPEN_ALL.length })}</div>` : ''}`,
+    openCards,
   ); // with no card, an undo row still gets its slot (cardRows)
   if (EDITOR.current) {
     const slot = findMaybe(document, '#pins .edit-slot', HTMLElement);
@@ -476,7 +562,7 @@ function drawPins() {
   );
   // result rows while the section picks (pins/view-review-pick.ts)
   if (!drawReviewPick(reviewFound, sectionVisible('review'), reviewShown))
-    setHtml($('#review-pins'), cardRows(reviewFound, 'review'));
+    drawCards($('#review-pins'), cardRows(reviewFound, 'review', reviewCards), reviewCards);
   drawOrderControl(
     (sectionVisible('open') && openShown.length > 0) || (sectionVisible('review') && reviewShown.length > 0),
   );
@@ -499,11 +585,10 @@ function drawPins() {
   // what the list leaves out: nothing while it lists every document (listOpen), so there is nothing to lead to
   const elsewhere = MENTION_ONLY || (multiDoc() && !SHOW_ALL);
   drawFindNone(currentSection(), elsewhere ? FIND.hits.size - openCount - reviewCount - doneCount : 0);
-  if (!drawDoneRead(doneRows, sectionVisible('done'), doneListed.length) && sectionVisible('done'))
-    setHtml(
-      $('#done-list'),
-      doneRows.length || finding() ? html`${doneRows.map(doneCard)}` : html`<div class="dim">없습니다.</div>`,
-    );
+  if (!drawDoneRead(doneRows, sectionVisible('done'), doneListed.length) && sectionVisible('done')) {
+    if (doneRows.length || finding()) drawDoneRows(doneRows, doneCard);
+    else setHtml($('#done-list'), html`<div class="dim">없습니다.</div>`);
+  }
   if ($('#trash').open) drawTrash();
   syncMarkReview();
   if (REPLY) {
@@ -541,34 +626,74 @@ function setListOrder(order: string | undefined) {
   drawPins();
   listScroller().scrollTop += control.getBoundingClientRect().top - y;
 }
-// A focus on a card's control (its number, a button) goes back to the same control of the same card once the lists are
-// drawn again (a poll, someone's change, the list read after a [지우기] whose focus went to the card beside): drawn
-// anew, it would fall to the page and the next Tab start over. Text fields keep theirs above; a card gone leaves the
-// focus where it fell, and a focus that is somewhere again (a notice's, drawOffers) stays there.
-function cardFocusKeep(): { el: HTMLElement; id: string; act: string; i: number } | null {
+/** Where the focus was in the pin lists before a redraw, and what finds a place for it in the new drawing. */
+interface ListFocus {
+  /** The focused element itself: an edit card or reply box that stays open is put back with it. */
+  readonly el: HTMLElement;
+  /** The section's box and in it the pin of the card or done row; '' for an edit card whose pin left the open list. */
+  readonly box: HTMLElement;
+  readonly id: string;
+  /** The edit card or the reply box it was inside, or null: one that stays open is drawn again in place. */
+  readonly form: HTMLElement | null;
+  /** In a form, the controls of it that do what it did, and which of them. */
+  readonly own: string;
+  readonly at: number;
+  /** The controls of the card that do what it did - in a form, the button that opens the form - and which of them. */
+  readonly controls: string;
+  readonly i: number;
+  /** The card beside, for one that goes (cardNeighbour). */
+  readonly beside: number | null;
+}
+/** The focus in the lists before they are drawn again - a poll, someone's change, a card's own action - or null when it
+ * is elsewhere. The result rows keep theirs themselves (findRowFocus). */
+function cardFocusKeep(): ListFocus | null {
   const focused = focusedElement(),
-    cardElement = focused ? findClosest(focused, '#list .pin[data-id]', HTMLElement) : null;
-  const act = focused && focused.dataset ? focused.dataset.act || '' : '';
-  if (!focused || !cardElement || !act || focused.matches('textarea,input')) return null;
+    box = focused ? findClosest(focused, '#pins,#review-pins,#done-list', HTMLElement) : null;
+  if (!focused || !box) return null;
+  const doing = (act: string | undefined) => (act ? '[data-act="' + CSS.escape(act) + '"]' : ''),
+    row = findClosest(focused, '.pin.card,.arc-row', HTMLElement),
+    form = findClosest(focused, '.edit,.reply-box', HTMLElement),
+    own = form ? doing(focused.dataset.act) : '';
+  if (!row && !form) return null;
+  const controls = form ? 'button' + doing(form.matches('.edit') ? 'edit' : 'reply-open') : doing(focused.dataset.act);
   return {
     el: focused,
-    id: cardElement.dataset.id || '',
-    act,
-    i: [...cardElement.querySelectorAll('[data-act="' + CSS.escape(act) + '"]')].indexOf(focused),
+    box,
+    id: row?.dataset.id || '',
+    form,
+    own,
+    at: form && own ? findAll(form, own, HTMLElement).indexOf(focused) : 0,
+    controls,
+    i: form || !row || !controls ? 0 : findAll(row, controls, HTMLElement).indexOf(focused),
+    beside: cardNeighbour(focused),
   };
 }
-function cardFocusBack(kept: { el: HTMLElement; id: string; act: string; i: number } | null) {
-  const focused = document.activeElement;
-  if (!kept || (focused && focused !== document.body)) return;
-  if (document.contains(kept.el)) {
-    kept.el.focus({ preventScroll: true });
-    return;
-  } // the edit card or the reply, put back in its slot
-  const cardElement = document.querySelector('#list .pin[data-id="' + CSS.escape(kept.id) + '"]'),
-    same = cardElement ? cardElement.querySelectorAll('[data-act="' + CSS.escape(kept.act) + '"]') : null;
-  const found = same && (same[Math.max(0, kept.i)] || same[0]),
-    target = found instanceof HTMLElement ? found : null;
-  if (target) target.focus({ preventScroll: true });
+/**
+ * Give a focus that fell with the old drawing (cardFocusKeep) its place in the new one: the same control of the same
+ * card, and of its edit card or reply box while that is open. By keyboard also where that control is gone: a closed edit card's or reply box's is the button that opens it, a
+ * button that went with its press leaves the card's number, a card that left the section the number of the card beside,
+ * and with none left the tab of the list. After a click the focus stays where it fell, as the next key is as likely
+ * meant for the pages. A focus that is somewhere again (a field's above, a notice's) stays there.
+ */
+function cardFocusBack(kept: ListFocus | null) {
+  const fell = () => !document.activeElement || document.activeElement === document.body,
+    byPointer = document.documentElement.dataset.input === 'pointer';
+  if (!kept || !fell()) return;
+  if (document.contains(kept.el)) kept.el.focus({ preventScroll: true });
+  if (fell() && kept.form && kept.own && document.contains(kept.form)) {
+    const again = findAll(kept.form, kept.own, HTMLElement);
+    (again[kept.at] || again[0])?.focus({ preventScroll: true });
+  }
+  if (!fell() || (kept.form && byPointer)) return;
+  const row = kept.id
+      ? findMaybe(kept.box, ':is(.pin.card,.arc-row)[data-id="' + CSS.escape(kept.id) + '"]', HTMLElement)
+      : null,
+    same = row && kept.controls ? findAll(row, kept.controls, HTMLElement) : [];
+  (same[kept.i] || same[0])?.focus({ preventScroll: true });
+  if (!fell() || byPointer) return;
+  if (row) focusCard(Number(kept.id));
+  else if (kept.beside !== null) focusCard(kept.beside);
+  if (fell()) findMaybe($('#sheet-tabs'), '[aria-checked=true]', HTMLElement)?.focus({ preventScroll: true });
 }
 // Location estimation (.est, dashed) is judged by the server and carried as est in /api/pins (pin_est - comparing the
 // manuscript fingerprint of the build the pin was placed on with the current build). The viewer does not judge it by
@@ -624,6 +749,59 @@ function unplacedReviews(pins: Pin[]) {
   }
 }
 
+/** One mark a page takes: its pin, its classes, its box as fractions of the page, and on a pin's first one its number. */
+interface WantedMark {
+  pin: number;
+  look: string;
+  frac: number[];
+  number: Html | null;
+}
+// What the marks on each page were drawn from.
+const MARKS_DRAWN = new WeakMap<Element, string>();
+/** Whether a page still holds the marks it is to take, as they were drawn: all of them, in their order, and nothing put
+ * on the page over them since. */
+function holdsMarks(page: Element, old: Element[], marks: readonly WantedMark[]): boolean {
+  if (old.length !== marks.length || MARKS_DRAWN.get(page) !== JSON.stringify(marks)) return false;
+  return old.every((mark, index) => mark.nextElementSibling === (old[index + 1] ?? null));
+}
+/** Put each page's marks up in the order given, over what the page holds, and take every other mark down. A page that
+ * holds its marks already keeps them, without what a pointer or a jump had lit on them: made anew for a change on one
+ * page, the thousands of marks of a book had the browser lay the whole document out again each time. */
+function placeMarks(wanted: ReadonlyMap<HTMLElement, WantedMark[]>) {
+  const drawn = new Map<HTMLElement | null, HTMLElement[]>();
+  for (const mark of findAll(document, '.mark', HTMLElement)) {
+    const onPage = drawn.get(mark.parentElement) ?? [];
+    drawn.set(mark.parentElement, onPage);
+    onPage.push(mark);
+  }
+  const kept = new Set<HTMLElement>();
+  for (const [page, old] of drawn) {
+    const marks = page && wanted.get(page);
+    if (page && marks && holdsMarks(page, old, marks)) {
+      kept.add(page);
+      old.forEach((mark) => mark.classList.remove('hi', 'flash'));
+    } else old.forEach((mark) => mark.remove());
+  }
+  for (const [page, marks] of wanted) {
+    if (kept.has(page)) continue;
+    for (const { pin, look, frac, number } of marks) {
+      const mark = document.createElement('div');
+      mark.className = look;
+      mark.dataset.pin = String(pin);
+      mark.dataset.fx = String(frac[0]);
+      Object.assign(mark.style, {
+        left: frac[0] * 100 + '%',
+        top: frac[1] * 100 + '%',
+        width: frac[2] * 100 + '%',
+        height: frac[3] * 100 + '%',
+      });
+      if (number) setHtml(mark, number);
+      page.appendChild(mark);
+    }
+    MARKS_DRAWN.set(page, JSON.stringify(marks));
+  }
+}
+
 // Draws the marks of this document's open and awaiting-review pins, one element per piece of each pin's mark: the boxes
 // the server computed for a LaTeX line pin's range, where a figure pin's element is now, else where the pin was pinned
 // (pinPieces), then decides each badge's side (markBadgeSides) and puts a save's or an append's undo chip back on its
@@ -642,7 +820,9 @@ function marks() {
   // The passages a [보기] has lit (flashPassage) outlive the redraw: one follows the opening of every PDF with estimated
   // pins, and would put the light out as it comes on.
   const lit = $$('.reading-passage').map((passage) => ({ passage, page: passage.parentElement }));
-  $$('.mark').forEach((mark) => mark.remove());
+  const undo = noticeFocus(), // on a save's undo: it leaves the page with its mark, and the focus with it
+    badge = badgeFocus();
+  const wanted = new Map<HTMLElement, WantedMark[]>();
   pinVerdicts().drawLines();
   // Awaiting-review pins are also drawn as blue marks - so the reviewer can see right there what was fixed (unrelated
   // to an open pin's overlap/editing). A figure pin is drawn where the server found its element in this build (see
@@ -693,13 +873,14 @@ function marks() {
     const est = isEstimated(pin) && !hasMark(pin),
       lost = pin.stale || isElementLost(pin);
     const note = String(pin.note || '')
-      .replace(/\s+/g, ' ')
-      .trim();
+        .replace(/\s+/g, ' ')
+        .trim(),
+      letters = [...note]; // cut in code points, never inside an emoji
     const tip =
       '#' +
       pin.id +
       ' · ' +
-      (note ? (note.length > 60 ? note.slice(0, 60) + '…' : note) : translate('(메모 없음)')) +
+      (note ? (letters.length > 60 ? letters.slice(0, 60).join('') + '…' : note) : translate('(메모 없음)')) +
       (sentence
         ? ' · ' + translate('문맥으로 추정한 문장')
         : rangeOnly
@@ -709,8 +890,7 @@ function marks() {
             : '') +
       (isElementLost(pin) ? ' · ' + translate('요소 잃음') : '');
     places.forEach((place, index) => {
-      const mark = document.createElement('div');
-      mark.className =
+      const look =
         'mark' +
         (sentence ? ' sentence' : focus && pin.quote ? ' quoted' : '') +
         (rangeOnly ? ' range-only' : '') +
@@ -719,22 +899,16 @@ function marks() {
         (pinState(pin) === PIN_STATE.REVIEW ? ' rv' : '') +
         // the pin whose badge is under the hand stands back while it is being placed again (pdf/input-selection.ts)
         (movingPin() === pin.id ? ' moving' : '');
-      mark.dataset.pin = String(pin.id);
-      mark.dataset.fx = String(place.frac[0]);
-      Object.assign(mark.style, {
-        left: place.frac[0] * 100 + '%',
-        top: place.frac[1] * 100 + '%',
-        width: place.frac[2] * 100 + '%',
-        height: place.frac[3] * 100 + '%',
-      });
-      if (index === 0)
-        setHtml(
-          mark,
-          html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${translateTemplate('핀 #{id} 카드로 이동', { id: pin.id })}" data-tip="${tip}">${pin.id}</button>`,
-        );
-      place.page.appendChild(mark);
+      const number =
+        index === 0
+          ? html`<button type="button" class="mark-jump${pin.id >= 100 ? ' long-id' : ''}" translate="no" data-act="mark-jump" data-id="${pin.id}" aria-label="${badgeName(pin)}" data-tip="${tip}">${pin.id}</button>`
+          : null;
+      const onPage = wanted.get(place.page) ?? [];
+      wanted.set(place.page, onPage);
+      onPage.push({ pin: pin.id, look, frac: place.frac, number });
     });
   }); // the tip carries the note
+  placeMarks(wanted);
   syncReviewRoute(unplaced);
   if (unplaced.length || $$('#doc .review-unplaced').length) unplacedReviews(unplaced);
   if (missing.length)
@@ -743,7 +917,8 @@ function marks() {
       marks();
     });
   markBadgeSides();
-  drawChips();
+  drawChips(undo);
+  badgeRefocus(badge);
   // Last, so that every lookup above finds a pin's own mark; not on another build's pages, where they say nothing, nor
   // for a pin that is gone.
   for (const { passage, page } of lit)
@@ -840,15 +1015,16 @@ function gotoPinRef(id: number, focus?: boolean) {
     if (focus) focusCard(id);
   });
 }
-// The pin id beside the card that holds the control - the next card in its section, else the one before - or null:
-// where the focus goes when that card leaves by a keyboard press ([삭제], [지우기]).
+// The pin id beside the card or done row that holds the control - the next one in its section, else the one before - or
+// null: where the focus goes when that card leaves (cardFocusBack).
 function cardNeighbour(control: HTMLElement): number | null {
-  const cardElement = control.closest('.pin.card');
+  const cards = '.pin.card,.arc-row',
+    cardElement = control.closest(cards);
   if (!cardElement) return null;
   let next = cardElement.nextElementSibling;
-  while (next && !next.matches('.pin.card')) next = next.nextElementSibling;
+  while (next && !next.matches(cards)) next = next.nextElementSibling;
   let previous = cardElement.previousElementSibling;
-  while (previous && !previous.matches('.pin.card')) previous = previous.previousElementSibling;
+  while (previous && !previous.matches(cards)) previous = previous.previousElementSibling;
   const neighbour = next || previous;
   return neighbour instanceof HTMLElement ? Number(neighbour.dataset.id) : null;
 }
@@ -899,7 +1075,7 @@ function jumpPin(id: number) {
     }
     if (reviewed) {
       const docKey = pdoc(reviewed),
-        opening = switchDoc(docKey),
+        opening = switchDoc(docKey, { retry: () => jumpPin(id) }),
         visit = SWITCHSEQ;
       opening.then(() => {
         if (DOC === docKey && visit === SWITCHSEQ) jumpPin(id);
@@ -976,10 +1152,19 @@ function watchPinPlacement() {
       if (cover) coverResize.observe(cover, { box: 'border-box' });
     }
   }
-  document.fonts.addEventListener('loadingdone', (event) => {
-    if (!$$('#list .pin.card.lazy').length) return;
+  // How many of the faces the list is set in are in; the fonts PDF.js adds are not the list's.
+  const listFacesIn = () => {
     const listFonts = getComputedStyle($('#list')).fontFamily;
-    if (event.fontfaces.some((face) => listFonts.includes(face.family.replace(/^["']|["']$/g, '')))) lazyAgain();
+    return [...PAGE_FONTS].filter(
+      (face) => face.status === 'loaded' && listFonts.includes(face.family.replace(/^["']|["']$/g, '')),
+    ).length;
+  };
+  let knownFaces = listFacesIn();
+  onFontsIn(() => {
+    const facesIn = listFacesIn(),
+      cameIn = facesIn !== knownFaces;
+    knownFaces = facesIn;
+    if (cameIn && $$('#list .lazy').length) lazyAgain();
   });
   $('#left').addEventListener(
     'scroll',
@@ -987,7 +1172,7 @@ function watchPinPlacement() {
       if (MARK_COVER_TICK) return;
       MARK_COVER_TICK = requestAnimationFrame(() => {
         MARK_COVER_TICK = 0;
-        markCoverSkip();
+        markCoverSkip(true);
       });
     },
     { passive: true },
@@ -1109,7 +1294,6 @@ function placeReadingMark(mark: HTMLElement, onlyIfCovered = false) {
 export {
   watchPinPlacement,
   PINS_APPLIED_SEQ,
-  cardNeighbour,
   drawPins,
   focusCard,
   currentSection,
@@ -1122,6 +1306,7 @@ export {
   visitPin,
   openCardPreview,
   jumpToCard,
+  loadPeople,
   loadPins,
   loadPinsNow,
   loadServerPins,

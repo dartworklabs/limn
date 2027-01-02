@@ -17,12 +17,13 @@ the browser to the pages' edge, under the sheet, where its focus and description
 as seen - the topmost element at its centre, a press area drawn past its element's box aside (the status line's and the
 bar's reach 44px over the pages) - forwards and backwards, with the status line up, zoomed in, the sheet at its three heights
 and dragged to the top; and a focused badge a cover comes over loses its description and keeps the focus, or is brought out
-again when the cover is the sheet a key opened.
+again when the cover is the sheet a key opened. On a page zoomed wider than the view, a badge off its side is judged and
+brought in where the sideways scroll puts it, clear of what covers those columns (in Safari's engine too).
 """
 
 from helpers import add_pin
 from helpers_access import ALICE, actor
-from helpers_browser import BrowserBase, settle, touch_line
+from helpers_browser import BrowserBase, settle, touch_line, until
 
 TABLET = {"viewport": {"width": 768, "height": 1024}, "is_mobile": True, "has_touch": True, "device_scale_factor": 2}
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
@@ -72,6 +73,7 @@ REACHABLE = """() => {const L = document.querySelector('#left'), v = L.getBoundi
     const lo = Math.max(r.bottom + L.scrollTop - floor, 0), hi = Math.min(r.top + L.scrollTop - top, max);
     return lo <= hi + 0.5;});}"""
 # Whether the description box is showing.
+TIP_SEEN = "async () => (await (%s)())?.tip" % SEEN
 TIP_UP = "!document.querySelector('#tip').hidden"
 PHONE_390 = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True, "device_scale_factor": 3}
 
@@ -178,9 +180,11 @@ class CoveredMarks(BrowserBase):
 
     def test_the_pass_stays_cheap_with_three_hundred_badges(self):
         """300 badges on two pages, about half of them on screen around the open tablet sheet: a pass, run as a scroll
-        runs it, takes at most 4 ms in the median of 40 (a hit test per badge took 15 ms in Chromium, the box comparison
-        0.2). The badges are copies of one real pin's mark spread over the pages - the pass reads only their boxes - so
-        the fixture does not save 300 pins."""
+        runs it, takes at most a fifth of the time that a hit test for each badge takes after the same scroll, on this
+        machine at this moment, in the medians of ten rounds of each run in turn. A round is eight scrolls with what
+        follows each: Firefox's clock counts whole milliseconds, more than one pass takes. The badges are copies of one
+        real pin's mark spread over the pages - the pass reads only their boxes - so the fixture does not save 300
+        pins."""
         self.pins((0.5,))
         page = self.open(1, **TABLET)
         page.tap("#btn-side")
@@ -191,20 +195,24 @@ class CoveredMarks(BrowserBase):
               for (let i = 0; i < 299; i++) {const c = m.cloneNode(true); c.style.left = (5 + rnd() * 75) + '%';
                 c.style.top = (2 + rnd() * 93) + '%'; c.querySelector('button').dataset.id = String(1000 + i);
                 pages[i % 2].append(c);}
-              const L = document.querySelector('#left'), runs = [];
-              for (let k = 0; k < 40; k++) {L.scrollTop += k % 2 ? -7 : 7; const t = performance.now(); markCoverSkip();
-                runs.push(performance.now() - t);}
+              const L = document.querySelector('#left'), runs = [], hits = [];
+              const hitEach = () => {for (const b of document.querySelectorAll('.mark button.mark-jump')) {
+                const r = b.getBoundingClientRect(); document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);}};
+              for (let k = 0; k < 20; k++) {const t = performance.now();
+                for (let n = 0; n < 8; n++) {L.scrollTop += n % 2 ? -7 : 7; k % 2 ? hitEach() : markCoverSkip();}
+                (k % 2 ? hits : runs).push(performance.now() - t);}
+              const median = list => list.sort((a, b) => a - b)[5];
               const on = [...document.querySelectorAll('.mark button.mark-jump')].filter(b => {const r = b.getBoundingClientRect();
                 return r.top >= 0 && r.bottom <= innerHeight;}).length;
-              return {n: document.querySelectorAll('.mark button.mark-jump').length, on, median: runs.sort((a, b) => a - b)[20]};}"""
+              return {n: document.querySelectorAll('.mark button.mark-jump').length, on, median: median(runs), hits: median(hits)};}"""
         )
         self.assertEqual(took["n"], 300)
         self.assertGreaterEqual(took["on"], 100, took)
-        self.assertLessEqual(took["median"], 4.0, took)
+        self.assertLessEqual(took["median"], took["hits"] / 5, took)
 
 
-class CoveredMarksSeen(BrowserBase):
-    """In Chromium: every badge a Tab walk rests on is seen, whatever covers the pages' edges."""
+class SixtyBadges(BrowserBase):
+    """Pages with badges at every height, and the walks over them."""
 
     def setUp(self):
         """Sixty open pins, three across and ten down each of the two pages, so badges stand at every height: under the
@@ -276,10 +284,11 @@ class CoveredMarksSeen(BrowserBase):
         self.assertEqual([m for m in met if not m["seen"]], [])
         self.assertGreaterEqual(len({m["id"] for m in met}), least, met)
 
-    def tab_onto_the_line(self, page):
+    def tab_onto_the_line(self, page, off_side=False):
         """With the pages at their top, take the first badge of the left column standing below the status line and scroll
-        the pages down until its centre is on the line's; put the focus on the badge before it without a scroll and press
-        Tab: that badge's pin id, and the badge Tab rests on, as SEEN reads it, else None."""
+        the pages down until its centre is on the line's (off_side: and to their right end, which takes that column out of
+        the view); put the focus on the badge before it without a scroll and press Tab: that badge's pin id, and the badge
+        Tab rests on, as SEEN reads it, else None."""
         page.evaluate("document.querySelector('#left').scrollTop = 0")
         settle(page)
         k = page.evaluate(
@@ -294,6 +303,14 @@ class CoveredMarksSeen(BrowserBase):
             "id => document.querySelector('.mark button.mark-jump[data-id=\"' + id + '\"]').focus({preventScroll: true})",
             self.ids[k - 1],
         )
+        if off_side:
+            page.evaluate("document.querySelector('#left').scrollLeft = 1e6")
+            settle(page)
+            right = page.evaluate(
+                "id => document.querySelector('.mark button.mark-jump[data-id=\"' + id + '\"]').getBoundingClientRect().right",
+                self.ids[k],
+            )
+            self.assertLess(right, 0)
         page.keyboard.press("Tab")
         return self.ids[k], page.evaluate(SEEN)
 
@@ -302,6 +319,35 @@ class CoveredMarksSeen(BrowserBase):
         for _ in range(steps):
             page.evaluate("document.querySelector('[data-act=zoom-in]').click()")
             settle(page)
+
+
+class BadgeOffTheSide(SixtyBadges):
+    """In Chromium: Tab onto a badge that stands off the pages' side."""
+
+    def test_tab_brings_a_badge_from_the_pages_side_to_above_the_line(self):
+        """The phone (320 x 720) zoomed in until the page is wider than the view, scrolled to its right end: Tab onto a
+        badge off the left side at the height of the status line on the closed sheet brings it in clear of the line. Off
+        the side it has no cover in its columns, and the browser alone scrolled it sideways to under the line."""
+        page = self.open_device(touch(320, 720))
+        self.zoom_in(page)
+        bid, s = self.tab_onto_the_line(page, off_side=True)
+        self.assertEqual((s["id"], s["seen"], s["clear"]), (bid, True, True), s)
+
+
+class BadgeOffTheSideFirefox(BadgeOffTheSide):
+    """The same Tab in Firefox."""
+
+    BROWSER_ENGINE = "firefox"
+
+
+class BadgeOffTheSideWebKit(BadgeOffTheSide):
+    """The same Tab in Safari's engine, whose own scroll left the badge under the line."""
+
+    BROWSER_ENGINE = "webkit"
+
+
+class CoveredMarksSeen(SixtyBadges):
+    """In Chromium: every badge a Tab walk rests on is seen, whatever covers the pages' edges."""
 
     def test_every_badge_tab_rests_on_is_seen_with_the_status_line_up(self):
         """With the status line up - the first visit's line on the tablet's closed sheet - and zoomed in: on the tablet
@@ -345,7 +391,7 @@ class CoveredMarksSeen(BrowserBase):
                 below = self.walk_to(
                     page, lambda m: m["id"] > self.ids[29]
                 )  # page 2's first: out of view below the sheet
-                page.wait_for_timeout(450)  # the description's 300 ms
+                until(page, TIP_SEEN)  # after its 300 ms
                 s = page.evaluate(SEEN)
                 self.assertEqual(s["id"], below["id"])
                 self.assertTrue(s["seen"] and s["tip"], s)
@@ -479,8 +525,7 @@ class CoveredMarksSeen(BrowserBase):
         settle(page)
         self.from_start(page)
         s = self.walk_to(page, lambda m: m["id"] > self.ids[29])  # page 2's first, the pages scrolled down to it
-        page.wait_for_timeout(450)
-        self.assertTrue(page.evaluate(SEEN)["tip"])
+        until(page, TIP_SEEN)
         sheet = page.evaluate("document.querySelector('#right').getBoundingClientRect().top")
         page.evaluate("d => {document.querySelector('#left').scrollTop -= d}", sheet + 60 - s["y"])
         settle(page)
@@ -535,8 +580,7 @@ class CoveredMarksSeen(BrowserBase):
         settle(page)
         self.from_start(page)
         s = self.walk_to(page, lambda m: m["y"] > 200)
-        page.wait_for_timeout(450)
-        self.assertTrue(page.evaluate(SEEN)["tip"])
+        until(page, TIP_SEEN)
         page.evaluate("setSheetFraction(1)")
         settle(page)
         page.wait_for_timeout(450)
@@ -553,8 +597,7 @@ class CoveredMarksSeen(BrowserBase):
         bid = self.ids[5]  # page 1, the right column
         box = page.locator('.mark button.mark-jump[data-id="%d"]' % bid).bounding_box()
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-        page.wait_for_timeout(450)
-        self.assertTrue(page.evaluate(TIP_UP))
+        page.wait_for_function(TIP_UP)
         page.evaluate("setSide(true)")
         settle(page)
         self.assertEqual(

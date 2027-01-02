@@ -1,4 +1,5 @@
 /** Resolve manuscript-relative references and classify the actions allowed for images and links. */
+import { at } from '../platform/base.ts';
 import { linkHref } from './rules-links.ts';
 
 // ---------------- Relative references: the manuscript tree (ADR-0030)
@@ -55,7 +56,7 @@ function isImagePath(path: string) {
 // The address an image of the tree loads from: this origin's read-only GET /api/asset, built here from the checked path
 // and never from the document's text. Pure.
 function assetUrl(doc: string | null, path: string) {
-  return '/api/asset?doc=' + encodeURIComponent(String(doc || '')) + '&path=' + encodeURIComponent(path);
+  return at('/api/asset?doc=' + encodeURIComponent(String(doc || '')) + '&path=' + encodeURIComponent(path));
 }
 // What an image's source loads (pure, base as treePath's): {path} for a file of the tree with an image suffix, or {why}
 // - 'remote' (http(s) or '//host': the third party would learn who opened the document, and when, from where), 'data'
@@ -108,5 +109,21 @@ function linkAction(
   if (isImagePath(reference.path)) return { open: 'asset', href: reference.path };
   return { open: null, href: plain.href, why: 'unregistered' };
 }
+// A link's or an image's address as a tip shows it (pure): a relative path in the letters it is written in, not in the
+// percent codes markdown-it puts them in. Only the codes of letters and of the printed characters markdown-it writes so (a
+// space, quotes, brackets, '\', '^', '|') are read: any other ('%23', '%25' or '%0A' in a file's name, a character that
+// hides or reorders text) stays, and an address with a scheme or a host is shown as it is asked.
+function shownAddress(raw: string) {
+  if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(raw.trim())) return raw;
+  return raw
+    .replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
+      try {
+        return decodeURIComponent(codes).replace(/[\p{C}\p{Z}]/gu, encodeURIComponent);
+      } catch (error) {
+        return codes;
+      }
+    })
+    .replace(/%(?:2[02]|3[CE]|5[B-E]|60|7[B-D])/gi, decodeURIComponent);
+}
 
-export { linkAction, assetUrl, imageSource };
+export { linkAction, assetUrl, imageSource, shownAddress };

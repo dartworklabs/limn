@@ -8,6 +8,9 @@ Run: uv run pytest -q src/limn/security/tests/test_audit.py
 """
 
 import ast
+import contextlib
+import errno
+import io
 import json
 import os
 import pwd
@@ -19,6 +22,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from limn.collaboration.events import EVENTS_KEEP
 from limn.security import access, audit
@@ -50,8 +54,49 @@ class ModuleBoundary(unittest.TestCase):
         self.assertFalse(names & {"C", "now_str", "who", "LOCAL_ACTOR", "PIN_LOCK"})
 
 
+@contextlib.contextmanager
+def room_for(size: int):
+    """A disk that takes `size` more bytes of what the audit module writes: a short write, then the error of a full disk.
+    A file size limit of the process would do the same on Linux, but macOS does not hold an appending write to it."""
+    left, real = [size], os.write
+
+    def write(fd: int, data: memoryview) -> int:
+        """Write what still fits; nothing fitting is the error."""
+        if not left[0]:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        written = real(fd, data[: left[0]])
+        left[0] -= written
+        return written
+
+    with mock.patch.object(audit.os, "write", write):
+        yield
+
+
 class Append(unittest.TestCase):
     """append_audit(state, entry) with no server loaded."""
+
+    def test_an_entry_cut_short_does_not_take_the_next_one_with_it(self):
+        """A disk that fills in the middle of an entry leaves part of a line. That part stays - earlier bytes are never
+        rewritten - and the next entry starts on a line of its own, so it can be read."""
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            log = state / audit.AUDIT_FILE
+            first = audit.audit_entry("cleared", {"login": "u"}, "http", {"n": 1}, 1.0)
+            last = audit.audit_entry("cleared", {"login": "u"}, "http", {"n": 3}, 3.0)
+            self.assertTrue(audit.append_audit(state, first))
+            whole = log.stat().st_size
+            said = io.StringIO()
+            with room_for(20), contextlib.redirect_stderr(said):
+                self.assertFalse(
+                    audit.append_audit(state, audit.audit_entry("cleared", {"login": "u"}, "http", {"n": 2}, 2.0))
+                )
+            self.assertIn("failed to write", said.getvalue())
+            torn = log.read_bytes()
+            self.assertEqual(len(torn), whole + 20)
+            self.assertTrue(audit.append_audit(state, last))
+            self.assertTrue(log.read_bytes().startswith(torn))
+            lines = log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual((json.loads(lines[0]), json.loads(lines[-1])), (first, last))
 
     def test_appends_one_line_per_entry_in_order(self):
         """Two entries are two lines, in the order written, each the entry's JSON."""

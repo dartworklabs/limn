@@ -203,7 +203,8 @@ interface RevisionOverlay {
   prev_pages: PageImage[];
 }
 
-// One LaTeX error of a build: the manuscript line when the log names one.
+// One error of a build: the line of the manuscript to change, null when it is not known. msg begins with "<file>: " when
+// the line is another file's than the main one.
 interface LatexError {
   line: number | null;
   msg: string;
@@ -456,6 +457,10 @@ interface Meta {
   docs?: DocEntry[];
   src_sig?: string;
 }
+
+// The same answer to a request with nopages=1, which is what the polls ask (documents/flow-polling.ts): the page list is
+// the one they have until pages_build changes.
+type PolledMeta = Omit<Meta, 'pages'>;
 
 // An event of the light poll addressed to the identity asking (GET /api/meta?light=1&ev=<seq>,
 // limn/collaboration/events.py make_event, EventLog.emit and events_since): its type is one of the notified ones, to
@@ -780,7 +785,9 @@ interface PinPurged {
 }
 
 // GET /api/revisions: the document's manuscript commits, newest first, or available false when it has no history
-// (reason too_many_files with the limit when it has too many history files); a page of them (?before=, ?limit=) says
+// (reason too_many_files with the limit when it has too many history files) or git did not list it (reason
+// repository_unreadable, history_unreadable, history_not_fetched or history_timeout); shallow when the list ends where
+// the clone was cut off (--depth); a page of them (?before=, ?limit=) says
 // whether more follow, and a figure document adds its two builds (overlay).
 interface RevisionsAnswer {
   images_limited?: boolean;
@@ -789,6 +796,7 @@ interface RevisionsAnswer {
   more?: boolean;
   reason?: string;
   limit?: number;
+  shallow?: true;
   overlay?: RevisionOverlay;
 }
 
@@ -825,12 +833,28 @@ interface RangeFile {
   del: number | null;
 }
 
+// Why one version of a HWP or Word document has no paragraphs to compare, with the two sizes of a file past the limit.
+interface UnreadSide {
+  reason: string;
+  bytes?: number;
+  limit?: number;
+}
+// The versions that could not be read, each named only when it is one of them.
+interface UnreadSides {
+  old?: UnreadSide;
+  new?: UnreadSide;
+}
+
 // GET /api/revision-diff: a commit's unified diff and whether it was cut; with ?pin= the pin's scope; with ?base= the
-// range's old side, the merge base when that was used, how many commits the range holds and which, and its files.
+// range's old side, the merge base when that was used, how many commits the range holds and which, and its files. A HWP
+// or Word document whose diff is empty says why: only what its paragraphs do not hold changed (format_only), or the
+// versions that could not be read (unread).
 interface RevisionDiff {
   id: string;
   diff: string;
   truncated: boolean;
+  format_only?: boolean;
+  unread?: UnreadSides;
   scope?: RevisionPinScope | RevisionCommitScope;
   base?: string;
   merge_base?: string;

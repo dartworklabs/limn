@@ -18,18 +18,16 @@ description: Every conversation must use this skill before handling the first re
 3. If `sync` first linked `skm-refresh` this turn, use it after restart.
    A readable link does not make a skill available in the current session.
 
-## Tell the user what needs a decision
+## Tell the user what changed
 
-Use a successful refresh result for current project offers. Ask once per offer,
-even if `sync` also showed it. Do not revive offers missing from that result.
+`sync` and `skm-refresh` move retired skills to their replacements by themselves.
+Never ask whether to migrate. After a successful refresh, follow its instructions
+for reporting and committing moves.
 
-If refresh is unavailable or failed, relay each project offer actually printed by
-`sync` this turn, including the affected selection, replacement if shown, available
-choices and how to choose in `skm`. Mention any failure or hold and its reason.
-Never infer a key or take action from display text. Deferring, declining or keeping
-a selection does not authorize installing an archived bundle. Recheck current
-choices after restart. Leave decisions and announcement receipts to `skm` or
-`skm-refresh`. A project offer and a machine announcement have separate records.
+If refresh is unavailable or failed, relay once each move, wait or hold that `sync`
+printed this turn, with the affected skills, the replacement and any reason. A move
+that waits or is held keeps the old skills working. Do not edit the list or install
+an archived bundle to force it. Leave announcement receipts to `skm-refresh`.
 
 When links change, pass on skm's agent-specific restart notice. Otherwise skip
 the restart prompt. Continue unrelated work. Only wait for restart on work that
@@ -46,6 +44,10 @@ requires a newly linked skill.
   Do not repeat a pending question. Only after an explicit choice rerun the block
   with `SKM_BOOTSTRAP_ACTION=defer` to mute or `SKM_BOOTSTRAP_ACTION=resume` to resume.
   Local Git metadata stores the choice. Muted retries occur every six hours.
+- `failed reason=skm-not-found` means uv finished without leaving a runnable `skm`.
+  Report it without the access question.
+- If the block says skm is outside PATH, pass on the printed command. Do not change
+  the user's shell settings. Until then run `skm` by the printed path.
 - Report failures on each affected turn except as covered by `quiet`. For Git metadata,
   lock, local safety or sync errors, give the actual reason without the access question.
   Never request credentials or edit global agent configuration. Once available, use
@@ -77,13 +79,12 @@ local refresh link. Run it from the working directory without editing it.
 ```sh
 set -eu
 if [ "${SKM_NO_BASICS:-}" = 1 ]; then exit 0; fi
-git_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-project=$(pwd -P)
-while [ ! -f "$project/.agents/skills.toml" ] && [ "$project" != "$git_root" ]; do
-  project=$(dirname "$project")
+# Climb by the depth git reports. Git and the shell may spell the same path differently.
+up=$(git rev-parse --show-cdup 2>/dev/null) || exit 0
+while [ ! -f .agents/skills.toml ]; do
+  case "$up" in ../*) up=${up#../}; cd -P ..;; *) exit 0;; esac
 done
-[ -f "$project/.agents/skills.toml" ] || exit 0
-cd "$project"
+project=$(pwd -P)
 umask 077
 policy=$(git rev-parse --git-path .skm-bootstrap-policy)
 lock="$policy.install-lock"
@@ -96,9 +97,10 @@ policy_ref="refs/skm-bootstrap/policy-lock/$project_id"
 install_ref="refs/skm-bootstrap/install-lock/$project_id"
 lease=$(mktemp "$policy.lease.XXXXXX") || exit 1
 nonce=${lease##*/}
-birth=$(LC_ALL=C ps -p "$$" -o lstart=) || exit 1
-token=$(printf '%s\n%s\n%s\n%s\n' "$$" "$now" "$nonce" "$birth" | git hash-object -w --stdin) || exit 1
 rm "$lease"
+# A sandbox may refuse ps. An unknown start time never proves that an owner is dead.
+birth=$(LC_ALL=C ps -p "$$" -o lstart= 2>/dev/null || :)
+token=$(printf '%s\n%s\n%s\n%s\n' "$$" "$now" "$nonce" "$birth" | git hash-object -w --stdin) || exit 1
 zero=$(printf '%s' "$token" | tr '0123456789abcdef' '0000000000000000')
 policy_owned=0
 install_owned=0
@@ -125,7 +127,7 @@ acquire() {
       owner=$(git cat-file blob "$old" 2>/dev/null | sed -n '1p')
       owner_birth=$(git cat-file blob "$old" 2>/dev/null | sed -n '4p')
       current_birth=$(LC_ALL=C ps -p "$owner" -o lstart= 2>/dev/null || :)
-      if number "$owner" && [ "$owner" -gt 1 ] && kill -0 "$owner" 2>/dev/null && { [ -z "$owner_birth" ] || [ "$owner_birth" = "$current_birth" ]; }; then return 1; fi
+      if number "$owner" && [ "$owner" -gt 1 ] && kill -0 "$owner" 2>/dev/null && { [ -z "$owner_birth" ] || [ -z "$current_birth" ] || [ "$owner_birth" = "$current_birth" ]; }; then return 1; fi
     fi
   else old=$zero
   fi
@@ -224,7 +226,14 @@ if [ -e "$lock" ] || [ -L "$lock" ]; then
   fi
   rmdir "$lock" || { printf 'skm bootstrap: installation lock has unknown files\n' >&2; exit 1; }
 fi
-if ! command -v skm >/dev/null 2>&1; then
+# uv may install into a folder that is not on PATH.
+find_skm() {
+  skm=
+  if command -v skm >/dev/null 2>&1; then return 0; fi
+  skm=$(uv tool dir --bin 2>/dev/null)/skm
+  [ -f "$skm" ] && [ -x "$skm" ]
+}
+if ! find_skm; then
   if ! command -v uv >/dev/null 2>&1; then
     printf 'skm bootstrap: uv is unavailable\n' >&2; exit 1
   fi
@@ -261,7 +270,15 @@ if ! command -v skm >/dev/null 2>&1; then
     printf 'skm bootstrap: status=failed reason=install-failed\n' >&2; exit 1
   fi
 fi
-SKM_BOOTSTRAP_AUTO=1 skm sync
+if ! find_skm; then
+  printf 'skm bootstrap: status=failed reason=skm-not-found\n' >&2; exit 1
+fi
+# A name the shell knows may be an alias, so call it by name.
+if [ -z "$skm" ]; then SKM_BOOTSTRAP_AUTO=1 skm sync
+else
+  SKM_BOOTSTRAP_AUTO=1 "$skm" sync
+  printf 'skm bootstrap: skm is outside PATH: %s; run "uv tool update-shell" and restart the terminal\n' "$skm"
+fi
 if [ ! -r .agents/skills/skm-refresh/SKILL.md ]; then
   printf 'skm bootstrap: skm-refresh is unavailable after sync\n' >&2; exit 1
 fi

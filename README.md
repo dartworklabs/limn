@@ -13,7 +13,7 @@
   <a href="https://github.com/dartworklabs/limn/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/dartworklabs/limn/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;labelColor=6b6a66"></a>
 </p>
 
-<p align="center">English | <a href="README.ko.md">한국어</a> | <a href="https://dartworklabs.github.io/limn/">User guide</a></p>
+<p align="center">English | <a href="README.ko.md">한국어</a> | <a href="https://dartworklabs.github.io/limn/guide.html">User guide</a></p>
 
 Select what needs fixing as you read and leave a note. **Limn** finds the source file and lines behind the passage
 and keeps them with your note as a **pin**, so a co-author or an AI agent edits exactly those lines.
@@ -23,7 +23,8 @@ and keeps them with your note as a **pin**, so a co-author or an AI agent edits 
   Leave your first pin in the browser. There is no Limn to install.
 - **[I want my manuscript reviewed](#install)**
 
-  Install Limn and open the manuscript, then share it with your co-authors.
+  Install Limn and open the manuscript, then share it with your co-authors. For several papers,
+  [serve them from one address](#serve-many-papers-from-one-address).
 - **[I want an AI agent to make the edits](#work-with-an-agent)**
 
   The agent reads the pins and edits the source. You check the result.
@@ -37,8 +38,9 @@ and keeps them with your note as a **pin**, so a co-author or an AI agent edits 
   </picture>
 </p>
 
-Limn opens LaTeX, Typst, Markdown, text and source files. It finds the lines behind a PDF through SyncTeX for LaTeX and
-layout spans for Typst. To look around before you install TeX, [open the sample](docs/README.md#try-limn-without-tex) with `limn demo`.
+Limn opens LaTeX, Typst, HWP, Word, Markdown, text and source files. It finds the lines behind a PDF through SyncTeX for
+LaTeX and layout spans for Typst. In HWP and Word documents pins point to paragraphs. To look around before you
+install TeX, [open the sample](docs/README.md#try-limn-without-tex) with `limn demo`.
 
 ## Install
 
@@ -48,7 +50,8 @@ Poppler. [Markdown and text files](docs/README.md#try-limn-without-tex) need nei
 
 Without TeX, [Docker](https://docs.docker.com/get-started/get-docker/) is enough: skip the TeX and Poppler steps below. When
 `limn serve` finds no `latexmk`, it runs TeX in a container. The first time it makes the image, which takes
-several minutes, longer on a slow connection, and about 1.3 GB of disk; later starts reuse it.
+several minutes, longer on a slow connection, and about 1.4 GB of disk; later starts reuse it.
+A PDF without its source opens the same way without Poppler; its image takes about 0.7 GB.
 
 ### macOS
 
@@ -72,10 +75,14 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 These packages build with `pdflatex`. If your manuscript uses another engine, install that too. Then open a new
 terminal so the shell finds `uv`.
 
+Ubuntu 20.04 and Debian 11 are the oldest systems Limn has been tried on, with their own Git 2.25, Poppler 0.86,
+latexmk 4.67 and TeX Live 2019. The packages of Fedora, Arch and Alpine are in the
+[operations chapter](docs/handbook/operations.md#요구-환경) (in Korean).
+
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.5.3
+uv tool install git+https://github.com/dartworklabs/limn@v0.9.2
 limn version
 ```
 
@@ -83,7 +90,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.5.3
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.2
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and
@@ -102,6 +109,9 @@ limn update
 
 The first command only shows what would change. To go back, run `limn update --ref v<previous version>`.
 
+If an update was cut off, for example by a lost connection, run `limn update` again. If the shell no longer finds `limn`,
+run `uv tool uninstall dartwork-limn` and install it again as above. Your pins and settings stay where they are.
+
 On Linux with systemd, the account that runs your instances can opt in to hourly checks with
 `limn auto-update enable`. Install a release that includes this command and restart the instances
 once first. Each running instance needs 15 idle minutes after startup, opening a document,
@@ -117,10 +127,11 @@ the operator can list one or more existing owners in a single command, for examp
 Either owner can approve an update that restarts the account’s running servers. Each command replaces the list.
 Use `limn auto-update deny-viewer` to revoke access for everyone.
 
-If a proxy shares a port number, run `limn update --ref v0.4.82` once before enabling the schedule.
-The updater checks each running version without an agent token.
-
 ## Run one server
+
+Not sure which file is the main one, or what is missing? In the manuscript folder, run `limn doctor`. It changes
+nothing. It finds the document, checks the tools and whether the document is open already, and prints the command to
+run next. For one file, run `limn doctor paper.pdf`.
 
 Open a terminal in an existing manuscript folder. Here `.` means that folder.
 Replace `main.tex` with the name of your top-level LaTeX file.
@@ -134,6 +145,8 @@ limn serve --manuscript . --main main.tex --port 18300 --auth local
 ```
 
 1. **Open the address.** Leave the terminal open. Open the URL next to `address` in your browser and wait for the PDF.
+   Use Safari 17.4 (iOS 17.4), Chrome or Edge 119, Firefox 122 or newer. In an older one, pages stay blurred and
+   search finds nothing.
 
    <img src="docs/assets/walkthrough/terminal.en.png" width="376" alt="The terminal after limn serve starts, with the URL next to address framed.">
 
@@ -159,6 +172,22 @@ This address opens only on your own computer. To let co-authors in, continue wit
 
 If the port is busy, omit `--port 18300` to pick a free one. [Troubleshoot startup or missing source lines](docs/README.md#troubleshooting).
 
+### Move or rename a manuscript
+
+Limn keeps pins outside the manuscript, in the folder on the `state` line, and names that folder after the
+manuscript's path. Open the moved manuscript with its old state folder, and every pin is back in its place.
+
+- **You renamed or moved the folder.** `limn serve` starts without pins and prints where they are. Stop it and
+  start it again with the `--state-dir` it names. `limn doctor` puts that option into its command.
+- **You keep the server running with `limn add`.** Write the new path after `MANUSCRIPT` in
+  `~/.config/limn/<name>.env`, then run `limn start <name>`.
+- **You changed computers.** Stop the server, copy the whole state folder to the new computer, and start with
+  `--state-dir` and the path of the copy. The manuscript may be at another path there.
+- **You cloned the repository again or made a worktree.** That is a second manuscript with pins of its own.
+
+Inside the manuscript, rename, split and join files as you like: pins follow their text. When Limn cannot
+tell for certain where a text went, it marks the pin as lost instead of moving it to a guess.
+
 ### Review a Typst manuscript
 
 From a checkout of this version of Limn, install the server and its optional compiler together.
@@ -182,6 +211,31 @@ Vendor package sources locally and use relative imports. Generated content can m
 to its definition. The LaTeX comparison PDF is unavailable for Typst.
 See [build limits and deployment](docs/handbook/build-sync.md#typst-빌드).
 
+### Review a HWP or Word document
+
+`.hwp`, `.hwpx` and `.docx` files need neither Hancom Office nor Word. Limn draws them with free tools in
+[Docker](https://docs.docker.com/get-started/get-docker/). Make the image once; it takes some minutes and about 0.7 GB.
+
+```bash
+limn para setup
+limn serve --manuscript . --auth local --doc 'report=Report:report.hwp'
+```
+
+Drag over a sentence, a table cell or a text box. The pin points to its paragraph, and your agent edits that
+paragraph in the original file with `limn para`. The rest of the file stays as it was, and the last 20 versions are kept.
+Close the file in your word processor first. On a page header or footer, a displayed equation, an automatic number or
+the text in a picture, the pin points to that area of the page instead of a paragraph.
+
+```bash
+limn para show report.hwp 41-43
+limn para set report.hwp 41 --was 'The text now' --text 'The new text'
+```
+
+Lines and pages can break differently from Hancom Office or Word, whose fonts may not be distributed. Put the
+fonts your document uses in a `fonts` folder beside it. Table rows and columns, pictures, formatting and Word text boxes
+still need the word processor. Save an old `.doc` as `.docx` first. See
+[tools and limits](docs/handbook/build-sync.md#hwpword-문서).
+
 ## Review other documents
 
 To open a paper and response letter in separate tabs, stop the previous server and use one `--doc`
@@ -203,7 +257,7 @@ To compare two open documents, use [Side by side](docs/README.md#compare-documen
 | A nested paper that needs files from the project root | `--doc 'main=Manuscript:.::paper/main.tex'` keeps the root available during the build. |
 | Notes or code | `--doc 'notes=Notes:notes.md'` renders Markdown. `--doc 'code=Code:plot.py'` shows the original lines. Pins point into those files. |
 | A PDF without its source | `--doc 'review=Review:review.pdf'` opens a view-only tab. |
-| Figures drawn by code | Open the PDF and its element map with `--doc 'fig=Figures:figures.limnmap.json'`. Your figure repository writes both. Pins point to the lines that drew the element when Limn can find them. Otherwise they mark the selected area. To redraw the figures from Limn, add `--doc-build 'fig=make_figures.sh'`, naming an executable in the manuscript folder. |
+| Figures drawn by code | Open the PDF and its element map with `--doc 'fig=Figures:figures.limnmap.json'`. Your figure repository writes both; [this guide](skills/limn/references/figure-map.md) has the code to start from. Pins point to the lines that drew the element when Limn can find them. Otherwise they mark the selected area. To redraw the figures from Limn, add `--doc-build 'fig=make_figures.sh'`, naming an executable in the manuscript folder. |
 
 ### Offer verdicts
 
@@ -305,7 +359,7 @@ mkdir -p "$base" &&
 
 **Without `--allow`, everyone on your tailnet who can reach this computer can collaborate.**
 `--allow` admits only the listed logins. `--members-only` admits the people `limn member list` shows:
-those you added with `limn member add`, and anyone who opened the review while it had neither option.
+those you added with `limn member add`, and anyone who left a pin or a reply while it had neither option.
 With both options, a person on either list can join. Each person has a role:
 
 | Role | What they can do |
@@ -331,6 +385,12 @@ unless you start the server with `--no-agent-loopback`. Agents can't confirm a r
 
 **Behind an authenticating reverse proxy**, use `--auth trusted-proxy` and specify `--trusted-proxies`.
 This is the only mode that may bind outside loopback.
+
+Limn believes whoever the proxy names, so check three things first. The proxy must write the header given
+with `--proxy-user-header` itself on every request, also when the visitor sent one, and the one given with
+`--proxy-email-header` if you use it. So must it write the one given with `--proxy-name-header`: if it doesn't, give both options the same header, or visitors choose the name
+others see. And nothing else may reach the server: no `tailscale serve`, no second proxy, and no other
+account on the computer, since every request from a trusted address can name anyone.
 
 ## Keep a server running
 
@@ -378,6 +438,48 @@ pulls merged changes from the upstream branch before each rebuild. Automatic pul
 `main` tracking `*/main`. A manual rebuild tries to pull from the current branch's upstream even on
 other branches.
 
+## Serve many papers from one address
+
+A **home** is one server for all the papers of a lab. You set it up once. After that people open one address, add a
+paper in the browser, choose one and review it, and their agents work at the same address. Each paper keeps its own
+pins. It needs [Docker](https://docs.docker.com/get-started/get-docker/), since a home builds papers only in containers,
+and keeps one list of people. They see every paper, except those you open to chosen people only.
+
+```bash
+limn home init papers --owner alice@example.com
+limn home github add example
+limn url papers
+```
+
+1. `init` puts you on the list as the owner, and starts the server as a user service that restarts after a failure.
+   Use your own Tailscale login. On a computer of your own, add `--auth local` and nobody else can open it.
+2. `github add` asks for a [fine-grained token](https://github.com/settings/personal-access-tokens/new) of that user or
+   organization with read access to **Contents** and **Metadata**, and asks before it keeps one, showing the
+   repositories it opens. Editors can connect every one of them, so choose the repositories when you make the token.
+3. Open the address, choose **Add paper**, then a repository and its main file. Limn fetches it, makes the PDF and
+   looks for new commits every minute. Code and manuscript may be in one repository.
+4. Let people in under **People**, or with `limn member add papers bob@example.com --role editor`. To show a paper to some
+   of them only, open its **···** menu and choose **Who can see it**. Nobody else finds it in the list. A group saves you
+   from choosing the same people again.
+
+| Task | Command |
+| --- | --- |
+| Bring an instance in with its pins | `limn home import paper2`. Its old address keeps working until `limn home settle paper2` |
+| Offer manuscripts that are folders of this machine to the owners | `limn home roots add /srv/papers` |
+| See the papers, take one off the list | `limn home papers`, `limn home remove <paper>`. Pins are kept |
+| List a Limn that runs elsewhere | `limn home link add https://limn.example.ts.net:18015/ --title "Heat pump review"`. Its paper and pins stay there |
+| Keep backups on another disk | `limn home backup --to /mnt/backup`. One is made every day and kept for 14 days |
+| Put pins back | `limn home restore <file>` |
+| Start, stop, update | `limn start papers`, `limn stop papers`, `limn update` |
+
+To connect an agent, choose **Connect agent** on the page of the home and run the command it shows on the computer where
+the agent works. It keeps a token there and asks whether your agents get the skill in every folder or only in this
+project. The skill follows the version of the home by itself. With `--mcp` the command also prints how to register the
+[MCP](https://modelcontextprotocol.io) server. On Linux without systemd run `limn home run`. On macOS a home runs with
+`--auth local`, on a computer that only you log in to, or behind your own login page (`--auth trusted-proxy`).
+
+The handbook has [everything about homes](docs/handbook/home.md) (in Korean).
+
 ## Work with an agent
 
 An AI coding agent such as Claude Code or Codex can process pins. It reads them, edits and commits
@@ -385,8 +487,8 @@ the source, and closes each pin with a note for a person to check.
 
 <img src="docs/assets/walkthrough/review.en.png" width="322" alt="A pin the agent closed: its reply and commit, the sentence before and after, and the Changes, Reply and Confirm buttons.">
 
-1. **Install the Limn skill.** The skill tells the agent how to read and close pins. For Claude Code,
-   run:
+1. **Install the Limn skill.** The skill tells the agent how to read and close pins. `limn connect` has done this for a
+   home. For an instance and Claude Code, run:
 
    ```bash
    limn skill --install ~/.claude/skills/limn
@@ -428,10 +530,10 @@ the branch the folder tracks and run the server with `--git-pull`, which fast-fo
 
 ## Documentation
 
-- The [user guide](https://dartworklabs.github.io/limn/) ([Markdown source](docs/README.md)) and the
+- The [user guide](https://dartworklabs.github.io/limn/guide.html) ([Markdown source](docs/README.md)) and the
   [agent skill](skills/limn/SKILL.md)
 - To read the HTML guide locally, run `uv run --locked tools/build_docs.py` from the repository root
-  and open `build/docs/index.html` in your browser.
+  and open `build/docs/guide.html` in your browser.
 - [Security](SECURITY.md), [contributing](CONTRIBUTING.md) and [release notes](CHANGELOG.md)
 - Run `limn serve --help` for options including `--state-dir`, `--ui-lang` and `--max-connections`.
 - In Korean, the [System Handbook](docs/handbook/index.md) covers [server options](docs/handbook/operations.md#실행-인자),

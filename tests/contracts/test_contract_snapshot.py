@@ -26,7 +26,7 @@ from pathlib import Path
 from unittest import mock
 
 from limn.administration import serve_documents
-from limn.builds import built_source, engine as build_engine
+from limn.builds import built_source, page_publication_service
 from limn.documents.verdicts import verdicts_path
 from limn.pins.listing import markdown as listing_markdown
 from limn.pins.location import source as pick_source
@@ -96,7 +96,7 @@ class SnapshotBase(AccessBase):
             mock.patch("time.strftime", frozen_strftime),
             mock.patch.object(ps, "datetime", FrozenDateTime),
             mock.patch.object(listing_markdown, "datetime", FrozenDateTime),
-            mock.patch.object(build_engine, "datetime", FrozenDateTime),
+            mock.patch.object(page_publication_service, "datetime", FrozenDateTime),
             mock.patch.object(limn_people, "datetime", FrozenDateTime),
         ):
             patcher.start()
@@ -618,7 +618,7 @@ class MarkdownContractSnapshot(SnapshotBase):
 
 TEXT_SNAPSHOT = Path(__file__).resolve().parents[2] / "tests" / "data" / "contract_snapshot_text.json"
 # A text document of the flow: a Python script with a function (an indented block), a form feed between its two parts (a
-# line end that is not LF, which /api/source counts) and a closing line.
+# character of its line, as for every editor and git) and a closing line.
 PLOT_PY = (
     "import numpy as np\n"  # 1
     "\n"  # 2
@@ -626,9 +626,9 @@ PLOT_PY = (
     "    for row in data:\n"  # 4
     "        ax.plot(row)\n"  # 5
     "    return ax\n"  # 6
-    "\x0c\n"  # 7 (the form feed ends line 7; line 8 is empty)
-    "def save(fig):\n"  # 9
-    '    fig.savefig("p.pdf")\n'  # 10
+    "\x0c\n"  # 7
+    "def save(fig):\n"  # 8
+    '    fig.savefig("p.pdf")\n'  # 9
 )
 
 
@@ -687,7 +687,7 @@ class TextContractSnapshot(SnapshotBase):
             "text: person pins a paragraph",
             "POST",
             "/api/pin",
-            {"doc": "py", "file": py, "lo": 9, "hi": 10, "scope": "para", "kind": "paragraph", "note": "저장 형식"},
+            {"doc": "py", "file": py, "lo": 8, "hi": 9, "scope": "para", "kind": "paragraph", "note": "저장 형식"},
             BOB,
         )["id"]
         d = self.step(
@@ -697,8 +697,8 @@ class TextContractSnapshot(SnapshotBase):
             {
                 "doc": "py",
                 "file": py,
-                "lo": 10,
-                "hi": 10,
+                "lo": 9,
+                "hi": 9,
                 "note": "",
                 "suggest": {"base": '    fig.savefig("p.pdf")', "text": '    fig.savefig("p\u202e.pdf")'},
             },

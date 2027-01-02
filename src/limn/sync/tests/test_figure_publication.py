@@ -4,7 +4,9 @@ import dataclasses
 import json
 from pathlib import Path
 
-from limn.builds.artifacts import FIGMAP_NAME, BuildOk, cur_pages
+from limn.builds.document_store import cur_pages
+from limn.builds.published_maps import FIGMAP_NAME
+from limn.builds.values import BuildOk
 
 from helpers import Base, minimal_pdf, ps, set_config
 from helpers_figure import FigureRepo, fake_poppler, make_figure_set_docs
