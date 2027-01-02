@@ -15,7 +15,7 @@ from functools import lru_cache
 from itertools import pairwise
 from math import isfinite
 from pathlib import Path
-from typing import TypeAlias, TypeVar
+from typing import NamedTuple, TypeAlias, TypeVar
 
 from limn.pins.location.mark_boxes import (
     ENV_BOX_LIMIT,
@@ -327,7 +327,21 @@ def by_synctex(
     return synctex_range([hit for at in samples if (hit := answers[at])])
 
 
-ROW_ASKED = 4  # the words of a row asked whether the line a page was put out at printed it (_printed_at)
+ROW_ASKED = 4  # the words of a row asked whether the line a page was put out at printed it (_words_named)
+WORDS_ASKED = 8  # the words of a box asked for its line where its points name none but that one (_line_of_words)
+# How far above and below the boxes TeX set a word's middle may be and still count as in one (_rows_printed), in points.
+# The box pdftotext gives a word is as tall as its font, a little taller than the one TeX gives the letters.
+BOX_SLACK = 2.0
+
+
+class BoxLine(NamedTuple):
+    """The lines SyncTeX gives for a box, None when it names none the box prints, and whether what it printed there tells
+    them from the next page's. passed is the line that put the page out, where the box's points name it and it printed
+    nothing there."""
+
+    hit: tuple[str, int, int] | None
+    sure: bool
+    passed: tuple[str, int] | None = None
 
 
 def beside_blank(
@@ -336,40 +350,115 @@ def beside_blank(
     chosen: tuple[str, int, int],
     answers: PointAnswers,
     held: Callable[[], Sequence["PageWord"]],
-) -> tuple[str, int, int]:
-    """chosen, by_synctex's candidate for a box, or the one of its other points when chosen's file is only that of the
-    line the page was put out at.
+    printed: Callable[[], Sequence["PageWord"]],
+    page_h: float,
+) -> BoxLine:
+    """chosen, by_synctex's candidate for a box, or what the rest of the box names when only the line the page was put out
+    at speaks for chosen: no line when nothing in the box names another and that one prints nothing there.
 
-    SyncTeX names the page's blank places by that line (named_lines), and it may be in another file, read on the page
-    after this one: the space between a formula and its number then counts for that file, and outnumbers the
-    formula's own points in its box. So when the points name more than one file, SyncTeX is asked for the line at the
-    page's corner, and when that line is in chosen's file the file is chosen again without the points it names. The
-    other file is answered only when neither the highest nor the lowest row of the words the box holds (held, as
-    held_words reads them) is printed by that line (_printed_at): a paragraph that goes on on the next page, a display
-    broken over two and LuaTeX's text are. A box that holds no word, one on a picture, keeps chosen."""
-    if len({hit[0] for hit in answers.values() if hit is not None}) < 2:
-        return chosen
-    blank = synctex_edit(pdf, page, 0.0, 0.0)
+    SyncTeX names the page's blank places by that line (named_lines), which is read after what the page prints: a
+    formula of the next page, often of another file. The space between a formula and its number then counts for that
+    line, outnumbers the formula's own points in its box, and may hold all of them. So SyncTeX is asked for the line at
+    the page's corner, and when that line is in chosen's file the box is chosen for again without the points it names;
+    where those are all of them, by the box's words (_line_of_words). Those points are no answers any more (None in
+    answers), so nothing asked later takes the line for what the box is on (passed says which it was). chosen stands when
+    the line printed the highest or the lowest row of the words the box holds (held, as held_words reads them, of
+    printed, the page's; _rows_printed, page_h being the height of the page as SyncTeX has it): a paragraph that goes on
+    on the next page, a display broken over two, a page of another PDF and LuaTeX's text are. It is not sure when one
+    word in each such row tells so and some point names another line: LuaTeX gives that line to a letter of another
+    display too.
+
+    chosen stands as well, with nothing asked, for a box of one point and for lines of the one file its points name that
+    are more than that line; and for a box that holds no word, one on a picture."""
+    hits = [hit for hit in answers.values() if hit is not None]
+    if len(answers) < 2 or (chosen[1] != chosen[2] and len({name for name, _ in hits}) < 2):
+        return BoxLine(chosen, True)
+    words = held()
+    blank = synctex_edit(pdf, page, 0.0, 0.0) if words else None
     if blank is None or blank[0] != chosen[0]:
-        return chosen
-    other = synctex_range([hit for hit in answers.values() if hit is not None and hit != blank])
-    if other is None or other[0] == chosen[0]:
-        return chosen
-    edges = _edge_words(held())
-    if not edges:
-        return chosen
-    rows = (_level(edges, word) for word in _highest_and_lowest(edges))
-    return chosen if any(_printed_at(pdf, page, row, blank) for row in rows) else other
+        return BoxLine(chosen, True)
+    other = synctex_range([hit for hit in hits if hit != blank])
+    if other is not None and other[0] == chosen[0] and chosen[1:] != (blank[1], blank[1]):
+        return BoxLine(chosen, True)
+    telling = _rows_printed(pdf, page, words, printed(), blank, page_h)
+    if telling:
+        return BoxLine(chosen, other is None or max(telling) > 1)
+    answers.update({at: None for at, hit in answers.items() if hit == blank})
+    return BoxLine(other or _line_of_words(pdf, page, words, blank), True, blank)
 
 
-def _printed_at(pdf: Path, page: int, row: Sequence["PageWord"], line: tuple[str, int]) -> bool:
-    """Whether line printed the words of a row, as far as SyncTeX tells: it names no other line for any of them. One word
-    does not tell: SyncTeX names the blank before a row of an `aligned` for the row's first letter, and the row itself
-    for its other words. At most ROW_ASKED are asked, spread from the first to the last."""
-    words = sorted(row, key=lambda w: w.left)
-    if len(words) > ROW_ASKED:
-        words = [words[round(i * (len(words) - 1) / (ROW_ASKED - 1))] for i in range(ROW_ASKED)]
-    return all(hit is None or hit == line for _, hit in each(lambda word: _at_middle(pdf, page, word), words))
+def _rows_printed(
+    pdf: Path,
+    page: int,
+    words: Sequence["PageWord"],
+    printed: Sequence["PageWord"],
+    line: tuple[str, int],
+    page_h: float,
+) -> list[int]:
+    """How many words tell that line printed them, for the highest and for the lowest row of the words of a box (words, one
+    or more, of printed, the page's) that it did print: SyncTeX names it for the words and no other line (_words_named).
+
+    Two words tell, and a longer word alone in its row does. A page of another PDF has no more than that to say so, as its
+    text leaves no box of its own. One letter does not: SyncTeX names the nearest line for a blank place, and the blank
+    before a row of an `aligned` for a letter alone in it. Nor does a number, which may be the page's. Either is asked with
+    the longer word printed nearest to it in its row, and tells by itself only from within a box that the line set on the
+    page (synctex_view). A line that prints on the next page has on this one no more than its head and its foot, boxes
+    without a width or a height, and where the page has two columns the bodies of the page and of each, which hold every
+    row (line_boxes)."""
+    edges = _edge_words(words)
+    rows = dict.fromkeys(tuple(_level(edges, word)) for word in _highest_and_lowest(edges))
+    named = {row: _words_named(pdf, page, row, line) for row in rows}
+    for row in rows:
+        beside = _nearest_level(printed, row[0]) if named[row] == len(row) == 1 else None
+        if beside is not None and _at_middle(pdf, page, beside)[1] == line:
+            named[row] = 2
+    unsure = [row for row in rows if named[row] == 1 and all(len(w.text) < 2 or w.text.isdigit() for w in row)]
+    if unsure:
+        boxes = line_boxes([box for box in synctex_view(pdf, *line, page_hint=page) if box[0] == page], page_h)
+        named.update({row: 0 for row in unsure if not _is_in(row, boxes)})
+    return [told for told in named.values() if told]
+
+
+def _nearest_level(printed: Sequence["PageWord"], word: "PageWord") -> "PageWord | None":
+    """The word of two characters or more of a page that is printed nearest to word on its left or its right, in the same
+    row; None when there is none."""
+    others = [w for w in _level(printed, word) if w != word and len(w.text) > 1]
+    return min(others, key=lambda w: max(w.left - word.right, word.left - w.right), default=None)
+
+
+def _is_in(row: Sequence["PageWord"], boxes: Sequence[Box]) -> bool:
+    """Whether the middle of a word of row is in one of boxes, of its page, BOX_SLACK more above and below."""
+    middles = [((word.left + word.right) / 2, (word.top + word.bottom) / 2) for word in row]
+    return any(
+        left <= x <= left + width and top - BOX_SLACK <= y <= top + height + BOX_SLACK
+        for x, y in middles
+        for _, left, top, width, height in boxes
+    )
+
+
+def _line_of_words(
+    pdf: Path, page: int, words: Sequence["PageWord"], blank: tuple[str, int]
+) -> tuple[str, int, int] | None:
+    """The lines SyncTeX names at the middles of the words of a box (synctex_range), but for blank, the line of the page's
+    blank places; None when it names no other. WORDS_ASKED of them are asked at most."""
+    told = each(lambda word: _at_middle(pdf, page, word), _spread(words, WORDS_ASKED))
+    return synctex_range([hit for _, hit in told if hit is not None and hit != blank])
+
+
+def _words_named(pdf: Path, page: int, row: Sequence["PageWord"], line: tuple[str, int]) -> int:
+    """How many of the words of a row SyncTeX names line for, none when it names another line for any of them: it names the
+    blank before a row of an `aligned` for the row's first letter, and the row itself for its other words. At most
+    ROW_ASKED are asked, spread from the first to the last."""
+    words = _spread(sorted(row, key=lambda w: w.left), ROW_ASKED)
+    named = [hit for _, hit in each(lambda word: _at_middle(pdf, page, word), words) if hit is not None]
+    return len(named) if set(named) == {line} else 0
+
+
+def _spread(words: Sequence["PageWord"], most: int) -> Sequence["PageWord"]:
+    """At most most of words, two or more, spread from the first to the last."""
+    if len(words) <= most:
+        return words
+    return [words[round(i * (len(words) - 1) / (most - 1))] for i in range(most)]
 
 
 def middle_lines(answers: PointAnswers, name: str) -> list[int]:
@@ -393,7 +482,7 @@ def hits_beside(
     y1: float,
     words: Sequence["PageWord"],
     turned: TurnedPage | None,
-    own: Collection[tuple[str, int]],
+    own: Collection[tuple[str, int] | None],
 ) -> list[tuple[str, int]]:
     """What SyncTeX names the words printed beside a box for: the WORDS_BESIDE nearest to its left and right, among
     those level with it, and above and below it, among those over or under it. words is the page's words
