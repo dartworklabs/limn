@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.5 — 2027-01-02
+
+- An agent connects to a home with one press. Under **Connect agent**, copy the text and give it
+  to your agent, or paste the home's MCP address (`https://<your home>/mcp`) into an app that
+  takes one. A page opens where you press **Allow**. There is no login page, no token to copy and
+  nothing to install. The one-time command is still there under **Other ways**.
+- A home gives connected agents the instructions for handling pins itself, as an MCP skill and
+  as the tool `read_guide`.
+- New in the HTTP API of a home: `/mcp`, `/setup`, `/oauth/…`, the `/.well-known/…` documents of
+  OAuth, `GET /api/agents/asked` and `POST /api/agents/allow`. The form of `pins.md` is unchanged.
+
 ## 0.9.4 — 2027-01-02
 
 What Limn could not read is said to be unread, and a drag stays on what it is drawn around.

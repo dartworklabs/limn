@@ -1,4 +1,5 @@
-"""What runs on a user's own computer to work with the papers of a home: `limn connect` and `limn mcp`."""
+"""How agents work with the papers of a home: `limn connect` and `limn mcp` on a user's own computer, and the same tools
+at the home's own MCP address."""
 
 from typing import TYPE_CHECKING
 
@@ -9,8 +10,9 @@ if TYPE_CHECKING:
     from .links_store import connected_token as connected_token
     from .mcp_service import cmd_mcp as cmd_mcp
     from .newer_skill_service import newer_skill as newer_skill
+    from .served_service import served_message as served_message
 
-__all__ = ["ConnectTools", "cmd_connect", "cmd_mcp", "connected_token", "newer_skill"]
+__all__ = ["ConnectTools", "cmd_connect", "cmd_mcp", "connected_token", "newer_skill", "served_message"]
 
 _EXPORTS = {
     "ConnectTools": ("connect_command_service", "ConnectTools"),
@@ -18,6 +20,7 @@ _EXPORTS = {
     "cmd_mcp": ("mcp_service", "cmd_mcp"),
     "newer_skill": ("newer_skill_service", "newer_skill"),
     "connected_token": ("links_store", "connected_token"),
+    "served_message": ("served_service", "served_message"),
 }
 
 

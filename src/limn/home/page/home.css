@@ -599,6 +599,36 @@ main {
   border: 1px solid var(--input);
   background: var(--card);
 }
+/* ---- letting an agent's program in */
+.allow {
+  max-width: 480px;
+  padding-top: 10vh;
+}
+.allow h1 {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.allow p {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.allow ul {
+  display: grid;
+  gap: 6px;
+  margin: 16px 0;
+  padding: 12px 16px 12px 32px;
+  list-style: disc;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+.allow .act button {
+  min-width: 96px;
+  border: 1px solid var(--input);
+}
+.allow .act button.primary {
+  border-color: transparent;
+}
 
 /* ---- dialogs */
 dialog {
@@ -671,6 +701,42 @@ dialog h2 {
   font: 12.5px/1.5 var(--font-mono);
   word-break: normal;
   user-select: all;
+}
+.code.say span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+#connect-mcp-name {
+  margin-top: 16px;
+}
+#connect-mcp {
+  overflow-wrap: anywhere;
+}
+.done {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  font-weight: 600;
+}
+#connect-other {
+  margin-top: 4px;
+}
+#connect-other summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+#connect-other summary::after {
+  content: '▾';
+  margin-left: 6px;
+}
+#connect-other[open] summary::after {
+  content: '▴';
 }
 .code.over code {
   color: var(--subtle-foreground);

@@ -667,8 +667,33 @@ class Connecting(HomeTestCase):
         """The page with the dialog open and its command there."""
         page = self.open(**options)
         page.locator("#connect-open").click()
+        page.get_by_text("다른 방법").click()
         self.expect(page.locator("#connect-command")).to_contain_text("ABCDE-FGHJ1")
         return page
+
+    def test_what_to_tell_the_agent_comes_first_and_costs_no_code(self):
+        page = self.open(permissions=["clipboard-read", "clipboard-write"])
+        page.locator("#connect-open").click()
+        for name, text in (
+            ("connect-words", "이 안내를 읽고 Limn에 연결해 줘: https://limn.example.ts.net/setup"),
+            ("connect-mcp", "https://limn.example.ts.net/mcp"),
+        ):
+            self.expect(page.locator("#" + name)).to_have_text(text)
+            page.locator("#%s-copy" % name).click()
+            self.expect(page.locator("#connect .toast")).to_have_text("복사했습니다.")
+            self.assertEqual(page.evaluate("navigator.clipboard.readText()"), text)
+        self.expect(page.locator("#connect-command")).to_be_hidden()
+        self.assertEqual(self.posted("/api/agents/code"), [])
+
+    def test_an_agent_let_in_from_elsewhere_is_told_with_what_to_do_next(self):
+        page = self.open(clock=True)
+        page.locator("#connect-open").click()
+        self.expect(page.locator(".agent-row")).to_have_count(2)
+        self.expect(page.locator("#connect-done")).to_be_hidden()
+        self.stub.agents.append(dict(self.stub.agents[0], id="c", device="Paper Desk"))
+        page.clock.run_for(5500)
+        self.expect(page.locator("#connect-done")).to_contain_text("Paper Desk: 연결됐습니다.")
+        self.expect(page.locator("#connect-done")).to_contain_text("핀 확인해줘")
 
     def test_the_command_is_copied_as_it_stands(self):
         page = self.connect_page(permissions=["clipboard-read", "clipboard-write"])
@@ -676,7 +701,7 @@ class Connecting(HomeTestCase):
             page.get_by_role("button", name=how, exact=True).click()
             command = page.locator("#connect-command").inner_text()
             self.assertTrue(command.startswith("uvx --from ") and command.endswith(end), command)
-            page.get_by_role("button", name="복사").click()
+            page.locator("#connect-copy").click()
             self.expect(page.locator("#connect .toast")).to_have_text("복사했습니다.")
             self.assertEqual(page.evaluate("navigator.clipboard.readText()"), command)
         self.assertEqual(len(self.posted("/api/agents/code")), 1)
@@ -684,7 +709,7 @@ class Connecting(HomeTestCase):
     def test_a_browser_without_the_clipboard_selects_it(self):
         page = self.connect_page()
         page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: undefined})")
-        page.get_by_role("button", name="복사").click()
+        page.locator("#connect-copy").click()
         self.expect(page.locator("#connect .toast")).to_contain_text("직접 복사하세요")
         self.assertEqual(page.evaluate("getSelection().toString()"), page.locator("#connect-command").inner_text())
 
@@ -705,7 +730,7 @@ class Connecting(HomeTestCase):
         self.expect(page.locator(".agent-row")).to_have_count(2)
         self.stub.agents.append(dict(self.stub.agents[0], id="c", device="desk"))
         page.clock.run_for(5500)
-        self.expect(page.locator("#connect .toast")).to_have_text("desk의 에이전트를 연결했습니다.")
+        self.expect(page.locator("#connect-done")).to_contain_text("desk: 연결됐습니다.")
         self.expect(page.locator("#connect-left")).to_have_text("이 코드는 이미 썼습니다.")
         self.expect(page.locator("#connect-copy")).to_be_disabled()
 
@@ -732,6 +757,7 @@ class Connecting(HomeTestCase):
         self.stub.instead["/api/agents/code"] = (429, {"error": "코드가 너무 많습니다.", "reason": "too_many_codes"})
         page = self.open()
         page.locator("#connect-open").click()
+        page.get_by_text("다른 방법").click()
         self.expect(page.locator("#connect-trouble")).to_have_text("코드가 너무 많습니다.")
         self.expect(page.locator("#connect-copy")).to_be_disabled()
 
@@ -785,6 +811,7 @@ class LanguageAndAccount(HomeTestCase):
         self.assertEqual(korean(), set())
         page.keyboard.press("Escape")
         page.locator("#connect-open").click()
+        page.locator("#connect-other summary").click()
         self.expect(page.locator("#connect-copy")).to_be_enabled()
         self.assertEqual(korean(), set())
         page.keyboard.press("Escape")
@@ -1132,6 +1159,7 @@ class Shape(HomeTestCase):
         yield "remove"
         page.keyboard.press("Escape")
         page.locator("#connect-open").click()
+        page.locator("#connect-other summary").click()
         self.expect(page.locator("#connect-copy")).to_be_enabled()
         self.expect(page.locator(".agent-row")).to_have_count(1)
         yield "connect"

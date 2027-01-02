@@ -70,7 +70,7 @@ git remote get-url origin
 curl -s --noproxy '*' -H "Authorization: Bearer $(cat <token file>)" <address>/api/papers
 ```
 
-Take the entry of `papers` whose `repository` (`owner/name`) is the GitHub repository of `origin`, and add its `url` (`/p/<id>/`) to the address. When several entries have that repository, `main`, the path of the main file within it, tells them apart; when it does not settle which one the user means, ask. `state` other than `ready` means that the paper has no PDF yet. To connect a computer, the user opens the home, makes a code under [내 에이전트] (My agents) and runs the `limn connect` command shown there.
+Take the entry of `papers` whose `repository` (`owner/name`) is the GitHub repository of `origin`, and add its `url` (`/p/<id>/`) to the address. When several entries have that repository, `main`, the path of the main file within it, tells them apart; when it does not settle which one the user means, ask. `state` other than `ready` means that the paper has no PDF yet. To connect an agent, the user opens the home and presses [에이전트 연결] (Connect agent): the text shown there has the agent read `<home>/setup` and connect itself over MCP, and the `limn connect` command with a one-time code is under "다른 방법" (Other ways).
 
 If your tools include Limn's own (`list_papers`, `list_pins`, `read_pin`, `claim_pin`, `reply_to_pin`, `close_pin`, from `limn mcp`), you may use them instead of `curl` for a home. The rules of this file hold for them too; what they do not offer, such as `unclaim` or a rebuild, goes through the HTTP API.
 

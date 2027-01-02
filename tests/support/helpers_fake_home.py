@@ -21,6 +21,7 @@ def paper(name: str, repository: str | None = "example/heat-pump", main: str = "
         "main": main,
         "source": "folder" if repository is None else "github",
         "repository": repository,
+        "branch": None if repository is None else "draft",
         "state": "ready",
         "answering": True,
         "starting": False,
