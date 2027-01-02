@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.5 — 2027-01-02
 
 - An agent connects to a home with one press. Under **Connect agent**, copy the text and give it
   to your agent, or paste the home's MCP address (`https://<your home>/mcp`) into an app that
