@@ -11,7 +11,8 @@ from limn.home.values import Branch, Inside, RepositoryName
 from limn.platform.git import read_git
 
 PATIENCE = 10.0
-FIGURES = frozenset((".pdf", ".png", ".jpg", ".jpeg", ".eps", ".svg", ".tex", ".typ", ".bib", ".csv", ".dat"))
+PICTURES = frozenset((".pdf", ".png", ".jpg", ".jpeg", ".eps", ".svg"))
+TEXTS = frozenset((".tex", ".typ", ".bib", ".csv", ".dat"))
 MOST = 4 << 20  # bytes of a manuscript file that is read for the names in it
 _USED = re.compile(r"[{,]\s*([^{}\\,\n]{1,300}?)\s*(?=[,}])|\"([^\"\n]{1,300})\"")  # {name} in TeX, "name" in Typst
 
@@ -57,20 +58,22 @@ def _files(folder: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
 def _ignored_but_used(folder: Path) -> tuple[str, ...]:
     """The files git was told to ignore that a .tex or .typ file names, as figures made by a script often are. A name
-    counts by its last part, with or without its ending: TeX looks for it in folders of its own."""
-    ignored = (_said(folder, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ".") or "").split(
-        "\0"
-    )
-    sources = (_said(folder, "ls-files", "-z", "--", "*.tex", "*.typ") or "").split("\0")
+    counts by its last part, with or without its ending: TeX looks for it in folders of its own. Where git has a file
+    of that name too, that is the one the manuscript gets."""
+    ignored = _said(folder, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ".") or ""
+    tracked = [PurePosixPath(name) for name in (_said(folder, "ls-files", "-z", "--", ".") or "").split("\0") if name]
     used = set[str]()
-    for name in filter(None, sources):
+    for path in tracked:
+        if path.suffix not in (".tex", ".typ"):
+            continue
         try:
-            with (folder / name).open(encoding="utf-8", errors="replace") as file:
+            with (folder / path).open(encoding="utf-8", errors="replace") as file:
                 used |= {PurePosixPath(found[1] or found[2]).name for found in _USED.finditer(file.read(MOST))}
         except OSError:
             continue
-    paths = (PurePosixPath(name) for name in filter(None, ignored))
-    return tuple(str(path) for path in paths if path.suffix in FIGURES and {path.name, path.stem} & used)
+    used -= {path.name for path in tracked} | {path.stem for path in tracked if path.suffix in PICTURES}
+    paths = (PurePosixPath(name) for name in ignored.split("\0") if name)
+    return tuple(str(path) for path in paths if path.suffix in PICTURES | TEXTS and {path.name, path.stem} & used)
 
 
 def untouched(checkout: Path) -> bool:

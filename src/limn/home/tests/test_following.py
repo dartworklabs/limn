@@ -195,10 +195,12 @@ def test_what_github_does_not_have_is_named_first(home: Bench, github: FakeGithu
     """A commit nobody pushed, a changed file, a new one, and a figure that git was told to ignore although the
     manuscript uses it: what people see would lack them."""
     paper, folder = folder_paper(home, github)
-    github.commit(folder.parent, {".gitignore": "*.pdf\n*.log\n"})
-    (folder / "main.tex").write_text(TEX % "Changed" + "\\includegraphics[width=1cm]{figures/flow}\n")
+    github.commit(folder.parent, {".gitignore": "/paper/figures/\n*.log\n", "paper/images/map.pdf": "x"})
+    (folder / "main.tex").write_text(
+        TEX % "Changed" + "\\includegraphics[width=1cm]{figures/flow}\\includegraphics{map}\n"
+    )
     (folder / "figures").mkdir()
-    for name in ("figures/flow.pdf", "figures/unused.pdf", "main.log", "table.tex"):
+    for name in ("figures/flow.pdf", "figures/unused.pdf", "figures/map.pdf", "main.log", "table.tex"):
         (folder / name).write_text("x")
     unsent = home.post("/api/papers/%s/branches" % paper).json["unsent"]
     assert (unsent["commits"], unsent["changed"], sorted(unsent["new"])) == (
