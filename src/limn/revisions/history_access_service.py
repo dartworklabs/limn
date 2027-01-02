@@ -10,7 +10,7 @@ from limn.platform.git import GIT_TIMEOUT, git
 from limn.revisions.git_service import read_git, revision_first_parent
 from limn.revisions.history_parse import REVISION_ID_RE, HistoryRow
 from limn.revisions.pathspec_service import dot_excludes, dot_named, state_excludes
-from limn.revisions.window_service import ImageWindow, WindowCache
+from limn.revisions.window_service import ImageWindow, WindowCache, pictures_unread
 
 FOLDER_FILES_MAX = 2 * 1024 * 1024  # bytes of `git ls-tree` read for one side of a comparison, as for its snapshot
 READABLE_FILES_MAX = 16 * 1024 * 1024  # bytes of object ids read for the folders of a whole history window
@@ -30,7 +30,7 @@ def in_history(
     if any(row["id"] == commit for row in rows):
         return True
     brought = merged_source(repo, paths, rows, commit, windows)
-    return None if brought is None else bool(brought)
+    return None if brought is None or (not brought and pictures_unread(windows)) else bool(brought)
 
 
 @final

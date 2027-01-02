@@ -10,6 +10,7 @@ from limn.platform.files import in_state_folder
 from limn.platform.images import ASSET_MAX_BYTES, AssetTooLarge, asset_suffix
 from limn.platform.text import name_among
 from limn.revisions.image_parse import References, references
+from limn.revisions.refusal_values import DiffFailed
 from limn.runtime.documents import Doc
 
 RECENT = 100
@@ -19,10 +20,11 @@ GitRead: TypeAlias = Callable[[Sequence[str], Path, float, int], bytes | None]
 
 
 class Entry(NamedTuple):
-    """A regular Git blob, identified without reading its contents."""
+    """A regular Git blob, identified without reading its contents. size is None when git has no contents for it here, as in
+    a partial clone."""
 
     oid: str
-    size: int
+    size: int | None
 
 
 class Image(NamedTuple):
@@ -85,6 +87,7 @@ class ImageReads:
         self.left = OUTPUT_MAX
         self.deadline = time.monotonic() + SECONDS_MAX
         self.limited = False
+        self.unread = False  # git did not give something asked of it, so what was not found may be there
 
     def _git(self, repo: Path, args: list[str], limit: int) -> bytes | None:
         """Charge a bounded Git call to this request and stop on timeout or excessive output."""
@@ -94,7 +97,7 @@ class ImageReads:
             if data is not None:
                 self.left -= len(data)
                 return data
-        self.limited = True
+        self.limited = self.unread = True
         self.left = 0
         return None
 
@@ -110,9 +113,9 @@ class ImageReads:
             meta, _, name = item.partition(b"\t")
             path = name_among(name.decode("utf-8", "surrogateescape"), paths)
             if path is not None:
-                match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40,64}) +([0-9]+)", meta)
+                match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40,64}) +([0-9]+|BAD)", meta)
                 if match:
-                    entries[path] = Entry(match[1].decode("ascii"), int(match[2]))
+                    entries[path] = Entry(match[1].decode("ascii"), None if match[2] == b"BAD" else int(match[2]))
         return entries
 
     def _refs(self, repo: Path, text: str) -> References:
@@ -164,7 +167,7 @@ class ImageReads:
                 sha, _, parents = header.partition(" ")
                 read.append((sha, parents.split(" ")[0], changed))
         except ValueError:
-            self.limited = True
+            self.limited = self.unread = True
             return []
         # A commit that leaves the document as in its first parent has the text of that parent, and the text is of the
         # same commit. So every line of such commits is asked about once, where it ends, however many branches join it.
@@ -197,7 +200,12 @@ class ImageReads:
     def _paths_at(self, repo: Path, sha: str, main: str, known: dict[str, set[str]]) -> set[str]:
         """Read and parse each distinct unchanged source at most once during candidate discovery."""
         entry = self._entries(repo, sha, {main}).get(main)
-        if entry is None or entry.size > self.source_limit:
+        if entry is None:
+            return set()
+        if entry.size is None:
+            self.limited = self.unread = True
+            return set()
+        if entry.size > self.source_limit:
             return set()
         if entry.oid not in known:
             blob = self._git(repo, ["cat-file", "blob", entry.oid], self.source_limit)
@@ -223,6 +231,8 @@ class ImageReads:
             status = "ok"
             if entry is None:
                 status = "asset_unreadable" if self.left == 0 else "file_not_found"
+            elif entry.size is None:
+                status, entry = "asset_unreadable", None
             elif entry.size > ASSET_MAX_BYTES:
                 status = "asset_too_large"
             items.append(
@@ -236,18 +246,21 @@ class ImageReads:
             )
         return {"images": items, **({"images_limited": True} if refs.limited or self.left == 0 else {})}
 
-    def asset(self, repo: Path, sha: str, text: str, number: int) -> ImageRead:
-        """Reparse this side, then read only the selected regular file and only within the common byte cap."""
+    def asset(self, repo: Path, sha: str, text: str, number: int) -> ImageRead | DiffFailed:
+        """Reparse this side, then read only the selected regular file and only within the common byte cap. DiffFailed when
+        git did not say whether the side has it, or did not give all of it."""
         refs = self._refs(repo, text).items
         if not 1 <= number <= len(refs):
             return MissingImage()
         ref = refs[number - 1]
         entry = self._entries(repo, sha, {ref.git_path}).get(ref.git_path)
         if not entry:
-            return MissingImage()
+            return DiffFailed() if self.left == 0 else MissingImage()
+        if entry.size is None:
+            return DiffFailed()
         if entry.size > ASSET_MAX_BYTES:
             return AssetTooLarge(entry.size, ASSET_MAX_BYTES)
         data = self._git(repo, ["cat-file", "blob", entry.oid], ASSET_MAX_BYTES)
         if data is None or len(data) != entry.size:
-            return MissingImage()
+            return DiffFailed()
         return Image(ref.path, data)

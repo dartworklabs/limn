@@ -131,7 +131,8 @@ def _source_pair(
 def revision_asset(
     doc: Doc, commit: str, base: str | None, files: Sequence[Path], windows: ImageWindow, side: str, ref: int
 ) -> ImageRead | NoHistory | CommitNotRecent | DiffFailed | RangeRefusal:
-    """Re-establish the selected side and ordinal before reading any historical picture bytes."""
+    """Re-establish the selected side and ordinal before reading any historical picture bytes. DiffFailed when git could
+    not read that side or the picture."""
     pair = _source_pair(doc, commit, base, files, windows)
     match pair:
         case (
@@ -151,6 +152,8 @@ def revision_asset(
             match _side_text(repo, sha, rel):
                 case str() as text:
                     return windows.images.asset(repo, sha, text, ref)
+                case {"reason": "source_unreadable"}:
+                    return DiffFailed()
                 case dict() | None:
                     return MissingImage()
 

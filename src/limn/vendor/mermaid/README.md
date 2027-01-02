@@ -29,7 +29,7 @@ build:check scripts also run these steps. [SHA256SUMS](SHA256SUMS) records the h
 
 | File | Bytes |
 | --- | ---: |
-| worker.mjs | 785,837 |
+| worker.mjs | 786,258 |
 | LICENSE | 1,089 |
 | THIRD_PARTY_NOTICES | 2,994 |
 | esbuild.LICENSE | 1,069 |
@@ -42,6 +42,7 @@ the drawing's. The first message to it must contain only `{code: string}`. It re
 Mermaid also limits nodes and edges to 256 each, nesting to 32 and serialized SVG to 1,048,576 UTF-16 units.
 
 Mermaid uses its built-in deterministic font metrics, SVG text and fixed paint values. HTML, image and interaction
-plugins are absent. Configuration directives and front matter, custom styles, menu actions, embedded diagrams,
-metadata blocks, links and HTML other than a plain `<br/>` in a label are outside the accepted subset. The worker checks
-parsed statements before layout. The output remains untrusted.
+plugins are absent. Configuration directives and front matter, menu actions, embedded diagrams, metadata blocks, links
+and HTML other than a plain `<br/>` in a label are outside the accepted subset. The colours and lines a flowchart sets
+(`classDef`, `class`, `style`, `linkStyle`) are read and left out of the drawing. The worker checks parsed statements
+before layout. The output remains untrusted.

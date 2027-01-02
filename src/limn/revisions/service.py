@@ -8,6 +8,7 @@ from limn.revisions.history_parse import HistoryPage, Json
 from limn.revisions.image_service import ImageRead
 from limn.revisions.refusal_values import (
     CommitNotRecent,
+    DiffFailed,
     DiffRefusal,
     PdfRefusal,
     RangeRefusal,
@@ -32,19 +33,21 @@ class RevisionRequests:
         context = self.context()
         return AuthorityScope(self, "", (context.jobs, context.cache))
 
-    def history(self, doc: Doc, page: HistoryPage | None = None, images: bool = False) -> Json | CommitNotRecent:
+    def history(
+        self, doc: Doc, page: HistoryPage | None = None, images: bool = False
+    ) -> Json | CommitNotRecent | DiffFailed:
         """List this document's commits: the recent ones, or one page of its history window (page; CommitNotRecent for
-        a before outside it). A figure document's list covers the files its current build's map names
-        (RevisionBuildQueries.history_files), and its answer adds `overlay`, the two builds the viewer lays one over
-        the other - present even when the folder has no Git history. Any other document's unpaged answer keeps its two
-        keys. A LaTeX document's list leaves out the commits that changed only another LaTeX document's main file
+        a before outside it, DiffFailed when git could not tell). A figure document's list covers the files its current
+        build's map names (RevisionBuildQueries.history_files), and its answer adds `overlay`, the two builds the viewer
+        lays one over the other - present even when the folder has no Git history. Any other document's unpaged answer
+        keeps its two keys. A LaTeX document's list leaves out the commits that changed only another LaTeX document's main file
         (RevisionContext.history_apart)."""
         context = self.context()
         window = ImageWindow(context.windows, doc) if images and doc.kind == "markdown" else None
         out = revision_history(
             doc, context.history_files(doc), page, window or context.windows, context.history_apart(doc)
         )
-        if isinstance(out, CommitNotRecent):
+        if not isinstance(out, dict):
             return out
         if window is not None and window.images.limited:
             out["images_limited"] = True

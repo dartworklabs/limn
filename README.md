@@ -82,7 +82,7 @@ latexmk 4.67 and TeX Live 2019. The packages of Fedora, Arch and Alpine are in t
 ### Install Limn
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.9.3
+uv tool install git+https://github.com/dartworklabs/limn@v0.9.4
 limn version
 ```
 
@@ -90,7 +90,7 @@ If the shell can't find `limn`, run `uv tool update-shell` and open a new termin
 If you use SSH for GitHub, install from this address instead:
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.3
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.4
 ```
 
 uv provides Python 3.10 or later if your system has an older one. The server uses only Python's standard library, and
@@ -434,9 +434,10 @@ and choose a group of trusted accounts only.
 
 If `.limn/claims.json` assigns a document to another instance, use the URL Limn prints.
 Enable `--git-pull` only if you trust everyone who can push to the upstream branches. With it, Limn
-pulls merged changes from the upstream branch before each rebuild. Automatic pulls require local
-`main` tracking `*/main`. A manual rebuild tries to pull from the current branch's upstream even on
-other branches.
+pulls merged changes from the upstream branch before each rebuild. We recommend protecting that branch
+on GitHub and changing it only through pull requests, because Limn builds and shows whatever reaches
+it, commits of agents included. Automatic pulls require local `main` tracking `*/main`. A manual
+rebuild tries to pull from the current branch's upstream even on other branches.
 
 ## Serve many papers from one address
 

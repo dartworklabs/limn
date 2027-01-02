@@ -911,7 +911,7 @@ class PlacedElsewhere(Base):
             name, line = edit(x, y)
             return str(self.D.build / name), line
 
-        def view(_pdf, tex, line):
+        def view(_pdf, tex, line, *, page_hint=None):
             """The box the test gave the line."""
             row = self.boxes.get((tex.rsplit("/", 1)[-1], line))
             return [] if row is None else [row]
@@ -995,19 +995,23 @@ class PlacedElsewhere(Base):
 
     def test_an_inner_row_of_a_table_none_of_whose_points_are_in_its_file_is_found_further_out(self):
         """Every cell of a table of X columns names main.tex:6, those beside an inner row too. The words above are asked
-        further and further out, up to the caption, which is in results.tex; not every cell on the way is."""
+        further and further out, up to the caption, which is in results.tex; not every cell on the way is. So are they
+        where the one word in the box does not tell that main.tex:6, which the page's corner names as well, printed it."""
         box = (10.0, 220.0, 150.0, 230.0)
         self.boxes = {("results.tex", 10): (1, 10.0, 170.0, 140.0, 100.0)}
         cells = self.column(*range(40, 220, 10), *range(232, 420, 10))
-        got = self.picked(
-            self.ROW,
-            lambda _x, y: ("results.tex", 5) if y < 35 else ("main.tex", 6),
-            [*self.column(20), *cells],
-            box,
-        )
-        self.assertEqual(self.place(got), ("results.tex", 4, 11))
-        beside = [y for _x, y in self.asked if not box[1] <= y <= box[3]]
-        self.assertLessEqual(len(beside), 14, beside)
+        for held in ((), self.column(221)):
+            with self.subTest(held=len(held)):
+                self.asked.clear()
+                got = self.picked(
+                    self.ROW,
+                    lambda _x, y: ("results.tex", 5) if 0 < y < 35 else ("main.tex", 6),
+                    [*self.column(20), *held, *cells],
+                    box,
+                )
+                self.assertEqual(self.place(got), ("results.tex", 4, 11))
+                beside = [y for _x, y in self.asked if y and not box[1] <= y <= box[3]]
+                self.assertLessEqual(len(beside), 14, beside)
 
     def test_the_words_beside_a_box_are_asked_no_further_than_a_line_of_their_own(self):
         """A citation's number, which no line of the file writes: the words beside it are other lines of the same file,

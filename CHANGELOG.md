@@ -11,6 +11,55 @@
 - New in the HTTP API of a home: `/mcp`, `/setup`, `/oauth/…`, the `/.well-known/…` documents of
   OAuth, `GET /api/agents/asked` and `POST /api/agents/allow`. The form of `pins.md` is unchanged.
 
+## 0.9.4 — 2027-01-02
+
+What Limn could not read is said to be unread, and a drag stays on what it is drawn around.
+
+History of a manuscript:
+
+- The changes view no longer says that a commit is not in the document's history when Git failed
+  to read it. It says that the history could not be read, and the next request asks again. A merge
+  whose parent was missing for a moment is shown once it is back, and a last-seen commit older
+  than the list is not called gone.
+- The cut list of a shallow clone is not kept when Git could not tell whether the clone is
+  shallow, and a repository with packed branches is not shown as having no commits when its HEAD
+  cannot be read.
+- A pin whose closing commit Git could not look up shows the whole commit, and no longer the
+  change at its own line as if that were the pin's.
+- A picture of an older version that Git could not read, or that a partial clone has not fetched,
+  is no longer said to be missing from that version. A commit that changed only a picture is not
+  called unknown when Git failed while the history was read. Both are refused as
+  `diff_unreadable`, as the handbook says.
+
+Picking lines from a PDF:
+
+- A drag on the heading of a biblatex bibliography that starts below body text, or on several of
+  its entries, is answered with the command that prints the list, and a 0% warning. It used to be
+  answered with lines of the text above, without a warning.
+- A drag around a formula and the space beside it is no longer answered with a formula of the next
+  page, in one column or two. This was so for builds without a record of the lines they read,
+  which older versions of Limn made. **Build anyway**, which a rebuild without changes offers,
+  gives such a build its record.
+- The 0% warning can appear more often than before. Most of the time it stands where a wrong
+  answer came without one.
+
+Updates:
+
+- An update that an owner approved in Settings goes on when the connection to systemd is lost for
+  a moment as it starts. It used to end as failed, and had to be approved again.
+- An automatic update no longer asks for a restart twice when systemd took the first and only its
+  answer was lost. A server between its stop and its start could make a good release be rolled
+  back and skipped. A restart that systemd does not finish in two minutes is not asked for again,
+  and the update says so.
+
+Documents:
+
+- The README and the handbook recommend protecting the branch that Limn pulls and changing it only
+  through pull requests.
+
+The agent contract is unchanged: the form of `pins.md` and the paths, fields and reasons of the
+HTTP API.
+
 ## 0.9.3 — 2027-01-02
 
 - A paper of a home can follow any branch of its repository. Choose it under **Add paper**, or
