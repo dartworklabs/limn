@@ -18,9 +18,11 @@ from limn.home.clones_service import Clones
 from limn.home.contracts import CannotDo, Other, OtherHome
 from limn.home.control_application import Control, ControlDoor
 from limn.home.following_service import Follower
-from limn.home.front_http import HomeHandler, HomeWeb
+from limn.home.front_http import HomeHandler, HomeWeb, Inside
 from limn.home.github_service import API, Github
 from limn.home.github_store import FILE as TOKEN_FILE, read_tokens
+from limn.home.grants_routes import GrantAnswers, challenge, grant_routes, unsigned_paths
+from limn.home.grants_service import Grants
 from limn.home.launch_service import Command, Folders, HomeFacts, Launcher, documents_of
 from limn.home.links_routes import LinkAnswers, link_routes
 from limn.home.links_service import LinkDesk
@@ -33,7 +35,7 @@ from limn.home.peer_service import can_tell, opened_by
 from limn.home.people_routes import PeopleAnswers, PeopleParts, people_routes
 from limn.home.readers_service import PaperReaders
 from limn.home.restore_service import Restorer
-from limn.home.routes import HomeAnswers, HomeParts, home_routes
+from limn.home.routes import REDEEM, HomeAnswers, HomeParts, home_routes
 from limn.home.rules import main_below_root
 from limn.home.settings_parse import HomeSettings
 from limn.home.settings_store import SettingsUnusable, read_settings
@@ -102,13 +104,16 @@ class HomeNeeds:
     the document arguments of its server, the paper's id and its former address; others names what
     else of this account has it, given the same first two, the repository's name (None for a folder) and the main file
     counted from the repository's root. one_start is a file that all homes of this account lock in turn. create_token makes a token in the folder of the people for the
-    agent of a login on a computer, revoke_token ends one by its id; both record it with what they are given."""
+    agent of a login on a computer, revoke_token ends one by its id; both record it with what they are given. mcp answers a
+    message of an agent's program, given the home's address and version, the message, its headers and how to ask the home;
+    its status and what goes back come of it."""
 
     claimed: Callable[[Path, tuple[str, ...], str, str | None], str | None]
     others: Callable[[Path, tuple[str, ...], str | None, str], tuple[Other, ...]]
     one_start: Path
     create_token: Callable[[Path, str, str, Recorder], tuple[TokenRow, str]]
     revoke_token: Callable[[Path, str, Recorder], TokenRow | None]
+    mcp: Callable[[str, str, bytes, Callable[[str], str | None], Inside], tuple[int, object | None]]
     tokens_css: str
     font_version: str
     messages: Messages
@@ -313,13 +318,20 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
     )
     summaries, follower = Summaries(supervisor.condition, options.key), Follower(desk, catalogue)
     mender = Mender(desk, summaries.of, lambda wanted: untouched(folders.checkout(wanted)))
+    waiting = Grants()
+
+    def forget_who_left() -> None:
+        """Take those who may no longer have agents out of the lists of readers and of the codes that wait."""
+        readers.forget_who_left()
+        waiting.keep(lambda login: may_have_agents(security.people_roles(), login) is not False)
+
     agents = Agents(
         Codes(),
         security.current_tokens,
         lambda login, device: needs.create_token(run.access_dir, login, device, recorded(login)),
         lambda wanted, login: needs.revoke_token(run.access_dir, wanted, recorded(login)),
         lambda login: may_have_agents(security.people_roles(), login),
-        readers.forget_who_left,
+        forget_who_left,
     )
     backups = Backups(
         data,
@@ -355,6 +367,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
             lambda: time.localtime().tm_gmtoff // 60,
         )
     )
+    grants = GrantAnswers(agents, waiting, lambda host: known_address(options, host))
     callers = Callers(run.access, options.opened_by)
 
     def left() -> None:
@@ -376,8 +389,11 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         facts.provider,
         desk.reach,
         lambda path: home_page_answer(page, path) or needs.shared_file(path),
-        (*home_routes(answers), *people_routes(people), *link_routes(link_answers)),
-        answers.redeem,
+        (*home_routes(answers), *people_routes(people), *link_routes(link_answers), *grant_routes(grants)),
+        {**unsigned_paths(grants), ("POST", REDEEM): answers.redeem},
+        lambda host, raw, header, inside: needs.mcp(known_address(options, host), options.version, raw, header, inside),
+        lambda host: challenge(known_address(options, host)),
+        answers.papers,
         version,
         RequestActivity(),
         lambda paper: None if options.address is None else "%s/p/%s/" % (options.address, paper),

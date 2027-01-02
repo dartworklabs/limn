@@ -8,14 +8,12 @@ import os
 import queue
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypeAlias
 
 from limn.connect.checkout_service import checkout_here
-from limn.connect.home_answer_parse import one_line
 from limn.connect.home_call_service import HomeLine, OwnListener
 from limn.connect.links_store import Links
 from limn.connect.mcp_parse import (
@@ -24,9 +22,6 @@ from limn.connect.mcp_parse import (
     INVALID_PARAMS,
     INVALID_REQUEST,
     MODERN,
-    NO_SUCH_METHOD,
-    SUPPORTED,
-    UNSUPPORTED_VERSION,
     BadMeta,
     Batch,
     Legacy,
@@ -44,23 +39,18 @@ from limn.connect.mcp_parse import (
     read_message,
     version_of,
 )
-from limn.connect.pin_calls_service import Failed, Outcome, PinCalls, Said
-from limn.connect.tools_parse import (
-    INSTRUCTIONS,
-    TOOLS,
-    BadArguments,
-    ClaimPin,
-    ClosePin,
-    ListPapers,
-    ListPins,
-    NoSuchTool,
-    ReadPin,
-    ReplyToPin,
-    ToolCall,
-    tool_call,
+from limn.connect.mcp_reply_service import (
+    Answered,
+    McpDesk,
+    Refused,
+    Reply,
+    ToRun,
+    error_message,
+    reply_message,
+    unsupported,
 )
-from limn.platform.json_parse import is_object
-from limn.platform.text import is_text
+from limn.connect.pin_calls_service import Outcome, PinCalls
+from limn.connect.tools_parse import ToolCall
 
 MOST_BYTES = 1_048_576  # of one message
 _MOST_WAITING = 32  # tool calls that wait for the worker
@@ -75,30 +65,6 @@ it once with `claude mcp add limn -- limn mcp` or `codex mcp add limn -- limn mc
 Tools: list_papers, list_pins, read_pin, claim_pin, reply_to_pin, close_pin. Without the `paper` argument a tool takes the
 paper whose GitHub repository the working directory is a clone of.
 """
-
-
-@dataclass(frozen=True)
-class Answered:
-    """The result of a request."""
-
-    result: dict[str, object]
-
-
-@dataclass(frozen=True)
-class Refused:
-    """The error of a request."""
-
-    code: int
-    message: str
-    data: dict[str, object] | None = None
-
-
-@dataclass(frozen=True)
-class ToRun:
-    """A tool call that is still to be made. `modern` says how its result is written."""
-
-    call: ToolCall
-    modern: bool
 
 
 @dataclass
@@ -117,16 +83,13 @@ class Job:
     batch: bool
 
 
-Reply: TypeAlias = Answered | Refused
-
-
 @dataclass
 class Session:
     """One agent's conversation. `write` puts one line out, `run` makes a tool call."""
 
     write: Callable[[str], None]
     run: Callable[[ToolCall], Outcome]
-    version: str
+    desk: McpDesk
     agreed: str | None = None  # the revision of the handshake, once there was one
     jobs: "queue.Queue[Job | None]" = field(default_factory=lambda: queue.Queue(_MOST_WAITING))
     waiting: dict[RequestId, Waiting] = field(default_factory=dict)
@@ -142,9 +105,11 @@ class Session:
                 if self.agreed == BATCHING:
                     self._take_batch(messages)
                 else:
-                    self._send(_error(None, Refused(INVALID_REQUEST, "Invalid request: send one message a line")))
+                    self._send(
+                        error_message(None, Refused(INVALID_REQUEST, "Invalid request: send one message a line"))
+                    )
             case Malformed(number, code, why):
-                self._send(_error(number, Refused(code, why)))
+                self._send(error_message(number, Refused(code, why)))
             case Notification():
                 self._note(message)
             case Response():
@@ -155,7 +120,7 @@ class Session:
     def too_long(self) -> None:
         """Answer a line of more than MOST_BYTES, which was not kept."""
         why = "Invalid request: a message may have at most %d bytes" % MOST_BYTES
-        self._send(_error(None, Refused(INVALID_REQUEST, why)))
+        self._send(error_message(None, Refused(INVALID_REQUEST, why)))
 
     def work(self) -> None:
         """The worker: make the calls one after another until the end is put up."""
@@ -179,7 +144,7 @@ class Session:
         answer = self._answer(request)
         match answer:
             case Answered() | Refused():
-                self._send(_reply(request.id, answer))
+                self._send(reply_message(request.id, answer))
             case ToRun():
                 self._put((request,), batch=False)
 
@@ -207,7 +172,7 @@ class Session:
                     case Request(number):
                         if number in self.waiting:
                             why = Refused(INVALID_REQUEST, "Invalid request: this id is in use by another request")
-                            refused.append(_error(number, why))
+                            refused.append(error_message(number, why))
                             continue
                         self.waiting[number] = Waiting(message)
                         entries.append(self.waiting[number])
@@ -220,9 +185,11 @@ class Session:
                     case Waiting(request):
                         with self.lock:
                             self.waiting.pop(request.id, None)
-                        refused.append(_error(request.id, Refused(INTERNAL_ERROR, "Too many calls wait; try again")))
+                        refused.append(
+                            error_message(request.id, Refused(INTERNAL_ERROR, "Too many calls wait; try again"))
+                        )
                     case Malformed(number, code, why):
-                        refused.append(_error(number, Refused(code, why)))
+                        refused.append(error_message(number, Refused(code, why)))
         for error in refused:
             self._send(error)
 
@@ -230,12 +197,12 @@ class Session:
         """The answer to one message, or None when it was cancelled."""
         match entry:
             case Malformed(number, code, why):
-                return _error(number, Refused(code, why))
+                return error_message(number, Refused(code, why))
             case Waiting(request):
                 reply = None if entry.cancelled else self._reply(request)
                 with self.lock:
                     self.waiting.pop(request.id, None)
-                    return None if reply is None or entry.cancelled else _reply(request.id, reply)
+                    return None if reply is None or entry.cancelled else reply_message(request.id, reply)
 
     def _reply(self, request: Request) -> Reply:
         """The whole answer to a request, its tool call made."""
@@ -245,7 +212,7 @@ class Session:
                 case Answered() | Refused():
                     return answer
                 case ToRun(call, modern):
-                    return self._result(_content(self.run(call)), modern)
+                    return self.desk.outcome(self.run(call), modern)
         except Exception as error:  # a defect here must not end the agent's session, nor show what was in hand
             print("limn mcp: internal error (%s)" % type(error).__name__, file=sys.stderr, flush=True)
             return Refused(INTERNAL_ERROR, "Internal error")
@@ -254,12 +221,11 @@ class Session:
         """What a request gets, by the revision it follows."""
         match version_of(request):
             case UnsupportedVersion(requested):
-                data: dict[str, object] = {"supported": list(SUPPORTED), "requested": requested}
-                return Refused(UNSUPPORTED_VERSION, "Unsupported protocol version", data)
+                return unsupported(requested)
             case BadMeta(why):
                 return Refused(INVALID_PARAMS, "Invalid params: " + why)
             case Modern():
-                return self._modern(request)
+                return self.desk.modern(request)
             case Legacy():
                 return self._legacy(request)
             case Undeclared():
@@ -268,75 +234,16 @@ class Session:
                     return Refused(INVALID_PARAMS, "Invalid params: " + why)
                 return self._legacy(request)
 
-    def _modern(self, request: Request) -> Reply | ToRun:
-        """A request of the current revision, which stands for itself."""
-        kept: dict[str, object] = {"ttlMs": 3_600_000, "cacheScope": "public"}
-        if request.method == "server/discover":
-            found = {"supportedVersions": list(SUPPORTED), **self._about(), **kept}
-            return self._result(found, modern=True)
-        if request.method == "tools/list":
-            return self._list_tools(request, kept, modern=True)
-        if request.method == "tools/call":
-            return self._call_tool(request, modern=True)
-        return Refused(NO_SUCH_METHOD, "Method not found: " + one_line(request.method, 100))
-
     def _legacy(self, request: Request) -> Reply | ToRun:
         """A request of a revision with a handshake."""
-        if request.method == "initialize":
-            return self._initialize(request)
-        if request.method == "ping":
-            return Answered({})
-        if request.method == "tools/list":
-            return self._list_tools(request, {}, modern=False)
-        if request.method == "tools/call":
-            return self._call_tool(request, modern=False)
-        return Refused(NO_SUCH_METHOD, "Method not found: " + one_line(request.method, 100))
+        return self._initialize(request) if request.method == "initialize" else self.desk.legacy(request)
 
     def _initialize(self, request: Request) -> Reply:
         """The handshake, once."""
         if self.agreed is not None:
             return Refused(INVALID_REQUEST, "Invalid request: the session is initialized already")
-        agreed = agreed_version(request)
-        if agreed is None:
-            return Refused(INVALID_PARAMS, "Invalid params: `protocolVersion` must be a string")
-        self.agreed = agreed
-        return Answered({"protocolVersion": agreed, "serverInfo": self._server(), **self._about()})
-
-    def _server(self) -> dict[str, object]:
-        """Who this server is."""
-        return {"name": "limn", "version": self.version}
-
-    def _about(self) -> dict[str, object]:
-        """What the server can do, and how an agent is to use it."""
-        return {"capabilities": {"tools": {}}, "instructions": INSTRUCTIONS}
-
-    def _list_tools(self, request: Request, more: Mapping[str, object], modern: bool) -> Reply:
-        """tools/list. All tools fit one page, so no cursor was ever given out."""
-        if request.params.get("cursor") is not None:
-            return Refused(INVALID_PARAMS, "Invalid params: unknown cursor")
-        return self._result({"tools": list(TOOLS), **more}, modern)
-
-    def _call_tool(self, request: Request, modern: bool) -> Reply | ToRun:
-        """tools/call up to the call itself. Arguments a tool does not take are for the model to repair, so they are a
-        result; a tool that does not exist is an error."""
-        name, arguments = request.params.get("name"), request.params.get("arguments", {})
-        if not is_text(name) or not is_object(arguments):
-            return Refused(INVALID_PARAMS, "Invalid params: `name` must be a string and `arguments` an object")
-        call = tool_call(name, arguments)
-        match call:
-            case NoSuchTool():
-                return Refused(INVALID_PARAMS, "Unknown tool: " + one_line(name, 100))
-            case BadArguments(why):
-                return self._result(_content(Failed(why)), modern)
-            case ListPapers() | ListPins() | ReadPin() | ClaimPin() | ReplyToPin() | ClosePin():
-                return ToRun(call, modern)
-
-    def _result(self, result: dict[str, object], modern: bool) -> Answered:
-        """A result in the form of its revision."""
-        if not modern:
-            return Answered(result)
-        meta: dict[str, object] = {"io.modelcontextprotocol/serverInfo": self._server()}
-        return Answered({"resultType": "complete", **result, "_meta": meta})
+        self.agreed = agreed_version(request)
+        return self.desk.initialize(request)
 
     def _send(self, message: object) -> None:
         """Write one message as one line."""
@@ -355,33 +262,6 @@ def _askers(messages: Sequence[Message]) -> Sequence[Request | Malformed]:
             case Notification() | Response():
                 pass
     return wanted
-
-
-def _content(outcome: Outcome) -> dict[str, object]:
-    """The result of a tool call."""
-    match outcome:
-        case Said(text):
-            return {"content": [{"type": "text", "text": text}], "isError": False}
-        case Failed(text):
-            return {"content": [{"type": "text", "text": text}], "isError": True}
-
-
-def _reply(number: RequestId, reply: Reply) -> dict[str, object]:
-    """The message that answers request `number`."""
-    match reply:
-        case Answered(result):
-            return {"jsonrpc": "2.0", "id": number, "result": result}
-        case Refused():
-            return _error(number, reply)
-
-
-def _error(number: RequestId | None, refused: Refused) -> dict[str, object]:
-    """The message of an error. Without a readable id it has none."""
-    error: dict[str, object] = {"code": refused.code, "message": refused.message}
-    if refused.data is not None:
-        error["data"] = refused.data
-    named: dict[str, object] = {} if number is None else {"id": number}
-    return {"jsonrpc": "2.0", **named, "error": error}
 
 
 def serve(source: int, session: Session) -> None:
@@ -447,5 +327,5 @@ def cmd_mcp(argv: Sequence[str], config: Path, version: str, own_listener: OwnLi
         except BrokenPipeError:
             os._exit(0)  # nobody reads any more, and the other thread may sit in a long request
 
-    serve(source, Session(write, calls.run, version))
+    serve(source, Session(write, calls.run, McpDesk(version)))
     return 0

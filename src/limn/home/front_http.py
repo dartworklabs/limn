@@ -5,18 +5,21 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 from email.message import Message
+from pathlib import Path
 from typing import ClassVar, TypeAlias
 from urllib.parse import urlparse
 
 from limn.home.agents_service import TOO_FAST
 from limn.home.contracts import CannotDo, Listening, NoPaper, Reach, Starting, Stopped
 from limn.home.forward_service import TO_PAPER, AnswerLost, Forwarded, NotAnswering, forward
+from limn.home.page_answer import ALLOW_PAGE
 from limn.home.papers_answer import STOPPED
 from limn.home.peer_service import part_with, still_stands
 from limn.home.refusal_answer import AGAIN, refusal_of, refusal_page
 from limn.home.target_parse import HomePath, Nowhere, PaperPath, PaperWithoutSlash, target_of
 from limn.home.values import PaperId, ReasonCode, Words
 from limn.platform.effects import reading
+from limn.platform.server_call import Answer as Answered
 from limn.runtime.activity import RequestActivity
 from limn.security.readers_service import Sight
 from limn.security.values import NO_SUCH_PAPER, AuthProvider
@@ -32,8 +35,21 @@ from limn.web.reply import Reply, json_reply
 KNOWN_PEER = "127.0.0.1"  # how the identity check names a connection whose headers it may believe
 NO_PATH = "없는 경로입니다: %s"
 LEAVE = 2.0  # seconds a client who was turned away has to take its answer
+NO_TOKEN = "에이전트의 토큰이 없습니다. 브라우저에서 허용을 받아야 합니다."
 PAPERS = "/api/papers/"
-CODE_MOST = 4096  # bytes of a request that brings a code
+CODE_MOST = 8192  # bytes of a request of whom nobody has been asked yet
+MCP = "/mcp"
+JSON_HEADERS = ("Host", "Authorization")  # of an agent's message, what its question to a paper needs
+
+
+@dataclass(frozen=True)
+class Unsigned:
+    """A request that is answered without asking who sends it. body reads it as JSON; caller is whom it counts for."""
+
+    raw: bytes
+    body: Callable[[], Json]
+    caller: str
+    host: str
 
 
 @dataclass(frozen=True)
@@ -51,6 +67,9 @@ class HomeRequest:
 
 Answer: TypeAlias = Callable[[HomeRequest], "Reply | CannotDo"]
 May: TypeAlias = Callable[[Principal], None]
+UnsignedAnswer: TypeAlias = Callable[[Unsigned], "Reply | CannotDo"]
+# A question to the home from inside it: method, path, body, and how long its answer may take.
+Inside: TypeAlias = Callable[[str, str, bytes, float], Answered]
 
 
 @dataclass(frozen=True)
@@ -106,13 +125,25 @@ def editors(principal: Principal) -> None:
 
 
 @dataclass(frozen=True)
+class PaperQuestion:
+    """A question of an agent's message: as a request would ask it, and how long its answer may take."""
+
+    method: str
+    path: str
+    body: bytes
+    patience: float
+
+
+@dataclass(frozen=True)
 class HomeWeb:
     """What answers at a home's doors. door gives the checks for one paper's requests, or for the home's own; sight says
     what whoever asks may see of the papers; opener judges
     who opened the connection to a port, given whether it still stands, and peer whose word one request of it is; stranger
     names whom a connection without that trust counts for, and seat holds one of the few each of them has; caller names who
     asks without an identity; home_headers states a person to a paper's
-    server; files answers the page's own files; address_of gives a paper's address, None while the home's is not
+    server; files answers the page's own files; unsigned are the paths that are answered before anybody is asked who they
+    are; mcp answers a message of an agent's program, given the request's Host, its body and its headers, and challenge
+    says to one without a good token where to get it; papers is the list for who asks; address_of gives a paper's address, None while the home's is not
     known."""
 
     door: Callable[[PaperId | None], Front]
@@ -127,13 +158,13 @@ class HomeWeb:
     reach: Callable[[PaperId], Reach]
     files: Callable[[str], Reply | None]
     routes: Sequence[HomeRoute]
-    redeem: Callable[[Json, str, str], Reply | CannotDo]
+    unsigned: Mapping[tuple[str, str], UnsignedAnswer]
+    mcp: Callable[[str, bytes, Callable[[str], str | None], Inside], tuple[int, object | None]]
+    challenge: Callable[[str], str]
+    papers: Callable[[HomeRequest], Reply]
     version: Json
     activity: RequestActivity
     address_of: Callable[[PaperId], str | None]
-
-
-REDEEM = "/api/agents/redeem"
 
 
 class HomeHandler(GuardedHandler):
@@ -147,7 +178,7 @@ class HomeHandler(GuardedHandler):
     _unread: bool
     _believed: bool = False  # whether this connection was opened by who may state identities
     _turned_away: bool = False  # whether its last request was refused before its body was read
-    _retry: bool = False  # whether the answer being sent asks to come back (reset once sent)
+    _also: tuple[str, str] | None = None  # one more header of the answer being sent (reset once sent)
 
     def _front(self) -> Front:
         """The checks, which accept a token of one paper for that paper's requests alone."""
@@ -220,12 +251,14 @@ class HomeHandler(GuardedHandler):
         match target_of(self.path, self.only):
             case HomePath(path="/") | PaperPath(path="/") | PaperWithoutSlash():
                 return True
+            case HomePath(path=path):
+                return path == ALLOW_PAGE
             case object():
                 return False
 
     def _refuse(self, e: HTTPError) -> None:
         """Send a refusal, to a browser that opens a page as one with the way back to the list."""
-        self._retry = e.code == 503
+        self._also = ("Retry-After", str(AGAIN)) if e.code == 503 else ("Allow", "POST") if e.code == 405 else None
         if not self._wants_page():
             self._json(e.body, e.code)
             return
@@ -240,11 +273,19 @@ class HomeHandler(GuardedHandler):
         self._send(e.code, page.encode(), kind, csp=page_policy(page), reason=e.reason)
 
     def end_headers(self) -> None:
-        """The headers of every answer, and when to come back for one that was not ready."""
-        if self._retry:
-            self._retry = False
-            self.send_header("Retry-After", str(AGAIN))
+        """The headers of every answer, and what a refusal adds."""
+        if self._also is not None:
+            self.send_header(*self._also)
+            self._also = None
         super().end_headers()
+
+    def _challenge(self) -> str:
+        """The WWW-Authenticate of a 401: at the MCP address, where an agent's program asks the person to let it in."""
+        match target_of(self.path, self.only):
+            case HomePath(path=path) if path == MCP:
+                return self.web.challenge(self.headers.get("Host") or "")
+            case object():
+                return super()._challenge()
 
     def do_GET(self) -> None:
         """Answer without changing anything."""
@@ -259,8 +300,11 @@ class HomeHandler(GuardedHandler):
         """Settle who asks, and have the request answered."""
         target = target_of(self.path, self.only)
         match target:
-            case HomePath(path=path) if path == REDEEM and self.command == "POST":
-                self._redeem(work)
+            case HomePath(path=path) if (answer := self.web.unsigned.get((self.command, path))) is not None:
+                self._unsigned(work, answer)
+                return
+            case HomePath(path=path) if path == MCP:
+                self._mcp(work)
                 return
             case object():
                 pass
@@ -299,19 +343,68 @@ class HomeHandler(GuardedHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
 
-    def _redeem(self, work: ExitStack) -> None:
-        """Change a code for a token. The code is all that is asked: who holds it has no identity here yet."""
+    def _unsigned(self, work: ExitStack, answer: UnsignedAnswer) -> None:
+        """Answer without asking who it is: what is sent is all that counts. Each address has a few such requests at
+        once, and small ones."""
         self._unread = self._turned_away = self.close_connection = True
         self._check_origin()
         size = self.headers.get("Content-Length") or ""
-        if len(size) > 4 or (size.isdigit() and int(size) > CODE_MOST):
+        if len(size) > 4 or (size.isascii() and size.isdigit() and int(size) > CODE_MOST):
             raise HTTPError(413, "요청 본문이 너무 큽니다.", reason="body_too_large")
         caller = self.web.caller(self._opener(), self.headers)
         if not work.enter_context(self.web.seat("code:" + caller)):
             raise refusal_of(TOO_FAST)
         self._read_raw()
         work.enter_context(self.web.activity.request(renew=False))
-        self._reply(self.web.redeem(self._body(), caller, self.headers.get("Host") or ""))
+        self._reply(answer(Unsigned(self._raw, self._body, caller, self.headers.get("Host") or "")))
+
+    def _mcp(self, work: ExitStack) -> None:
+        """Answer a message of an agent's program. Only a token counts here. A person's own computer sends their name with
+        every request, so a page of another site that reaches this address would otherwise act as them."""
+        if self.command != "POST":
+            raise HTTPError(405, "이 주소는 POST 만 받습니다.", reason="method_not_allowed")
+        if self.headers.get("Authorization") is None:
+            self._unread = self._turned_away = self.close_connection = True
+            self._check_origin()
+            raise HTTPError(401, NO_TOKEN, reason="unauthenticated")
+        principal = self._guard()
+        if principal is None or principal.via != "token":
+            raise HTTPError(401, NO_TOKEN, reason="unauthenticated")
+        work.enter_context(self.web.activity.request(renew=False, login=principal.update_login()))
+
+        def inside(method: str, path: str, body: bytes, patience: float) -> Answered:
+            """One question of the message to this home."""
+            try:
+                return self._inside(work, principal, PaperQuestion(method, path, body, patience))
+            except HTTPError as refused:
+                return Answered(refused.code, json_reply(refused.body).body)
+
+        status, message = self.web.mcp(self.headers.get("Host") or "", self._raw, self.headers.get, inside)
+        self._send(*(Reply(status, b"", "text/plain") if message is None else json_reply(message, status)))
+
+    def _inside(self, work: ExitStack, principal: Principal, asked: PaperQuestion) -> Answered:
+        """Answer a question of an agent's message as if it had come by itself: the list, or a paper's server, which
+        judges the token again."""
+        match target_of(asked.path):
+            case HomePath(path="/api/papers") if asked.method == "GET":
+                host = self.headers.get("Host") or ""
+                reply = self.web.papers(HomeRequest(principal, self.web.sight(principal), {}, {}, "", host))
+                return Answered(reply.code, reply.body)
+            case PaperPath(paper=paper) as target:
+                guards = self.web.door(paper).guards
+                guards.admit(guards.identify(self.headers, self._peer()), self.headers.get("Host"), self.headers)
+            case HomePath() | PaperWithoutSlash() | Nowhere():
+                raise HTTPError(404, NO_PATH % asked.path[:100], reason="not_found")
+        work.enter_context(self.web.activity.request(renew=asked.method == "POST", login=principal.update_login()))
+        stated = [(name, value) for name in JSON_HEADERS if (value := self.headers.get(name)) is not None]
+        stated.append(("Content-Type", "application/json"))
+        socket = self._socket(paper, principal)
+        with forward(socket, asked.method, target.target, stated, asked.body, asked.patience) as answer:
+            match answer:
+                case NotAnswering():
+                    raise self._not_now()
+                case Forwarded():
+                    return Answered(answer.status, b"".join(answer.pieces()))
 
     def _reply(self, answer: Reply | CannotDo) -> None:
         """Send what a route answered."""
@@ -368,9 +461,9 @@ class HomeHandler(GuardedHandler):
         login = principal.update_login()
         work.enter_context(self.web.activity.request(renew=posted or metadata, login=login))
 
-    def _paper(self, work: ExitStack, principal: Principal, asked: PaperPath) -> None:
-        """Hand the request to the paper's server."""
-        match self.web.reach(asked.paper):
+    def _socket(self, paper: PaperId, principal: Principal) -> Path:
+        """Where the paper's server listens, or the refusal while it does not."""
+        match self.web.reach(paper):
             case NoPaper():
                 raise HTTPError(404, NO_SUCH_PAPER, reason="no_such_paper")
             case Starting():
@@ -379,7 +472,11 @@ class HomeHandler(GuardedHandler):
                 said = words if principal.role == "owner" else Words("")
                 raise HTTPError(503, said or STOPPED, reason=reason)
             case Listening(socket=socket):
-                pass
+                return socket
+
+    def _paper(self, work: ExitStack, principal: Principal, asked: PaperPath) -> None:
+        """Hand the request to the paper's server."""
+        socket = self._socket(asked.paper, principal)
         self._count(work, principal, asked)
         try:
             with forward(socket, self.command, asked.target, self._stated(principal), self._raw) as answer:

@@ -270,6 +270,7 @@ class Home {
     this.login = asText(me.login);
     this.name = asKnownText(me.name) || this.login;
     this.role = asText(me.role);
+    this.address = asKnownText(body.address);
     this.picture = picture.startsWith('https://') ? picture : '';
     this.may = { add: asFlag(can.add), access: asFlag(can.access), connect: asFlag(can.connect) };
     this.sources = { github: asFlag(sources.github), folders: asFlag(sources.folders) };
@@ -935,6 +936,7 @@ function nextLook() {
 
 /** Read the list, and now and then the rest, and draw them. One reading runs at a time; a call during one asks for another. */
 async function refresh() {
+  if (TO_ALLOW) return;
   clearTimeout(refreshTimer);
   if (reading) {
     readAgain = true;
@@ -1623,15 +1625,17 @@ let agents = null;
 /** @type {ReturnType<typeof setInterval> | undefined} */
 let connectTimer;
 
-/** Open the connect dialog with a code that works. */
+/** Open the connect dialog. A code is asked for when the person opens the way that needs one. */
 function openConnect() {
   if (dialog('connect').open) return;
   dialog('connect').showModal();
   box('connect-title').focus();
   box('connect-trouble').textContent = box('connect-state').textContent = '';
+  box('connect-done').hidden = true;
+  drawWays();
   drawAgents();
   drawCode();
-  if (!code?.left()) void newCode();
+  if (part('connect-other', HTMLDetailsElement).open && !code?.left()) void newCode();
   void readAgents();
   let ticks = 0;
   connectTimer = setInterval(() => {
@@ -1640,6 +1644,14 @@ function openConnect() {
   }, 1000);
 }
 dialog('connect').addEventListener('close', () => clearInterval(connectTimer));
+
+/** What the person gives their agent, and the address for a program that asks for one. */
+function drawWays() {
+  const address = home?.address ?? '';
+  box('connect-words').textContent = say('이 안내를 읽고 Limn에 연결해 줘: {address}/setup', { address });
+  box('connect-mcp').textContent = address + '/mcp';
+  button('connect-words-copy').disabled = button('connect-mcp-copy').disabled = !address;
+}
 
 /** Ask for a new code. */
 async function newCode() {
@@ -1687,7 +1699,7 @@ function drawCode() {
   if (!over && box('connect-state').textContent) box('connect-state').textContent = '';
 }
 
-/** Read the agents; one of mine that was not there before has used the code on the screen. */
+/** Read the agents; one of mine that was not there before has just been connected. */
 async function readAgents() {
   const outcome = await ask('/api/agents');
   if (!(outcome instanceof Answer)) return;
@@ -1695,10 +1707,14 @@ async function readAgents() {
     const before = agents;
     agents = asList(outcome.body.agents, (entry) => new Agent(entry));
     const come = before && agents.find((one) => one.mine && !before.some((old) => old.id === one.id));
-    if (come && code && !code.used) {
-      code.used = true;
+    if (come) {
+      if (code && part('connect-other', HTMLDetailsElement).open) code.used = true;
       drawCode();
-      toast(say('{device}의 에이전트를 연결했습니다.', { device: come.device }));
+      const done = say('{device}: 연결됐습니다. 이제 논문 폴더에서 에이전트에게 “핀 확인해줘”라고 하세요.', {
+        device: come.device,
+      });
+      box('connect-done').textContent = done;
+      box('connect-done').hidden = false;
     }
   } catch {
     return;
@@ -1765,16 +1781,89 @@ async function revoke(agent) {
   await readAgents();
 }
 
-/** Copy the command; without the clipboard it is selected for the person to copy. */
-async function copyCommand() {
-  if (!code?.left()) return;
+/** Copy what a place shows; without the clipboard it is selected for the person to copy. @param {string} place */
+async function copyShown(place) {
   try {
-    await navigator.clipboard.writeText(commandOf(code));
+    await navigator.clipboard.writeText(box(place).textContent ?? '');
     toast(say('복사했습니다.'));
   } catch {
-    window.getSelection()?.selectAllChildren(box('connect-command'));
-    toast(say('복사하지 못했습니다. 선택된 명령을 직접 복사하세요.'));
+    window.getSelection()?.selectAllChildren(box(place));
+    toast(say('복사하지 못했습니다. 선택된 글을 직접 복사하세요.'));
   }
+}
+
+// ---------------------------------------------------------------- letting an agent's program in
+
+// An agent's program sends the browser to this path with its question in the query (limn.home.page_answer).
+const TO_ALLOW = window.location.pathname === '/oauth/authorize';
+
+/** Where the browser goes after the answer, in words. @param {Record<string, unknown>} place */
+function backTo(place) {
+  const name = asText(place.name);
+  if (place.kind === 'site') return say('누르면 {name} 사이트로 돌아갑니다.', { name });
+  if (place.kind === 'program')
+    return say('누르면 {name} 앱으로 돌아갑니다. ({address})', { name, address: asText(place.address) });
+  return say(
+    '누르면 이 컴퓨터의 에이전트로 돌아갑니다. 에이전트가 다른 컴퓨터에 있으면 페이지가 열리지 않습니다. 그때는 그 페이지의 주소를 복사해 에이전트에 붙여넣으세요.',
+  );
+}
+
+/** Ask the person whether the program may be their agent. */
+async function askToAllow() {
+  const request = window.location.search.slice(1);
+  const [about, asked] = await Promise.all([
+    ask('/api/home'),
+    ask('/api/agents/asked?' + new URLSearchParams({ request })),
+  ]);
+  box('home').hidden = true;
+  box('allow').hidden = false;
+  /** Say how it ended; nothing is left to press. @param {string} title @param {string} place @param {string} text */
+  const end = (title, place, text) => {
+    box('allow-title').textContent = title;
+    box('allow-question').hidden = box('allow-act').hidden = true;
+    box('allow-trouble').textContent = '';
+    box(place).textContent = text;
+    box('allow-title').focus();
+  };
+  if (!(asked instanceof Answer)) return end(say('연결할 수 없습니다'), 'allow-trouble', failure(asked));
+  if (!(about instanceof Answer)) return end(say('연결할 수 없습니다'), 'allow-trouble', failure(about));
+  const program = asText(asked.body.program);
+  box('allow-title').textContent = say('“{program}”의 연결을 허용할까요?', { program });
+  box('allow-who').textContent = say('{login} 님의 에이전트로 이 서버에서 일합니다.', {
+    login: new Home(about.body).login,
+  });
+  box('allow-back').textContent = backTo(asRecord(asked.body.returns_to));
+  box('allow-title').focus();
+  let waiting = 0,
+    sending = false;
+  /** Take a press only once the page has been in front for a moment: another window that closes under a double click
+   * would hand its second press to this one. */
+  const arm = () => {
+    if (sending) return;
+    clearTimeout(waiting);
+    button('allow-yes').disabled = true;
+    waiting = setTimeout(() => (button('allow-yes').disabled = false), 1000);
+  };
+  window.addEventListener('focus', arm);
+  document.addEventListener('visibilitychange', arm);
+  arm();
+  /** @param {boolean} allow */
+  const answer = async (allow) => {
+    clearTimeout(waiting);
+    sending = true;
+    button('allow-no').disabled = button('allow-yes').disabled = true;
+    const outcome = await ask('/api/agents/allow', { request, allow });
+    if (!(outcome instanceof Answer)) {
+      box('allow-trouble').textContent = failure(outcome);
+      sending = button('allow-no').disabled = button('allow-yes').disabled = false;
+      return;
+    }
+    const title = allow ? say('허용했습니다') : say('취소했습니다');
+    end(title, 'allow-after', say('에이전트로 돌아가세요. 이 창은 닫아도 됩니다.'));
+    window.location.assign(asText(outcome.body.go));
+  };
+  button('allow-yes').addEventListener('click', () => void answer(true));
+  button('allow-no').addEventListener('click', () => void answer(false));
 }
 
 // ---------------------------------------------------------------- who is let in, and who sees a paper
@@ -2445,7 +2534,12 @@ function listen() {
   button('connect-open').addEventListener('click', openConnect);
   button('connect-close').addEventListener('click', () => dialog('connect').close());
   button('connect-new').addEventListener('click', () => void newCode());
-  button('connect-copy').addEventListener('click', () => void copyCommand());
+  button('connect-copy').addEventListener('click', () => void copyShown('connect-command'));
+  button('connect-words-copy').addEventListener('click', () => void copyShown('connect-words'));
+  button('connect-mcp-copy').addEventListener('click', () => void copyShown('connect-mcp'));
+  box('connect-other').addEventListener('toggle', () => {
+    if (part('connect-other', HTMLDetailsElement).open && !code?.left()) void newCode();
+  });
   box('connect-how').addEventListener('click', (event) => {
     const chosen = event.target instanceof Element ? event.target.closest('button') : null;
     if (!chosen) return;
@@ -2477,7 +2571,10 @@ await readWords();
 if (ENGLISH) translatePage();
 document.documentElement.removeAttribute('data-words');
 listen();
-drawList();
-await refresh();
-openAccountAgain();
-openWhatIsAskedFor();
+if (TO_ALLOW) await askToAllow();
+else {
+  drawList();
+  await refresh();
+  openAccountAgain();
+  openWhatIsAskedFor();
+}
