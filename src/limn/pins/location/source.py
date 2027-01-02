@@ -365,7 +365,7 @@ def beside_blank(
     the line printed the highest or the lowest row of the words the box holds (held, as held_words reads them, of
     printed, the page's; _rows_printed, page_h being the height of the page as SyncTeX has it): a paragraph that goes on
     on the next page, a display broken over two, a page of another PDF and LuaTeX's text are. It is not sure when one
-    word of each such row tells so and some point names another line: LuaTeX gives that line to a letter of another
+    word in each such row tells so and some point names another line: LuaTeX gives that line to a letter of another
     display too.
 
     chosen stands as well, with nothing asked, for a box of one point and for lines of the one file its points name that
@@ -398,12 +398,13 @@ def _rows_printed(
     """How many words tell that line printed them, for the highest and for the lowest row of the words of a box (words, one
     or more, of printed, the page's) that it did print: SyncTeX names it for the words and no other line (_words_named).
 
-    Two words tell. A page of another PDF has no more than that to say so, as its text leaves no box of its own. One does
-    not: SyncTeX names the nearest line for a blank place, and the blank before a row of an `aligned` for the first letter
-    of the row. So a word alone in its row of the box is asked with the one printed nearest to it in the row, and tells by
-    itself only from within a box that the line set on the page (synctex_view). A line that prints on the next page has
-    on this one no more than its head and its foot, boxes without a width or a height, and where the page has two columns
-    the bodies of the page and of each, which hold every row (line_boxes)."""
+    Two words tell, and a longer word alone in its row does. A page of another PDF has no more than that to say so, as its
+    text leaves no box of its own. One letter does not: SyncTeX names the nearest line for a blank place, and the blank
+    before a row of an `aligned` for a letter alone in it. Nor does a number, which may be the page's. Either is asked with
+    the longer word printed nearest to it in its row, and tells by itself only from within a box that the line set on the
+    page (synctex_view). A line that prints on the next page has on this one no more than its head and its foot, boxes
+    without a width or a height, and where the page has two columns the bodies of the page and of each, which hold every
+    row (line_boxes)."""
     edges = _edge_words(words)
     rows = dict.fromkeys(tuple(_level(edges, word)) for word in _highest_and_lowest(edges))
     named = {row: _words_named(pdf, page, row, line) for row in rows}
@@ -411,15 +412,17 @@ def _rows_printed(
         beside = _nearest_level(printed, row[0]) if named[row] == len(row) == 1 else None
         if beside is not None and _at_middle(pdf, page, beside)[1] == line:
             named[row] = 2
-    if 1 in named.values():
+    unsure = [row for row in rows if named[row] == 1 and all(len(w.text) < 2 or w.text.isdigit() for w in row)]
+    if unsure:
         boxes = line_boxes([box for box in synctex_view(pdf, *line, page_hint=page) if box[0] == page], page_h)
-        named = {row: told if told != 1 or _is_in(row, boxes) else 0 for row, told in named.items()}
+        named.update({row: 0 for row in unsure if not _is_in(row, boxes)})
     return [told for told in named.values() if told]
 
 
 def _nearest_level(printed: Sequence["PageWord"], word: "PageWord") -> "PageWord | None":
-    """The word of a page printed nearest to word on its left or its right, in the same row; None when it stands alone."""
-    others = [w for w in _level(printed, word) if w != word]
+    """The word of two characters or more of a page that is printed nearest to word on its left or its right, in the same
+    row; None when there is none."""
+    others = [w for w in _level(printed, word) if w != word and len(w.text) > 1]
     return min(others, key=lambda w: max(w.left - word.right, word.left - w.right), default=None)
 
 

@@ -9,6 +9,7 @@ runs a real build and asks over the pick's HTTP entry.
 Run: uv run pytest -q src/limn/pins/location/tests/test_pick_built_source.py
 """
 
+import dataclasses
 import itertools
 import json
 import os
@@ -480,13 +481,13 @@ class BesideBlank(Base):
     def told(self, points, printed=(), words=(WORD,), named=BLANK, beside=None):
         """beside_blank's answer where the box's points name points, one after another, and each word of the box names
         named, and BLANK's line prints the boxes printed (page, x, y, w, h). beside is what a word of the page right of
-        the box, in the row of WORD, names."""
+        the box, in the row of WORD, names, and its text."""
 
         def synctex_edit(pdf, page, x, y):
             """BLANK at the page's corner, beside right of the box, and named at the middle of a word of it."""
-            return self.BLANK if (x, y) == (0, 0) else beside if x > 200.0 else named
+            return self.BLANK if (x, y) == (0, 0) else beside[0] if beside and x > 200.0 else named
 
-        around = [*words, *([] if beside is None else [pick_source.PageWord(240.0, 101.0, 250.0, 109.0, "(1)")])]
+        around = [*words, *([] if beside is None else [pick_source.PageWord(240.0, 101.0, 250.0, 109.0, beside[1])])]
 
         answers = {(float(at), 105.0): hit for at, hit in enumerate(points)}
         with (
@@ -524,16 +525,27 @@ class BesideBlank(Base):
             with self.subTest(points=points, words=len(words)):
                 self.assertEqual(self.told(points, here, words), ((*self.BLANK, 7), sure, None))
 
-    def test_two_words_of_a_row_tell_who_printed_it(self):
+    def test_words_tell_who_printed_them_without_a_box(self):
         """A page of another PDF that the line put in leaves no box of its text. Two words of a row that all name the line
-        tell that it printed them, the second one right of the box too; a formula's number beside its letter names the
-        formula."""
-        second, kept = pick_source.PageWord(110.0, 100.0, 116.0, 110.0, "y"), ((*self.BLANK, 7), True, None)
-        points = [self.BLANK, self.BLANK]
+        tell that it printed them, and so does a longer word alone in its row. A letter or a number does with a longer word
+        beside it that names the line too. A formula's number beside a letter names the formula, and a letter across the
+        gutter may stand after a blank itself."""
+        points, kept = [self.BLANK, self.BLANK], ((*self.BLANK, 7), True, None)
+        second = pick_source.PageWord(110.0, 100.0, 116.0, 110.0, "y")
         self.assertEqual(self.told(points, words=(self.WORD, second)), kept)
-        self.assertEqual(self.told(points, beside=self.BLANK), kept)
-        self.assertEqual(self.told([*points, ("main.tex", 4)], beside=self.BLANK), kept)
-        self.assertEqual(self.told(points, beside=("main.tex", 4)), (None, True, self.BLANK))
+        gone, formula = (None, True, self.BLANK), ("main.tex", 4)
+        for text, beside, told in (
+            ("Abstract", None, kept),
+            ("12", None, gone),
+            ("12", (self.BLANK, "34"), kept),
+            ("x", (self.BLANK, "axis"), kept),
+            ("x", (self.BLANK, "y"), gone),
+            ("x", (formula, "(1)"), gone),
+        ):
+            with self.subTest(text=text, beside=beside):
+                self.assertEqual(
+                    self.told(points, words=(dataclasses.replace(self.WORD, text=text),), beside=beside), told
+                )
 
     def test_a_word_a_little_above_or_below_the_line_s_box_is_in_it(self):
         """pdftotext's box of a word is taller than TeX's of its letters, so the middle of the one may be a point or so off
@@ -871,6 +883,7 @@ class RealBuild(Base):
             "\\noindent\\includegraphics[height=.9\\textheight]{sheet.pdf}\\newpage\n%% %s %s\nAfter it.\n\\end{document}\n"
         )
         picked, words = self.chapter_after_a_formula("", "", "", kept=False, document=document)
+        self.assertEqual(self.blank, 4)
         row = [w for w in words if words[0].top <= (w.top + w.bottom) / 2 <= words[0].bottom]
         self.assertGreater(len(row), 1, words)
         for held in (row[:1], row[-1:], row):
