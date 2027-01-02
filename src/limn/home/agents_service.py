@@ -117,9 +117,12 @@ class Agents:
             case CannotDo() as why:
                 return why
             case str() as login:
-                pass
+                return self.give(login, device) or NOT_GOOD
+
+    def give(self, login: Login, device: str) -> NewAgent | None:
+        """A token for an agent of login that is called device; None for who may have none."""
         if not self.may_have(login):
-            return NOT_GOOD
+            return None
         row, secret = self.create(login, device)
         return NewAgent(row["id"], login, secret)
 

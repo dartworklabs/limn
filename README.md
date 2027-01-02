@@ -473,11 +473,12 @@ limn url papers
 | Put pins back | `limn home restore <file>` |
 | Start, stop, update | `limn start papers`, `limn stop papers`, `limn update` |
 
-To connect an agent, choose **Connect agent** on the page of the home and run the command it shows on the computer where
-the agent works. It keeps a token there and asks whether your agents get the skill in every folder or only in this
-project. The skill follows the version of the home by itself. With `--mcp` the command also prints how to register the
-[MCP](https://modelcontextprotocol.io) server. On Linux without systemd run `limn home run`. On macOS a home runs with
-`--auth local`, on a computer that only you log in to, or behind your own login page (`--auth trusted-proxy`).
+To connect an agent, choose **Connect agent** on the page of the home, copy the text and give it to the agent. The agent
+adds the home as an [MCP](https://modelcontextprotocol.io) server, and you press **Allow** on the page that opens. An
+app that takes an MCP address needs only `https://<your home>/mcp`. Then say "check the pins" in the paper's folder. For
+a computer that cannot open a browser, **Other ways** has a command with a one-time code. On Linux without systemd run
+`limn home run`. On macOS a home runs with `--auth local`, on a computer that only you log in to, or behind your own
+login page (`--auth trusted-proxy`).
 
 The handbook has [everything about homes](docs/handbook/home.md) (in Korean).
 

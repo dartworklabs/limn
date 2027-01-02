@@ -39,8 +39,8 @@ _DEVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 _CODE = re.compile(r"[!-~]{1,200}")
 
 DESCRIPTION = """\
-Connect the agents of this computer to a Limn home, which serves many papers from one address. In the home, [내 에이전트]
-(My agents) shows the command with a one-time code. The code is exchanged for a token, which is kept in a file only this
+Connect the agents of this computer to a Limn home, which serves many papers from one address. In the home, [에이전트 연결]
+(Connect agent) shows the command with a one-time code, under "다른 방법" (Other ways). The code is exchanged for a token, which is kept in a file only this
 account can read and is never printed. The agent skill is installed as well: for every folder of this computer, or only
 for the project you are in. It is one small file that sends an agent to `limn skill`, and that prints the skill as the
 newest connected home knows it, so there is nothing to update."""
@@ -218,7 +218,10 @@ def _list(links: Links) -> int:
             case NoTokenFile():
                 pass  # forgotten by another command just now
     if not homes:
-        print("limn: no home is connected; a home shows the command under [내 에이전트] (My agents)", file=sys.stderr)
+        print(
+            "limn: no home is connected; a home shows the command under [에이전트 연결] (Connect agent)",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -233,7 +236,7 @@ def _forget(links: Links, address: str) -> int:
     if not links.forget(home):
         return _refused("%s is not connected; limn connect --list shows what is" % home.url())
     print("Removed the token of %s from this computer." % home.url())
-    print("The token itself stays valid until you end it in the home under [내 에이전트] (My agents).")
+    print("The token itself stays valid until you end it in the home under [에이전트 연결] (Connect agent).")
     return 0
 
 
@@ -257,7 +260,7 @@ def _why_not(
         case CodeRefused(sentence):
             return (
                 "the home did not take the code: it has expired, was used already or is mistyped. Get a new one under "
-                "[내 에이전트] (My agents) at %s. The home said: %s" % (url, sentence)
+                "[에이전트 연결] (Connect agent) at %s. The home said: %s" % (url, sentence)
             )
         case TooManyTries():
             return "the home takes no more codes from this computer for now; wait a minute and try again"

@@ -29,6 +29,7 @@ from limn.administration import (
     token_create,
     token_revoke,
 )
+from limn.connect import served_message
 from limn.home import (
     Home,
     HomeNeeds,
@@ -99,6 +100,7 @@ def needs(address: str | None, data: Path) -> HomeNeeds:
         one_start=config_dir() / ".homes.lock",
         create_token=lambda folder, login, device, record: token_create(folder, None, record, AgentOf(login, device)),
         revoke_token=token_revoke,
+        mcp=served_message,
         tokens_css=look.tokens,
         font_version=look.font_version,
         messages=look.messages,

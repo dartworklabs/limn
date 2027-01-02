@@ -465,9 +465,10 @@ limn url papers
 | 핀 되살리기 | `limn home restore <파일>` |
 | 켜기, 끄기, 업데이트 | `limn start papers`, `limn stop papers`, `limn update` |
 
-에이전트를 연결하려면 홈 화면에서 **에이전트 연결**을 누르고, 나온 명령을 에이전트를 쓰는 컴퓨터에서 실행합니다. 그
-컴퓨터에 토큰을 두고, 스킬을 모든 폴더에 둘지 이 프로젝트에만 둘지 묻습니다. 스킬은 홈의 버전을 저절로 따라갑니다.
-`--mcp`를 더하면 [MCP](https://modelcontextprotocol.io) 서버를 등록하는 명령도 보여 줍니다. systemd가 없는 Linux에서는
+에이전트를 연결하려면 홈 화면에서 **에이전트 연결**을 누르고, 글을 복사해 에이전트에게 줍니다. 에이전트가 홈을
+[MCP](https://modelcontextprotocol.io) 서버로 등록하고, 열리는 화면에서 **허용**만 누르면 됩니다. MCP 주소를
+넣는 앱에는 `https://<홈 주소>/mcp`만 넣으면 됩니다. 그다음 논문 폴더에서 "핀 확인해줘"라고 하세요. 브라우저를
+열 수 없는 컴퓨터에서는 **다른 방법**에 있는 일회용 코드 명령을 씁니다. systemd가 없는 Linux에서는
 `limn home run`을 씁니다. macOS에서는 혼자 로그인하는 컴퓨터라면 `--auth local`로, 아니면
 회사의 로그인 페이지 뒤(`--auth trusted-proxy`)에서 씁니다.
 

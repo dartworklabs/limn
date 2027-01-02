@@ -1,4 +1,4 @@
-"""The home page's files as the server answers them: GET /, /home.css, /home.js, /sw.js and /home_en.json.
+"""The home page's files as the server answers them: GET / and /oauth/authorize, /home.css, /home.js, /sw.js and /home_en.json.
 
 The page is written by hand in page/ and served as it is, but for a few places filled once at the start: the default
 language, the content keys of its stylesheet and script, and the font's version. The viewer's design tokens come as a
@@ -16,6 +16,7 @@ from typing import Literal
 from limn.web.csp import page_policy
 from limn.web.reply import JSON_TYPE, Reply
 
+ALLOW_PAGE = "/oauth/authorize"  # where an agent's program sends the person; home.js shows its question there
 PAGE_DIR = Path(__file__).resolve().parent / "page"
 # The tokens' one place that a paper's viewer fills with the instance's colour (limn.viewer.assemble.run_page). The home
 # has no label of its own colour, so it takes the primary one.
@@ -60,9 +61,11 @@ def read_home_page(tokens: str, ui_lang: Literal["ko", "en"] | None, *, font_ver
         if page.count(place) != 1:
             raise ValueError("the home page must have %s once" % place)
         page = page.replace(place, value)
+    whole = _text(page.encode(), "text/html; charset=utf-8", page_policy(page))
     return HomePage(
         {
-            "/": _text(page.encode(), "text/html; charset=utf-8", page_policy(page)),
+            "/": whole,
+            ALLOW_PAGE: whole,
             "/home.css": _text(css, "text/css; charset=utf-8"),
             "/home.js": _text(script, "text/javascript; charset=utf-8"),
             "/sw.js": _text(_read("sw.js").encode(), "text/javascript; charset=utf-8"),

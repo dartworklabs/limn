@@ -116,7 +116,7 @@
 
 ## 요청 하나가 지나는 길
 
-1. 홈이 단독 서버와 같은 순서와 같은 코드(`web/`, `security/`)로 본문 경계, 중복 헤더, Host·Origin, 신원, 명단을 검사한다. 들어올 수 없는 요청은 본문을 읽기 전에 거절하고 연결을 끊는다.
+1. 홈이 단독 서버와 같은 순서와 같은 코드(`web/`, `security/`)로 본문 경계, 중복 헤더, Host·Origin, 신원, 명단을 검사한다. 들어올 수 없는 요청은 본문을 읽기 전에 거절하고 연결을 끊는다. 신원보다 먼저 답하는 경로는 [HTTP](#http)의 표에 **신원 없이**로 적힌 것뿐이고, 본문은 8 KiB까지만 읽는다.
 2. 통과한 요청을 새로 만들어 논문 서버의 소켓에 보낸다. 받은 바이트를 그대로 흘리지 않는다.
 3. 논문 서버가 같은 명단·토큰·열람 파일을 읽어 입장, 이 논문을 볼 수 있는지, 역할을 다시 판단한다.
 
@@ -231,8 +231,31 @@
 
 앱은 에이전트를 부르지 않는다. 사용자가 원하는 컴퓨터에서 원하는 도구로 돌린다.
 
-1. 화면의 [에이전트 연결]이 일회용 코드가 든 명령을 준다. `uvx`로 홈과 같은 판을 받아 도는 한 줄이라, `limn`이 없는 컴퓨터에서도 그대로 돌고 그때 설치할지 묻는다. 그 컴퓨터에 `uv`는 있어야 한다.
+### MCP 주소로 잇기
+
+홈은 `/mcp`에서 MCP 서버로 답한다. 사용자가 하는 일은 셋이다.
+
+1. [에이전트 연결]의 글을 복사해 에이전트에게 준다. 에이전트는 `/setup`을 읽고 자기 프로그램에 맞게 MCP 주소를 등록한다. MCP 주소를 넣는 칸이 있는 프로그램이면 주소만 넣어도 된다.
+2. 브라우저에 뜬 화면에서 [허용]을 누른다. 로그인 화면은 없다. 홈이 이미 누구인지 안다([들어오는 문](#들어오는-문)).
+3. 논문 폴더에서 에이전트에게 “핀 확인해줘”라고 한다.
+
+- **홈이 스스로 허가를 낸다.** 프로그램은 OAuth 2.1의 순서(등록, 사람의 허용, PKCE `S256`으로 코드 바꾸기)를 따르고, 끝에 받는 것은 아래의 에이전트 토큰이다. 기기 이름의 자리에는 프로그램의 이름이 남는다. 범위는 `pins` 하나이고 갱신 토큰은 없다. 사람이 끊을 때까지 통한다.
+- **등록은 기억하지 않는다.** 홈이 프로그램에 주는 번호 안에 그 이름과 돌아갈 주소가 그대로 들어 있다. 신원 없이 닿는 경로가 서버에 아무것도 쌓지 못하게 하려는 것이다. 프로그램의 이름은 누구나 지어낼 수 있으므로, 화면은 이름이 프로그램이 댄 것이라고 밝히고 돌아갈 곳을 함께 보인다.
+- **돌아갈 주소**는 `https`, 이 컴퓨터의 loopback(포트는 달라도 된다), 프로그램 고유의 스킴만 받는다. `javascript:`처럼 브라우저가 실행하는 스킴, 브라우저나 운영체제의 스킴, 안에 다른 웹 주소가 든 주소는 받지 않는다. 화면에는 앱이라고 나오는데 코드는 다른 사이트로 갈 수 있기 때문이다. 홈은 이 주소나 프로그램이 낸 어떤 주소에도 스스로 접속하지 않는다.
+- **허용은 사람이 한다.** `editor` 이상이 화면에서 누른다. 다른 사이트의 페이지가 대신 보낸 요청은 받지 않고, 겹친 창으로 누르게 하는 속임수를 막으려고 단추는 창이 앞에 온 뒤 1초가 지나야 눌린다. 다만 그 사람의 컴퓨터에서 이미 도는 프로그램은 그 사람의 신원으로 요청할 수 있어 막지 못한다. 그 컴퓨터에서 이미 그 사람으로 일할 수 있는 프로그램이기 때문이다. 허용하면 5분 동안 한 번만 쓸 수 있는 코드가 그 주소로 간다. 한 사람이 동시에 스무 개까지 갖는다.
+- **도구는 `limn mcp`의 여섯과 `read_guide`다.** 서버는 에이전트의 작업 폴더를 모르므로 논문은 `paper`(주소)나 `repository`(`origin`의 주소)로 받는다. 토큰으로 그 논문에 할 수 있는 일만 한다.
+- **쓰는 법도 함께 간다.** 핀을 다루는 법([`guide/SKILL.md`](../../src/limn/connect/guide/SKILL.md))을 MCP의 스킬(`io.modelcontextprotocol/skills`)로 내고, 그 기능이 없는 프로그램을 위해 `read_guide` 도구로도 낸다. 그래서 컴퓨터마다 스킬을 두지 않아도 된다. 이 길에서는 글을 홈이 준다. 사용자가 그 홈을 MCP 서버로 직접 믿은 뒤이기 때문이다.
+
+MCP 메시지는 [`served_service.py`](../../src/limn/connect/served_service.py), 허가는 [`grants_routes.py`](../../src/limn/home/grants_routes.py)에 있다. 출처: [ADR-0173](../adr/0173-an-agent-joins-over-mcp.md).
+
+### 일회용 코드로 잇기
+
+브라우저를 열 수 없는 컴퓨터에서 쓴다. [에이전트 연결]의 [다른 방법]에 있다.
+
+1. 화면이 일회용 코드가 든 명령을 준다. `uvx`로 홈과 같은 판을 받아 도는 한 줄이라, `limn`이 없는 컴퓨터에서도 그대로 돌고 그때 설치할지 묻는다. 그 컴퓨터에 `uv`는 있어야 한다.
 2. 에이전트를 쓰는 컴퓨터에서 한 번 실행한다. 명령은 코드를 토큰으로 바꿔 그 컴퓨터에 `0600`으로 두고, 스킬을 모든 폴더에 둘지 지금 프로젝트에만 둘지 묻는다. 스킬은 홈의 판을 저절로 따라간다([instances.md](instances.md) §에이전트가 읽는 스킬). `--mcp`를 주면 MCP 등록 명령도 낸다([instances.md](instances.md) §홈에 연결하기).
+
+### 토큰과 코드
 
 - 코드는 10분 동안 한 번만 쓸 수 있고 메모리에만 있다. 한 사람이 동시에 다섯 개까지 갖는다. 틀린 코드는 접속한 주소마다 1분에 10번까지다.
 - 토큰의 역할은 늘 `agent`이고 만든 사람이 보는 모든 논문에 통한다. 만든 사람과 기기 이름이 핀에 남는다.
@@ -390,13 +413,19 @@ limn url papers                                   # 사람들이 여는 주소
 | `GET /api/agents` · `POST /api/agents/{id}/revoke` | 사람 | 내 에이전트. `owner`에게는 모두 |
 | `POST /api/agents/code` | `editor` 이상 | `code`, `expires_in`, `address`, `command` |
 | `POST /api/agents/redeem` | **신원 없이** 코드로만 | `token`, `id`, `login`, `name`, `address` |
+| `GET /api/agents/asked?request=` | `editor` 이상 | 프로그램이 연 `/oauth/authorize`의 질의를 그대로 받아 `program`과 `returns_to`(`kind`는 `computer`·`site`·`program`, `name`, `address`)를 준다 |
+| `POST /api/agents/allow` | `editor` 이상 | `{"request", "allow"}` → `{"go"}`. 브라우저가 이어서 갈 주소다 |
+| `POST /mcp` | 에이전트 토큰 | MCP(Streamable HTTP, 상태 없음). 토큰이 없거나 틀리면 `401`과 `WWW-Authenticate`. 다른 메서드는 `405` |
+| `GET /oauth/authorize` | 들어온 사람 모두 | 허용을 묻는 화면 |
+| `GET /.well-known/oauth-protected-resource`(`/mcp`) · `/.well-known/oauth-authorization-server` · `/.well-known/openid-configuration` · `/setup` | **신원 없이** | 주소뿐인 안내. 논문과 사람은 나오지 않는다 |
+| `POST /oauth/register` · `/oauth/token` | **신원 없이** | 프로그램 등록(기억하지 않는다)과 코드 바꾸기. 오류는 OAuth의 모양이다 |
 
 이유 코드는 아래가 전부다. 논문 항목의 `reason`과 `sync.reason`도 같은 코드를 쓴다. 상태가 적히지 않은 코드는 거절이면 `409`다.
 
 | 묶음 | 코드 |
 | --- | --- |
 | 입장·역할 | `401` `unauthenticated`·`headerless`·`loopback_agent_off`, `403` `not_member`·`not_allowed`·`viewer_only`·`owner_only`·`bad_origin`·`access_unreadable` |
-| 요청 | `400` `bad_field`, `404` `no_such_paper`(없거나 볼 수 없는 논문)·`not_found`(그 밖의 없는 것), `409` `busy`, `413` `body_too_large`, `500` `internal`. 그 밖의 요청 경계 코드는 [api.md](api.md) §오류 응답과 같다 |
+| 요청 | `400` `bad_field`·`bad_request`(프로그램의 허용 요청이 틀렸다), `405` `method_not_allowed`, `404` `no_such_paper`(없거나 볼 수 없는 논문)·`not_found`(그 밖의 없는 것), `409` `busy`, `413` `body_too_large`, `500` `internal`. 그 밖의 요청 경계 코드는 [api.md](api.md) §오류 응답과 같다 |
 | 추가 | `404` `repository_not_found`·`main_not_found`·`no_such_branch`, `403` `folder_not_allowed`, `409` `already_added`·`not_on_github`(저장소에서 받은 폴더가 아니다)·`claimed_elsewhere`·`another_folder`, `507` `disk_full` |
 | GitHub | `502` `github_unreachable`, `token_missing`·`token_expired`·`clone_failed`·`clone_timeout` |
 | 새 커밋 | `diverged`·`sync_blocked`·`leads_outside`(링크가 원고 폴더를 다른 곳으로 돌린다. 추가할 때와 서버를 켤 때도 쓴다) |

@@ -58,6 +58,13 @@
 <p id="list-state" class="unseen" role="status"></p>
 </main>
 <main id="refused" class="refused" hidden><h1 id="refused-title" tabindex="-1"></h1><p id="refused-text"></p><button id="refused-again">다시 시도</button></main>
+<main id="allow" class="allow" hidden><span class="face agent" aria-hidden="true"><svg class="ic"><use href="#i-bot"/></svg></span>
+<h1 id="allow-title" tabindex="-1"></h1>
+<div id="allow-question"><p id="allow-who"></p>
+<ul><li>논문의 핀을 읽고, 답글을 달고, 처리합니다.</li><li>논문을 추가하거나 지우지 못하고, 사람도 바꾸지 못합니다.</li><li>[에이전트 연결]에서 언제든 끊을 수 있습니다.</li></ul>
+<p id="allow-back" class="hint"></p><p class="hint">이름은 프로그램이 스스로 댄 것입니다. 직접 연결을 시작하지 않았다면 취소하세요.</p></div>
+<p id="allow-trouble" class="trouble" role="alert"></p><p id="allow-after" role="status"></p>
+<div class="act" id="allow-act"><button id="allow-no">취소</button><button id="allow-yes" class="primary">허용</button></div></main>
 
 <dialog id="add" class="full" aria-labelledby="add-title">
 <div class="bar"><button id="add-back"><svg class="ic" aria-hidden="true"><use href="#i-chevron-left"/></svg><span>논문</span></button></div>
@@ -127,12 +134,20 @@
 
 <dialog id="connect" class="card" aria-labelledby="connect-title">
 <div class="card-head"><h2 id="connect-title" tabindex="-1">에이전트 연결</h2><button id="connect-close" class="square" aria-label="닫기"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-<p>에이전트를 쓰는 컴퓨터에서 한 번만 실행하세요. 모든 폴더에서 쓸지 그 프로젝트에서만 쓸지는 그때 묻습니다.</p>
+<p>아래 글을 복사해 에이전트에게 주세요. 에이전트가 연결을 준비하고, 열리는 화면에서 [허용]만 누르면 됩니다.</p>
+<div class="code say"><span id="connect-words" tabindex="0"></span><button id="connect-words-copy" class="primary" disabled><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span>복사</span></button></div>
+<p class="over" id="connect-mcp-name">MCP 주소</p>
+<div class="code"><code id="connect-mcp" translate="no" tabindex="0" aria-labelledby="connect-mcp-name"></code><button id="connect-mcp-copy" disabled aria-label="MCP 주소 복사"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span>복사</span></button></div>
+<p class="hint">MCP 주소를 넣는 칸이 있는 앱에는 이 주소만 넣어도 됩니다.</p>
+<p id="connect-done" class="done" role="status" hidden></p>
+<details id="connect-other"><summary>다른 방법</summary>
+<p>브라우저를 열 수 없는 컴퓨터에서는 이 명령을 한 번 실행하세요. 모든 폴더에서 쓸지 그 프로젝트에서만 쓸지는 그때 묻습니다.</p>
 <div class="seg" id="connect-how" role="group" aria-label="연결 방법"><button data-how="skill" aria-pressed="true">스킬</button><button data-how="mcp" aria-pressed="false">MCP</button></div>
 <div class="code"><code id="connect-command" translate="no" tabindex="0" aria-label="연결 명령"></code><button id="connect-copy" disabled><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span>복사</span></button></div>
 <div class="line"><span id="connect-left" class="hint num"></span><button id="connect-new">새 코드</button></div>
 <p id="connect-uv" class="hint"><span>uvx를 찾을 수 없다고 나오면 uv를 먼저 설치하세요.</span> <a href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noopener noreferrer">설치 방법</a></p>
 <p id="connect-trouble" class="trouble" role="alert"></p>
+</details>
 <div id="connect-agents"></div>
 <p class="unseen" id="connect-state" role="status"></p><p class="toast" role="status"></p>
 </dialog>
