@@ -45,7 +45,9 @@ def fake_account(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(swap, "refresh_unit", lambda tools: log.append("refresh"))
     monkeypatch.setattr(
-        swap, "restart_fleet", lambda names, version, *, binary, recovery=False: log.append((names, version, recovery))
+        swap,
+        "restart_fleet",
+        lambda names, version, *, binary, recovery=False, spare=False: log.append((names, version, recovery)),
     )
     (tmp_path / "limn").touch()
     tools = swap.Tools(Path("/usr/bin/uv"), tmp_path / "limn", Path(sys.executable).resolve())
@@ -81,8 +83,8 @@ def test_rollback_restores_old_unit_and_quarantines_candidate(fake_account, monk
     unit.write_text(old)
     monkeypatch.setattr(swap, "reload_units", lambda: None)
 
-    def restart(names, version, *, binary, recovery=False):
-        assert binary == tools.limn
+    def restart(names, version, *, binary, recovery=False, spare=False):
+        assert binary == tools.limn and not spare
         if not recovery:
             unit.write_text("# limn:generated\nbad")
             raise RuntimeError("second failed")
@@ -462,9 +464,11 @@ def test_readiness_failure_prevents_swap_and_is_reported_by_check(fake_account, 
         assert not log and not (state / "pending.json").exists()
 
 
-@pytest.mark.parametrize("scenario", ["ok", "restart_error", "changed", "busy", "revoked"])
+@pytest.mark.parametrize("scenario", ["ok", "restart_error", "in_use", "changed", "busy", "revoked"])
 @pytest.mark.parametrize("owners", [("alice",), ("bob", "alice")])
 def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatch, scenario, owners):
+    """An approved installation ends as the scheduled one does. One that meets somebody at work after the package was
+    replaced is told as busy, as one that met them before, and can be approved again."""
     from limn.administration import update_viewer_service as viewer
 
     state, tools, log = fake_account
@@ -497,12 +501,15 @@ def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatc
             monkeypatch.setattr(swap, "idle_fleet", defer)
         return wheels
 
-    def restart(names, version, *, binary, recovery=False, window=None):
+    def restart(names, version, *, binary, recovery=False, spare=False, window=None):
         log.append((names, version, recovery))
+        assert spare == (recovery and scenario == "in_use")
         if not recovery:
             assert window.pid == os.getpid()
             if scenario == "restart_error":
                 raise RuntimeError("test restart error")
+            if scenario == "in_use":
+                raise fleet.FleetDeferred("review: used in the last 15 minutes", 42)
 
     monkeypatch.setattr(swap, "idle_fleet", lambda version, window: targets)
     monkeypatch.setattr(swap, "prepare", stage)
@@ -519,6 +526,11 @@ def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatc
         assert result["status"] == "rolled_back"
         assert log[-1] == (["paper", "review"], "0.4.79", True)
         assert (state / "blocked").read_text() == "0.4.80"
+    elif scenario == "in_use":
+        assert result["status"] == "busy" and 40 <= result["retry"] <= 42
+        assert log[-1] == (["paper", "review"], "0.4.79", True)
+        assert not (state / "blocked").exists() and not (state / "viewer-job").read_text()
+        assert viewer.propose(state, grant, "0.4.79", "0.4.80", people).ticket != job.ticket
     elif scenario == "ok":
         assert result["status"] == "updated"
         assert log[-1] == (["paper", "review"], "0.4.80", False)

@@ -56,7 +56,7 @@ class Machine:
         self.point()
         self.installed = version
 
-    def restart(self, names, version, *, binary, recovery=False) -> None:
+    def restart(self, names, version, *, binary, recovery=False, spare=False) -> None:
         """One server after the other goes down and comes back on what is installed."""
         for name in names:
             self.servers[name] = ""

@@ -141,6 +141,8 @@ def _cut_off(state: Path, version: str) -> str:
     if read(state / "blocked") == version:
         return "rolled_back"
     last = read(state / "last")
+    if last.startswith(f"deferred {version}:"):  # taken back for a server in use (recover)
+        return "busy"
     return "updated" if last.startswith("updated ") and last.endswith(f" to {version}") else "failed"
 
 

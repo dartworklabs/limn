@@ -1,0 +1,481 @@
+"""An automatic update that meets somebody at work after the new release was installed.
+
+Nothing is wrong with the release then: it is taken back and tried again by a later check. The updater's transaction, its
+choice of the servers to restart and its records are the real ones. The user's systemd and uv are a model in this process,
+on a clock of its own, which keeps what a machine keeps when the updater is killed or the power fails.
+"""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from limn.administration import (
+    update_fleet_service as fleet,
+    update_schedule_service as schedule,
+    update_transaction_service as swap,
+)
+from limn.administration.update_artifacts_parse import wheel_name
+from limn.administration.update_journal_parse import Pending, read_pending
+from limn.administration.update_journal_store import owned, private_dir, read, state_dir, write
+
+OLD, NEW = "0.4.79", "0.4.80"
+
+
+class Cut(BaseException):
+    """The updater's process is gone: none of its handlers sees this."""
+
+
+@dataclass
+class Server:
+    """One instance: the release its process runs ("" when none runs) and when somebody last used it."""
+
+    pid: int = 0
+    runs: str = ""
+    used: int = 0
+    starts: int = 0
+    stopped: bool = False
+
+
+class Account:
+    """One user's systemd, uv tool and visitors. Each effect of the updater is a place where a run can be cut."""
+
+    def __init__(self, home: Path, names: str) -> None:
+        """All servers run OLD and nobody has used them for a while."""
+        self.home, self.state = home, state_dir()
+        self.clock, self.pids, self.installed = 10_000, 100, OLD
+        self.servers: dict[str, Server] = {}
+        for name in names:
+            self.pids += 1
+            self.servers[name] = Server(self.pids, OLD, self.clock - 1000)
+            (home / f"{name}.env").touch()
+        self.on: dict[str, Callable[[], None]] = {}  # what people do once an event of the update has come
+        self.visited = ""  # the instance somebody has open now
+        self.working = False  # whether that one has a request under way at every look
+        self.faults: dict[str, str] = {}  # the instances that fail on NEW, and how
+        self.at, self.cut = 0, 0
+
+    def point(self) -> None:
+        """One more place to end at."""
+        self.at += 1
+        if self.at == self.cut:
+            raise Cut
+
+    def around(self, effect: Callable[..., object]) -> Callable[..., object]:
+        """The effect, with a place to end at before it and one after it."""
+
+        def step(*args: object, **kwargs: object) -> object:
+            """Do it unless the process ends here."""
+            self.point()
+            result = effect(*args, **kwargs)
+            self.point()
+            return result
+
+        return step
+
+    def open(self, name: str) -> None:
+        """Somebody opens the instance and stays."""
+        self.visited = name
+
+    def stop(self, name: str) -> None:
+        """Somebody runs `limn stop`."""
+        self.servers[name] = Server(stopped=True)
+
+    def add(self, name: str) -> None:
+        """Somebody runs `limn start` for an instance that was not running."""
+        (self.home / f"{name}.env").touch()
+        self.servers[name] = Server()
+        self.start(name)
+
+    def happened(self, event: str) -> None:
+        """Let people do, once, what they do at this event."""
+        self.on.pop(event, lambda: None)()
+
+    def install(self, _tools: swap.Tools, wheel: Path, version: str) -> None:
+        """uv takes the old release away before it places the other one."""
+        assert wheel.read_text() == version
+        self.installed = ""
+        self.point()
+        self.installed = version
+        self.clock += 3
+        self.happened(f"installed {version}")
+
+    def start(self, name: str) -> None:
+        """A process of what is installed takes the place of the one that ran. Its start counts as use."""
+        server = self.servers[name]
+        self.pids += 1
+        fault = self.faults.get(name) if self.installed == NEW else None
+        runs = OLD if fault == "version" else self.installed
+        up = bool(self.installed) and fault != "down"
+        server.pid, server.runs, server.used = (self.pids, runs, self.clock) if up else (0, "", self.clock)
+        server.starts, server.stopped = server.starts + 1, False
+        self.happened(f"started {name}")
+
+    def systemctl(self, verb: str, *args: str, **_how: object) -> str:
+        """The answers of the user's manager."""
+        self.clock += 1
+        name = args[-1].removeprefix("limn@").removesuffix(".service")
+        if verb == "list-units":
+            return "".join(f"limn@{unit}.service loaded active running Limn\n" for unit in self.servers)
+        server = self.servers[name]
+        if verb in ("restart", "try-restart"):
+            self.point()
+            if self.faults.get(name) == "systemd" and verb == "try-restart":
+                raise RuntimeError("systemctl --user try-restart failed")
+            self.start(name)
+            self.point()
+            return ""
+        assert verb == "show"
+        if name == self.visited:
+            server.used = self.clock
+        busy = int(name == self.visited and self.working)
+        signal = f"limn-v1 {server.runs} {server.pid} {self.clock} {server.used} {busy}" if server.pid else ""
+        state = (
+            ("active", "running") if server.pid else ("inactive", "dead") if server.stopped else ("failed", "failed")
+        )
+        return (
+            f"Id=limn@{name}.service\nLoadState=loaded\nActiveState={state[0]}\nSubState={state[1]}\n"
+            f"MainPID={server.pid}\nJob=\nStatusText={signal}\nFragmentPath={self.home}/limn@.service\n"
+        )
+
+    def check(self, cut: int = 0) -> bool:
+        """The timer's check, ended at the given place. Whether it got to its end."""
+        self.at, self.cut = 0, cut
+        tools = swap.Tools(Path("/usr/bin/uv"), self.home / "limn", Path(sys.executable))
+        try:
+            schedule._run(self.state, tools, self.installed or OLD)
+        except Cut:
+            return False
+        finally:
+            self.cut = 0
+        return True
+
+    def an_hour_later(self) -> None:
+        """The visitor has left, and the next check is due."""
+        self.visited, self.on = "", {}
+        self.clock += 3600
+
+    def power_fails(self) -> None:
+        """Every server starts again with what is installed, before the updater looks at anything."""
+        self.visited = ""
+        for name in self.servers:
+            self.start(name)
+
+    def versions(self) -> dict[str, str]:
+        """What each server runs that was not stopped by a person."""
+        return {name: server.runs for name, server in self.servers.items() if not server.stopped}
+
+    def starts(self) -> dict[str, int]:
+        """How often each server was started since the account was made."""
+        return {name: server.starts for name, server in self.servers.items()}
+
+
+@pytest.fixture
+def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Account]:
+    """Make an account of the named servers for each history."""
+    for key in [key for key in os.environ if key.startswith("LIMN_")]:
+        monkeypatch.delenv(key)
+    monkeypatch.setattr(os, "fsync", lambda _file: None)  # many accounts, and no power fails here
+    write_file, sync = swap.write, swap.sync_dir
+    made: list[Account] = []
+
+    def prepare(version: str, current: str, workspace: Path, _installed: Path, _uv: Path) -> tuple[Path, ...]:
+        """The packages of both releases, without a download."""
+        wheels = [workspace / wheel_name(v) for v in (current, version)]
+        for wheel, v in zip(wheels, (current, version), strict=True):
+            wheel.write_bytes(v.encode())
+            wheel.chmod(0o600)
+        return tuple(wheels)
+
+    def make(names: str = "abc") -> Account:
+        """A new account in a folder of its own."""
+        home = tmp_path / str(len(made))
+        home.mkdir()
+        for key in ("LIMN_CONFIG_DIR", "LIMN_USER_UNIT_DIR", "XDG_CONFIG_HOME"):
+            monkeypatch.setenv(key, str(home))
+        monkeypatch.setenv("XDG_STATE_HOME", str(home / "state"))
+        (home / "limn").touch()
+        (home / "limn@.service").write_text("# limn:generated\n")
+        private_dir(state_dir())
+        new = Account(home, names)
+        made.append(new)
+        clock = SimpleNamespace(monotonic=lambda: new.clock, sleep=lambda s: setattr(new, "clock", new.clock + s))
+        monkeypatch.setattr(fleet, "time", clock)
+        monkeypatch.setattr(fleet, "systemctl", new.systemctl)
+        monkeypatch.setattr(fleet, "_ready", lambda name, _pid, v, _limn: v == OLD or new.faults.get(name) != "http")
+        monkeypatch.setattr(swap, "write", new.around(write_file))
+        monkeypatch.setattr(swap, "sync_dir", new.around(sync))
+        monkeypatch.setattr(swap, "install", new.around(new.install))
+        return new
+
+    monkeypatch.setattr(swap, "prepare", prepare)
+    monkeypatch.setattr(swap, "latest_version", lambda: NEW)
+    monkeypatch.setattr(swap, "refresh_unit", lambda _tools: None)
+    monkeypatch.setattr(swap, "reload_units", lambda: None)
+    monkeypatch.setattr(schedule, "_systemctl", lambda *_args: "enabled")
+    monkeypatch.setattr(schedule, "_install_recovery", lambda *_args: None)
+    return make
+
+
+def phase(account: Account) -> str:
+    """What the journal says of an unfinished replacement, "" without one."""
+    raw = read(account.state / "pending.json")
+    return read_pending(raw).phase if raw else ""
+
+
+def assert_taken_back(account: Account) -> None:
+    """Every server runs what is installed, the old release. Nothing is left to recover, and NEW is not skipped."""
+    assert account.installed == OLD
+    assert set(account.versions().values()) == {OLD}
+    assert not owned(account.state / "pending.json")
+    assert not read(account.state / "blocked")
+    assert owned(account.state / "installed" / wheel_name(OLD))
+
+
+def assert_the_next_check_updates(account: Account) -> None:
+    """Once nobody uses the servers, the same release is installed on all of them."""
+    account.an_hour_later()
+    assert account.check()
+    assert account.installed == NEW
+    assert set(account.versions().values()) == {NEW}
+    assert read(account.state / "last") == f"updated {OLD} to {NEW}"
+
+
+@pytest.mark.parametrize("working", [False, True])
+def test_a_server_opened_during_the_installation_only_postpones_the_update(account, capsys, working):
+    """No server was restarted yet: the old package comes back and no server notices anything."""
+    limn = account("a")
+    limn.on[f"installed {NEW}"] = lambda: limn.open("a")
+    limn.working = working
+    assert limn.check()
+    assert_taken_back(limn)
+    assert not owned(limn.state / "installed" / wheel_name(NEW))
+    assert limn.starts() == {"a": 0}
+    reason = "busy" if working else "used in the last 15 minutes"
+    said = f"deferred: a: {reason} while {NEW} was being installed; back on {OLD}"
+    assert read(limn.state / "last") == said
+    assert capsys.readouterr().out == said + "\n"
+    assert_the_next_check_updates(limn)
+
+
+@pytest.mark.parametrize("working", [False, True])
+def test_only_the_servers_already_on_the_new_release_go_back(account, working):
+    """The third server is opened while the others restart. It keeps its process, and with it what its user is doing."""
+    limn = account("abc")
+    limn.on["started b"] = lambda: limn.open("c")
+    limn.working = working
+    pid = limn.servers["c"].pid
+    assert limn.check()
+    assert_taken_back(limn)
+    assert limn.starts() == {"a": 2, "b": 2, "c": 0}
+    assert limn.servers["c"].pid == pid
+    assert_the_next_check_updates(limn)
+
+
+def test_a_server_that_systemd_restarted_in_between_goes_back_as_well(account):
+    """It ended while b restarted and came up on the new release. It would go on with files of the old one."""
+    limn = account("abc")
+    limn.on["started b"] = lambda: limn.start("c")
+    assert limn.check()
+    assert_taken_back(limn)
+    assert limn.starts() == {"a": 2, "b": 2, "c": 2}
+
+
+def test_an_instance_started_during_the_installation_goes_back_as_well(account):
+    """It is not on record and came up on the new release. Left there, it would stop every later check, which finds that
+    it does not run what is installed."""
+    limn = account("ab")
+    limn.on[f"installed {NEW}"] = lambda: limn.add("c")
+    assert limn.check()
+    assert_taken_back(limn)
+    assert limn.starts() == {"a": 0, "b": 0, "c": 2}
+    assert_the_next_check_updates(limn)
+
+
+def test_an_instance_that_did_not_start_during_the_installation_is_left_to_systemd(account):
+    """It is not on record and runs nothing. What is wrong with it is not the updater's to settle, and must not end the
+    return as failed."""
+    limn = account("ab")
+    limn.faults = {"c": "down"}
+    limn.on[f"installed {NEW}"] = lambda: (limn.add("c"), limn.open("a"))
+    assert limn.check()
+    assert limn.starts() == {"a": 0, "b": 0, "c": 1}
+    assert not owned(limn.state / "pending.json") and not read(limn.state / "blocked")
+
+
+def test_an_instance_stopped_during_the_installation_stays_stopped(account):
+    """Nobody asked for it to run again."""
+    limn = account("abc")
+    limn.on["started a"] = lambda: (limn.stop("c"), limn.open("b"))
+    assert limn.check()
+    assert_taken_back(limn)
+    assert limn.starts() == {"a": 2, "b": 0, "c": 0}
+    assert_the_next_check_updates(limn)
+
+
+@pytest.mark.parametrize("fault", ["down", "version", "http", "systemd"])
+def test_a_release_that_fails_is_still_taken_back_everywhere_and_skipped(account, fault):
+    """Somebody has the last server open, but it is the second one that does not come up: that is the release's fault."""
+    limn = account("abc")
+    limn.on["started a"] = lambda: limn.open("c")
+    limn.faults = {"b": fault}
+    with pytest.raises(RuntimeError, match=rf"rolled back to {OLD} after {NEW} failed \(restart of b failed"):
+        limn.check()
+    assert limn.installed == OLD and set(limn.versions().values()) == {OLD}
+    assert limn.starts()["c"] == 1
+    assert read(limn.state / "blocked") == NEW
+    limn.an_hour_later()
+    assert limn.check()
+    assert limn.installed == OLD
+    assert read(limn.state / "last") == f"quarantined {NEW} after failed update"
+
+
+def test_a_failed_release_is_skipped_also_when_its_recovery_is_cut_off(account):
+    """Somebody has a server open meanwhile. The journal of a failure must not be read as one of a postponement."""
+
+    def history(cut: int = 0) -> Account:
+        """One account on which the second server does not come up, and the first check ends at this place."""
+        limn = account("abc")
+        limn.faults = {"b": "http"}
+        limn.on["started a"] = lambda: limn.open("c")
+        if cut:
+            assert not limn.check(cut)
+        return limn
+
+    whole = history()
+    with pytest.raises(RuntimeError, match="rolled back"):
+        whole.check()
+    places = [cut for cut in range(1, whole.at + 1) if phase(history(cut)) == "recovering"]
+    assert len(places) > 10
+    for cut in places:
+        limn = history(cut)
+        assert limn.check()
+        assert limn.installed == OLD and set(limn.versions().values()) == {OLD}
+        assert read(limn.state / "blocked") == NEW, cut
+
+
+@pytest.mark.parametrize("power", [False, True])
+def test_a_return_that_is_cut_off_is_finished_without_skipping_the_release(account, power):
+    """The updater is killed, or the power fails, at each of its effects from the moment it has put the postponement on
+    record, and once more at each effect of the run that follows. The server in use is never restarted unless the power
+    took it down."""
+
+    def history(*cuts: int) -> Account:
+        """One account whose first checks end at these places."""
+        limn = account("abc")
+        limn.on["started b"] = lambda: limn.open("c")
+        for cut in cuts:
+            assert not limn.check(cut)
+            if power:
+                limn.power_fails()
+        return limn
+
+    def finished(limn: Account) -> None:
+        """What the two checks after the last cut make of it."""
+        seen = limn.servers["c"].pid
+        assert limn.check()
+        if not power:
+            assert limn.servers["c"].pid == seen and limn.servers["c"].starts == 0
+        assert_taken_back(limn)
+        assert_the_next_check_updates(limn)
+
+    whole = account("abc")
+    whole.on["started b"] = lambda: whole.open("c")
+    assert whole.check()
+    places = [cut for cut in range(1, whole.at + 1) if phase(history(cut)) == "deferring"]
+    assert len(places) > 10
+    assert places == list(range(places[0], places[-1] + 1))
+    for first in places:
+        finished(history(first))
+        again = history(first)
+        assert again.check()
+        for second in range(1, again.at + 1):
+            finished(history(first, second))
+
+
+def test_a_server_that_cannot_go_back_waits_for_a_person(account, monkeypatch):
+    """That the update was only postponed does not excuse a server that stays down on the old release."""
+    limn = account("abc")
+    limn.on["started b"] = lambda: limn.open("c")
+    start = limn.start
+
+    def lose(name: str) -> None:
+        """a does not come up on the old release any more."""
+        start(name)
+        if name == "a" and limn.installed == OLD:
+            limn.servers["a"].pid = 0
+
+    monkeypatch.setattr(limn, "start", lose)
+    with pytest.raises(RuntimeError, match="recovery failed for a .*manual intervention required"):
+        limn.check()
+    assert phase(limn) == "failed"
+    assert limn.versions()["b"] == OLD and limn.starts()["c"] == 0
+
+
+def test_an_old_package_that_uv_could_not_put_back_is_put_back_by_the_next_check(account, monkeypatch):
+    """A full disk while the update is taken back: the next check still knows that the release did nothing wrong."""
+    limn = account("abc")
+    limn.on["started b"] = lambda: limn.open("c")
+    install = swap.install
+
+    def full(tools: swap.Tools, wheel: Path, version: str) -> None:
+        """uv has no room for the old release now."""
+        if version == OLD:
+            raise subprocess.CalledProcessError(2, ["/usr/bin/uv", "tool"])
+        install(tools, wheel, version)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(swap, "install", full)
+        with pytest.raises(RuntimeError, match=f"{OLD} is not back yet"):
+            limn.check()
+    assert phase(limn) == "deferring"
+    assert limn.check()
+    assert_taken_back(limn)
+    assert limn.starts() == {"a": 2, "b": 2, "c": 0}
+    assert read(limn.state / "last") == f"deferred {NEW}: a server was in use; back on {OLD}"
+    assert_the_next_check_updates(limn)
+
+
+def test_the_independent_program_finishes_a_postponed_update(account, tmp_path):
+    """After a power failure the archive outside the package takes the release back, without a limn command, and knows
+    from the journal alone that the release is not to be skipped. No server runs yet."""
+    limn = account("")
+    wheel = limn.state / "installed" / wheel_name(OLD)
+    private_dir(wheel.parent)
+    write(wheel, OLD)
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    write(limn.state / "pending.json", json.dumps(asdict(Pending(OLD, NEW, digest, [], True, "deferring"))))
+    write(limn.state / "old-unit", "# limn:generated\n")
+    schedule.write_runner(limn.state)
+    programs = {
+        "uv": f'printf \'#!/bin/sh\\necho limn {OLD}\\n\' > "$HOME/limn" && chmod 700 "$HOME/limn"',
+        "systemctl": 'echo "$2" >> "$HOME/asked"',
+    }
+    for name, body in programs.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / name).chmod(0o700)
+    (limn.home / "limn").unlink()
+    result = subprocess.run(
+        [sys.executable, "-I", limn.state / "runner.pyz", limn.home / "limn", tmp_path / "uv"],
+        env={
+            "HOME": str(limn.home),
+            "XDG_STATE_HOME": str(limn.home / "state"),
+            "LIMN_USER_UNIT_DIR": str(limn.home),
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"deferred {NEW}: a server was in use; back on {OLD}\n"
+    assert (limn.home / "asked").read_text().split() == ["daemon-reload", "list-units"]
+    assert not owned(limn.state / "pending.json") and not read(limn.state / "blocked")

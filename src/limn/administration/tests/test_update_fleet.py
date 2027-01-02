@@ -81,6 +81,7 @@ def unit(
     state: str = "active",
     signal: str | None = None,
     version: str = "1.0.0",
+    job: str = "",
     after: bool = False,
 ) -> None:
     """Stage the current or next unit state, independently of which configs are present."""
@@ -90,7 +91,7 @@ def unit(
     path = directory / f"{name}.{'next' if after else 'show'}"
     path.write_text(
         f"Id=limn@{name}.service\nLoadState=loaded\nActiveState={state}\nSubState={substate}\n"
-        f"MainPID={pid}\nJob=\nStatusText={signal}\nFragmentPath={directory}/limn@.service\n"
+        f"MainPID={pid}\nJob={job}\nStatusText={signal}\nFragmentPath={directory}/limn@.service\n"
     )
     (directory / f"{name}.env").touch()
 
@@ -184,11 +185,69 @@ def test_cannot_omit_a_live_instance(account: Path, problem: str) -> None:
 
 
 def test_restart_checks_activity_again(account: Path) -> None:
-    """Activity arriving during installation prevents a normal restart."""
+    """Activity arriving during installation prevents a normal restart. It is told apart from a restart that failed."""
     unit(account, "paper", signal=f"limn-v1 1.0.0 101 {NOW} 0 1")
-    with pytest.raises(RuntimeError, match="busy"):
+    with pytest.raises(FleetDeferred, match="^paper: busy$"):
         restart_fleet(["paper"], "1.1.0", binary=account / "limn")
     assert not (account / "restarts").exists()
+
+
+def test_activity_before_a_later_restart_is_told_as_activity(account: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second instance is opened while the first restarts. What the caller hears is that, with the time to wait, and
+    not that a restart failed: a good release was quarantined for it."""
+    monkeypatch.setattr(update_fleet_service, "_ready", lambda *_args: True)
+    unit(account, "a")
+    unit(account, "a", after=True, pid=102, version="1.1.0")
+    unit(account, "b", pid=201)
+    certify = update_fleet_service._certify
+
+    def opened(*args: object) -> None:
+        """Somebody opens b once a is up."""
+        certify(*args)
+        unit(account, "b", pid=201, signal=f"limn-v1 1.0.0 201 {NOW} {NOW - 100} 0")
+
+    monkeypatch.setattr(update_fleet_service, "_certify", opened)
+    with pytest.raises(FleetDeferred, match="^b: used in the last 15 minutes$") as use:
+        restart_fleet(["a", "b"], "1.1.0", binary=account / "limn")
+    assert use.value.retry == 800
+    assert (account / "restarts").read_text() == "try-restart a\n"
+
+
+@pytest.mark.parametrize(
+    ("now", "left_alone"),
+    [
+        ({"signal": f"limn-v1 1.0.0 101 {NOW} {NOW} 1"}, True),
+        ({"signal": f"limn-v1 1.0.0 101 {NOW - 600} {NOW - 700} 0"}, True),
+        ({"version": "1.1.0"}, False),
+        ({"signal": f"limn-v1 1.0.0 99 {NOW} {NOW} 1"}, False),
+        ({"signal": ""}, False),
+        ({"state": "failed", "pid": 0, "signal": ""}, False),
+        ({"state": "inactive", "pid": 0, "signal": "", "job": "77"}, False),
+        ({"state": "inactive", "pid": 0, "signal": ""}, True),
+        ({"state": "deactivating"}, True),
+    ],
+    ids=[
+        "in use",
+        "silent for ten minutes",
+        "new release",
+        "signal of another process",
+        "no signal",
+        "failed",
+        "between its stop and its start",
+        "stopped",
+        "stopping",
+    ],
+)
+def test_a_postponed_update_restarts_only_what_is_not_known_to_run_the_old_release(
+    account: Path, monkeypatch: pytest.MonkeyPatch, now: dict[str, object], left_alone: bool
+) -> None:
+    """The process itself must have named the old release; how long ago does not matter. Everything else on record is
+    brought back to it, but for a unit that a person stopped."""
+    monkeypatch.setattr(update_fleet_service, "_ready", lambda *_args: True)
+    unit(account, "paper", **now)
+    unit(account, "paper", after=True, pid=300)
+    restart_fleet(["paper"], "1.0.0", binary=account / "limn", recovery=True, spare=True)
+    assert (account / "restarts").exists() != left_alone
 
 
 def test_recovery_retries_all_targets_after_failure(account: Path) -> None:

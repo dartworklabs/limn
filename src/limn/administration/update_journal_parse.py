@@ -31,7 +31,10 @@ def version_key(version: str) -> tuple[int, ...]:
 
 @dataclass(frozen=True)
 class Pending:
-    """Recovery inputs are relative to one account, never executable paths or shell text."""
+    """Recovery inputs are relative to one account, never executable paths or shell text.
+
+    phase is how far the replacement got: installing; recovering, when the candidate failed and is taken back;
+    deferring, when it is taken back because a server was in use; failed, when it could not be taken back."""
 
     previous: str
     candidate: str
@@ -57,7 +60,7 @@ def read_pending(raw: str) -> Pending:
         and _list(names)
         and version_key(previous) < version_key(candidate)
         and re.fullmatch("[a-f0-9]{64}", digest)
-        and phase in ("installing", "recovering", "failed")
+        and phase in ("installing", "recovering", "deferring", "failed")
     ):
         raise ValueError("invalid auto-update recovery journal")
     units: list[str] = []

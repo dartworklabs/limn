@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .update_artifacts_parse import REPOSITORY, wheel_name
 from .update_artifacts_service import latest_version, prepare
-from .update_fleet_service import ManualWindow, idle_fleet, preflight_fleet, restart_fleet
+from .update_fleet_service import FleetDeferred, ManualWindow, idle_fleet, preflight_fleet, restart_fleet
 from .update_journal_parse import Pending, program_name, read_pending, version_key
 from .update_journal_store import owned, private_dir, read, sync_dir, user_units, write
 from .update_leftovers_service import drop_leftovers
@@ -120,8 +120,13 @@ class _RecoveryUnfinished(RuntimeError):
     """The previous release could not be installed now; nothing else has been touched."""
 
 
-def recover(state: Path, tools: Tools) -> None:
-    """Restore every original target, including any that failed to restart.
+def recover(state: Path, tools: Tools, *, in_use: bool = False) -> None:
+    """Restore the previous release on every original target, including any that failed to restart, and skip the
+    candidate from now on.
+
+    in_use says that the candidate did not fail: a server was in use when its turn came. The servers that still run the
+    previous release are left alone then, and the candidate is not skipped. The journal keeps this for a run that
+    finishes what this one could not.
 
     When uv could not put the previous release back (a full disk, a killed process), nothing has been restarted: the
     journal stays, and the next check or the next start of the account's systemd tries again. Any later failure, and a
@@ -129,7 +134,8 @@ def recover(state: Path, tools: Tools) -> None:
     pending = read_pending(read(state / "pending.json"))
     if pending.phase == "failed":
         raise RuntimeError(f"recovery failed previously; manual intervention required — {repair_steps(state, pending)}")
-    _record(state, replace(pending, phase="recovering"))
+    deferred = in_use or pending.phase == "deferring"
+    _record(state, replace(pending, phase="deferring" if deferred else "recovering"))
     try:
         private_dir(state / "installed")
         wheel = state / "installed" / wheel_name(pending.previous)
@@ -151,14 +157,13 @@ def recover(state: Path, tools: Tools) -> None:
         elif template.exists():
             template.unlink()
             reload_units()
-        restart_fleet(pending.names, pending.previous, binary=tools.limn, recovery=True)
-        write(state / "blocked", pending.candidate)
-        _finish(
-            state,
-            pending.previous,
-            pending.candidate,
-            f"rolled back to {pending.previous}; quarantined {pending.candidate}",
-        )
+        restart_fleet(pending.names, pending.previous, binary=tools.limn, recovery=True, spare=deferred)
+        if deferred:
+            result = f"deferred {pending.candidate}: a server was in use; back on {pending.previous}"
+        else:
+            write(state / "blocked", pending.candidate)
+            result = f"rolled back to {pending.previous}; quarantined {pending.candidate}"
+        _finish(state, pending.previous, pending.candidate, result)
     except _RecoveryUnfinished as unfinished:
         write(state / "last", str(unfinished))
         raise
@@ -210,7 +215,8 @@ def _stage(
 
 
 def run_update(state: Path, tools: Tools, current: str, approval: Approval | None = None) -> None:
-    """Run under the account lock. Never start a new swap over an unfinished one."""
+    """Run under the account lock. Never start a new swap over an unfinished one. FleetDeferred when a server is in use,
+    also when that was seen only after the candidate was installed: the previous release is back then."""
     private_dir(state)
     if owned(state / "pending.json"):
         recover(state, tools)
@@ -254,6 +260,9 @@ def run_update(state: Path, tools: Tools, current: str, approval: Approval | Non
         else:
             restart_fleet(sorted(fleet), candidate, binary=tools.limn)
         _finish(state, candidate, current, f"updated {current} to {candidate}")
+    except FleetDeferred as use:
+        recover(state, tools, in_use=True)
+        raise FleetDeferred(f"{use} while {candidate} was being installed; back on {current}", use.retry) from use
     except Exception as exc:
         if owned(state / "pending.json"):
             recover(state, tools)

@@ -164,6 +164,20 @@ def idle_fleet(version: str, window: ManualWindow | None = None) -> dict[str, in
     return _snapshot(version, window)
 
 
+def _left_behind(props: dict[str, str], version: str, *, recorded: bool) -> bool:
+    """Whether a postponed update has to bring the unit back to version. A process is left alone when it has named that
+    version itself: systemd keeps its words until it ends, so their age does not matter. A unit without a process is left
+    alone when a person stopped it, and when it is not on record: it starts with what is installed."""
+    if props["MainPID"] == "0":
+        return recorded and (props["ActiveState"], props["SubState"], props["Job"]) != ("inactive", "dead", "")
+    signal = parse_signal(props["StatusText"], pid=int(props["MainPID"]), now=activity_seconds())
+    match signal:
+        case Idle(running) | Busy(running) | Recent(running) | StaleSignal(running):
+            return running != version
+        case InvalidSignal():
+            return True
+
+
 def _restarted(name: str, previous_pid: int) -> bool:
     """Whether the unit runs a process other than previous_pid, once systemd has no job left for it and it is between two
     states no more: a restart whose answer was lost was taken after all. One job lasts from the stop to the start, also
@@ -230,12 +244,22 @@ def _certify(name: str, version: str, previous_pid: int, binary: Path) -> None:
 
 
 def restart_fleet(
-    names: list[str], version: str, *, binary: Path, recovery: bool = False, window: ManualWindow | None = None
+    names: list[str],
+    version: str,
+    *,
+    binary: Path,
+    recovery: bool = False,
+    spare: bool = False,
+    window: ManualWindow | None = None,
 ) -> None:
-    """Restart only recorded targets. Recovery also attempts failed targets and reports all failures together."""
+    """Restart only recorded targets. Recovery also attempts failed targets and reports all failures together. With spare
+    it restarts only what does not run version, also an instance that somebody started since the record was made.
+    FleetDeferred when a target is in use: those before it run version then, it and those after it were not restarted."""
     targets = {_unit(name): name for name in names}
     if len(targets) != len(names):
         raise RuntimeError("duplicate Limn restart target")
+    if spare:
+        targets.update((_unit(name), name) for name in _names())
     before = {} if recovery else _snapshot(None, window)
     if not recovery and before.keys() != set(names):
         raise RuntimeError("active Limn instances changed during installation")
@@ -243,6 +267,8 @@ def restart_fleet(
     for unit, name in targets.items():
         try:
             props = _show(name)
+            if spare and not _left_behind(props, version, recorded=name in names):
+                continue
             if recovery:
                 _managed(name, props["FragmentPath"])
             elif _idle_pid(name, props, None, window) != before[name]:
@@ -251,6 +277,8 @@ def restart_fleet(
             verb = "restart" if recovery else "try-restart"
             systemctl(verb, unit, timeout=_RESTART_SECONDS, landed=partial(_restarted, name, pid))
             _certify(name, version, pid, binary)
+        except FleetDeferred:
+            raise
         except RuntimeError as error:
             if not recovery:
                 raise RuntimeError(f"restart of {name} failed: {error}") from None

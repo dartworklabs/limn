@@ -95,7 +95,10 @@ def test_never_install_a_changed_approval(account, monkeypatch, problem):
         ("failed", {}, "failed"),
         ("inactive", {"blocked": "1.1.0"}, "rolled_back"),
         ("failed", {"last": "updated 1.0.0 to 1.1.0"}, "updated"),
+        ("failed", {"last": "deferred 1.1.0: a server was in use; back on 1.0.0"}, "busy"),
+        ("failed", {"last": "deferred: paper: busy"}, "failed"),
         ("failed", {"pending.json": "installing"}, "preparing"),
+        ("failed", {"pending.json": "deferring"}, "preparing"),
         ("failed", {"pending.json": "failed"}, "failed"),
     ],
 )
