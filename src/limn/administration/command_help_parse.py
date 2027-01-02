@@ -228,6 +228,8 @@ in. Each paper keeps its own pins. --home names the home when this account has s
   github [add <owner> | remove <owner>]
                               the GitHub tokens with which repositories are read; a token is asked for, or read from
                               standard input, never from the command line
+  link [add <address> --title NAME [--owners-only] | remove <address>]
+                              another Limn on the list, by its address; whoever runs it goes on running it
   roots [add <folder> | remove <folder>]
                               the folders of this machine whose manuscripts people may add from the page
   backup [--to DIR] [--at HH:MM] [--keep-days N]

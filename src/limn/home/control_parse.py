@@ -6,9 +6,10 @@ from pathlib import Path
 from typing import TypeAlias
 
 from limn.home.contracts import Arrival, Chosen, NotSaid, PinsNotSaid, PinsOfHome, PinsOfInstance, Wanted, WhosePins
+from limn.home.links_parse import address_in
 from limn.home.papers_parse import NotPapers, paper_in
 from limn.home.rules import ID_RE
-from limn.home.values import InstanceName, MainFile, Paper, PaperId, PinCount, RepositoryName
+from limn.home.values import InstanceName, LinkId, Login, MainFile, Paper, PaperId, PinCount, RepositoryName, Title, Url
 from limn.platform.json_parse import is_object
 from limn.platform.text import is_text
 from limn.platform.values import is_int
@@ -76,8 +77,42 @@ class AskRepository:
     name: RepositoryName
 
 
+@dataclass(frozen=True)
+class AskLinks:
+    """Every link, as it stands."""
+
+
+@dataclass(frozen=True)
+class AskLinkAdd:
+    """Put another Limn's address on the list, in the name of an owner."""
+
+    title: Title
+    address: Url
+    login: Login
+    readers: Wanted
+
+
+@dataclass(frozen=True)
+class AskLinkRemove:
+    """Take a link off the list, in the name of an owner."""
+
+    link: LinkId
+    login: Login
+
+
 Asked: TypeAlias = (
-    AskPapers | AskAdd | AskMain | AskRemove | AskSettle | AskBackup | AskRestore | AskImport | AskRepository
+    AskPapers
+    | AskAdd
+    | AskMain
+    | AskRemove
+    | AskSettle
+    | AskBackup
+    | AskRestore
+    | AskImport
+    | AskRepository
+    | AskLinks
+    | AskLinkAdd
+    | AskLinkRemove
 )
 _Object: TypeAlias = "dict[str, object]"
 _WHOSE: dict[str, WhosePins] = {"home": PinsOfHome(), "instance": PinsOfInstance()}
@@ -168,6 +203,23 @@ def _repository(held: _Object) -> Asked | None:
     return AskRepository(RepositoryName(name)) if is_text(name) else None
 
 
+def _link_add(held: _Object) -> Asked | None:
+    """AskLinkAdd."""
+    title, address, login = held.get("title"), address_in(held.get("address")), held.get("login")
+    readers = _readers(held)
+    if not is_text(title) or not title.isprintable() or not title.strip() or address is None:
+        return None
+    return None if not is_text(login) or readers is None else AskLinkAdd(Title(title), address, Login(login), readers)
+
+
+def _link_remove(held: _Object) -> Asked | None:
+    """AskLinkRemove."""
+    link, login = held.get("link"), held.get("login")
+    if not is_text(link) or ID_RE.fullmatch(link) is None or not is_text(login):
+        return None
+    return AskLinkRemove(LinkId(PaperId(link)), Login(login))
+
+
 _READ: dict[str, Callable[[_Object], Asked | None]] = {
     "papers": lambda _held: AskPapers(),
     "add": _add,
@@ -178,6 +230,9 @@ _READ: dict[str, Callable[[_Object], Asked | None]] = {
     "restore": _restore,
     "import": _import,
     "repository": _repository,
+    "links": lambda _held: AskLinks(),
+    "link_add": _link_add,
+    "link_remove": _link_remove,
 }
 
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The list of a home can also name Limns that run elsewhere, such as one of another account
+  (**Add another Limn** under **Add paper**, or `limn home link add <address> --title <name>`).
+  Such a line opens that address in a new tab. Its paper, its pins and the people who may
+  enter stay with that Limn. Owners add these links and choose who is shown each.
+- `GET /api/papers` of a home also gives `links`. The form of `pins.md` is unchanged.
+
 ## 0.9.1 — 2027-01-02
 
 - `limn connect` says when the limn that is installed on the computer is from before 0.9.0,

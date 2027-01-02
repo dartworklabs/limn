@@ -12,6 +12,7 @@ from limn.home.agents_service import GOOD_FOR, Agents, NewAgent
 from limn.home.catalogue_service import MISSING, Catalogue, Searched
 from limn.home.contracts import BackupStanding, CannotDo, Listening, NoPaper, Starting, Stopped
 from limn.home.front_http import HomeRequest, HomeRoute, anyone, editors, owners, people
+from limn.home.links_routes import LinkAnswers
 from limn.home.manuscript_service import manuscripts_below
 from limn.home.papers_answer import Json, Reader, Seen, known_pins, may_remove, paper_answer, papers_answer
 from limn.home.people_routes import readers_fields
@@ -68,6 +69,7 @@ class HomeParts:
     summaries: Summaries
     catalogue: Catalogue
     agents: Agents
+    links: LinkAnswers
     settings: Callable[[], HomeSettings]
     backup: Callable[[], BackupStanding]
     address: Callable[[str], str]
@@ -160,9 +162,8 @@ class HomeAnswers:
         """GET /api/papers: those that whoever asks may see, and no word of the others."""
         listed = self._in_sight(asked)
         said = self.parts.summaries.of([paper.id for paper in listed])
-        return json_reply(
-            papers_answer([self._seen(one, said.get(one.id)) for one in listed], _reader(asked.principal))
-        )
+        papers = papers_answer([self._seen(one, said.get(one.id)) for one in listed], _reader(asked.principal))
+        return json_reply({**papers, "links": self.parts.links.lines(asked.sight, _owns(asked.principal))})
 
     def add(self, asked: HomeRequest) -> Reply | CannotDo:
         """POST /api/papers/add."""

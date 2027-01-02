@@ -459,6 +459,7 @@ limn url papers
 | 쓰던 인스턴스를 핀과 함께 가져오기 | `limn home import paper2`. 옛 주소는 `limn home settle paper2`를 실행할 때까지 그대로 열립니다 |
 | 이 서버의 폴더에 있는 원고를 소유자가 고를 수 있게 하기 | `limn home roots add /srv/papers` |
 | 논문 목록 보기, 목록에서 빼기 | `limn home papers`, `limn home remove <논문>`. 핀은 남습니다 |
+| 따로 켜 둔 Limn을 목록에 넣기 | `limn home link add https://limn.example.ts.net:18015/ --title "히트펌프 리뷰"`. 논문과 핀은 그곳에 그대로 있습니다 |
 | 다른 디스크에 백업하기 | `limn home backup --to /mnt/backup`. 매일 하나를 만들고 14일 동안 둡니다 |
 | 핀 되살리기 | `limn home restore <파일>` |
 | 켜기, 끄기, 업데이트 | `limn start papers`, `limn stop papers`, `limn update` |

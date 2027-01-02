@@ -22,6 +22,7 @@ from limn.home.github_parse import GithubToken
 from limn.home.github_service import Github
 from limn.home.github_store import add_token, read_tokens, remove_token
 from limn.home.launch_service import Folders
+from limn.home.links_parse import address_in
 from limn.home.manuscript_service import manuscripts_below
 from limn.home.papers_store import Registry
 from limn.home.readers_service import PaperReaders
@@ -51,6 +52,7 @@ SECRET = re.compile(r"[!-~]{10,500}")
 NAMING = frozenset(
     {
         "already_added",
+        "link_exists",
         "another_folder",
         "claimed_elsewhere",
         "repository_not_found",
@@ -272,6 +274,51 @@ def _roots(data: Path, options: Options) -> int:
     if not held.roots:
         print("no folder is allowed: the page offers GitHub repositories only")
     return 0
+
+
+def _links(data: Path) -> list[Mapping[str, object]]:
+    """The links of the running home."""
+    listed = asked(data, {"do": "links"}).get("links")
+    return [link for link in listed if is_object(link)] if is_list(listed) else []
+
+
+def _link(data: Path, options: Options) -> int:
+    """`limn home link`. A link is named by its address or by its id."""
+    if options.action == "list":
+        held = _links(data)
+        for link in held:
+            print("%-16s %s  %s" % (link.get("id"), link.get("title"), link.get("address")))
+            if link.get("seen_by") is not None:
+                print("%-16s %s can see it" % ("", seen_by(link)))
+        if not held:
+            print("no links yet: limn home link add <address> --title <what the list calls it>")
+        return 0
+    if options.what is None:
+        raise HomeCommandRefused("limn home link %s <address>" % options.action)
+    if options.action == "remove":
+        plain = options.what.rstrip("/")
+        found = next((one for one in _links(data) if options.what == one.get("id") or plain == _bare(one)), None)
+        if found is None:
+            raise HomeCommandRefused("no link '%s' is on the list" % options.what)
+        asked(data, {"do": "link_remove", "link": found.get("id"), "login": _first_owner(data)})
+        print("removed: %s - what is at %s goes on as it was" % (found.get("title"), found.get("address")))
+        return 0
+    if address_in(options.what) is None:
+        raise HomeCommandRefused("that is no address a browser can open, http://... or https://...: %s" % options.what)
+    title = " ".join((options.title or "").split())
+    if not title or not title.isprintable():
+        raise HomeCommandRefused("say what the list calls it: --title <name>")
+    alone = {"owners_only": True} if options.owners_only else {}
+    question = {"do": "link_add", "address": options.what, "title": title, "login": _first_owner(data), **alone}
+    added = asked(data, question).get("link")
+    print("added: %s, %s" % (title, options.what))
+    print("%s can see it on the list - who comes in there is decided there" % seen_by(added))
+    return 0
+
+
+def _bare(link: Mapping[str, object]) -> str:
+    """A link's address without the slash at its end."""
+    return str(link.get("address")).rstrip("/")
 
 
 def _secret() -> str:
@@ -504,6 +551,11 @@ def _parser() -> argparse.ArgumentParser:
     remove.add_argument("paper", help="its id in the address: /p/<id>/")
     settle = verb("settle", "Close the address a paper had before it was brought in")
     settle.add_argument("paper", help="its id in the address: /p/<id>/")
+    link = verb("link", "The other Limns on the list: a name and an address; who runs one goes on running it")
+    link.add_argument("action", nargs="?", choices=("list", "add", "remove"), default="list")
+    link.add_argument("what", nargs="?", metavar="address")
+    link.add_argument("--title", help="what the list calls it")
+    link.add_argument("--owners-only", action="store_true", help="show it to nobody but owners until others are chosen")
     for name, words, what in (
         ("roots", "The folders of this machine whose manuscripts owners may add from the page", "folder"),
         ("github", "The GitHub tokens with which the home reads repositories, one for each owner", "owner"),
@@ -537,6 +589,7 @@ def cmd_home(argv: Sequence[str], tools: CommandTools, github: Github | None = N
         "add": lambda: _add(data, options),
         "remove": lambda: _remove(data, options, tools),
         "settle": lambda: _settle(data, options, tools),
+        "link": lambda: _link(data, options),
         "roots": lambda: _roots(data, options),
         "github": lambda: _github(data, options, tools, github or Github()),
         "backup": lambda: _backup(data, options),

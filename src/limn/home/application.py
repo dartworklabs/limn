@@ -21,6 +21,8 @@ from limn.home.front_http import HomeHandler, HomeWeb
 from limn.home.github_service import API, Github
 from limn.home.github_store import FILE as TOKEN_FILE, read_tokens
 from limn.home.launch_service import Command, Folders, HomeFacts, Launcher, documents_of
+from limn.home.links_routes import LinkAnswers, link_routes
+from limn.home.links_service import LinkDesk
 from limn.home.moving_service import Mover
 from limn.home.old_doors_application import OldDoors
 from limn.home.page_answer import PAGE_DIR, home_page_answer, read_home_page
@@ -324,6 +326,14 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
     )
     page = read_home_page(needs.tokens_css, options.ui_lang, font_version=needs.font_version)
     version: dict[str, object] = {"name": options.name, "version": options.version}
+    links = LinkDesk(
+        data,
+        readers,
+        lambda wanted: desk.registry.now().named(wanted) is not None,
+        lambda: Moment(needs.now()),
+        needs.say,
+    )
+    link_answers = LinkAnswers(links)
     answers = HomeAnswers(
         HomeParts(
             version,
@@ -331,6 +341,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
             summaries,
             catalogue,
             agents,
+            link_answers,
             settings,
             backups.standing,
             lambda host: known_address(options, host),
@@ -358,7 +369,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         facts.provider,
         desk.reach,
         lambda path: home_page_answer(page, path) or needs.shared_file(path),
-        (*home_routes(answers), *people_routes(people)),
+        (*home_routes(answers), *people_routes(people), *link_routes(link_answers)),
         answers.redeem,
         version,
         RequestActivity(),
@@ -374,7 +385,7 @@ def assemble_home(options: HomeOptions, needs: HomeNeeds) -> Home:
         return summaries.of([paper]).get(paper)
 
     mover = Mover(desk, folders, asked_now, lambda: stamp_of(Moment(needs.now())), arriving)
-    control = ControlDoor(folders, Control(folders, desk, backups, restorer, mover, catalogue), needs.say)
+    control = ControlDoor(folders, Control(folders, desk, backups, restorer, mover, catalogue, links), needs.say)
     return Home(options, web, desk, supervisor, summaries, doors, catalogue, backups, control, agents)
 
 

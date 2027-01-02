@@ -111,6 +111,20 @@ function asPaperAddress(value) {
   return address;
 }
 
+/**
+ * An address of another server that a link of the list may lead to: http or https, without a name or password in it.
+ * @param {unknown} value
+ * @returns {URL}
+ */
+function asWebAddress(value) {
+  const text = asText(value);
+  if (!URL.canParse(text)) throw new Malformed('not an address');
+  const address = new URL(text);
+  if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password)
+    throw new Malformed('not a web address');
+  return address;
+}
+
 /** Why something went wrong: the server's Korean sentence and its stable code. Either may be ''. */
 class Trouble {
   /** @param {string} korean @param {string} code */
@@ -192,11 +206,12 @@ function endOf(folder) {
   return names.length > 3 ? '…/' + names.slice(-2).join('/') : folder;
 }
 
-/** One line of the list. */
+/** One paper of the list. */
 class Paper {
   /** @param {Record<string, unknown>} entry */
   constructor(entry) {
     this.id = asText(entry.id);
+    this.asks = '/api/papers/' + encodeURIComponent(this.id);
     this.address = asPaperAddress(entry.url);
     this.local = asText(entry.source) === 'folder';
     this.place = asKnownText(this.local ? entry.folder : entry.repository);
@@ -219,6 +234,22 @@ class Paper {
       refetch: asFlag(can.refetch),
       remove: asFlag(can.remove),
     };
+  }
+}
+
+/** Another Limn on the list. This server knows its name and address and nothing of its pins. */
+class Link {
+  /** @param {Record<string, unknown>} entry */
+  constructor(entry) {
+    const address = asWebAddress(entry.address),
+      can = asRecord(entry.can);
+    this.id = asText(entry.id);
+    this.asks = '/api/links/' + encodeURIComponent(this.id);
+    this.address = address.href;
+    this.place = address.host;
+    this.title = asText(entry.title);
+    this.seenBy = entry.seen_by === null || entry.seen_by === undefined ? null : asCount(entry.seen_by);
+    this.may = { readers: asFlag(can.readers), remove: asFlag(can.remove) };
   }
 }
 
@@ -493,6 +524,8 @@ function atTime(stamp) {
 let home = null;
 /** @type {Paper[] | null} */
 let papers = null;
+/** @type {Link[]} */
+let links = [];
 let onlyReview = false;
 /** What is being asked of a paper now, as <id>/<action>, so that it is not asked twice. @type {Set<string>} */
 const asking = new Set();
@@ -545,7 +578,7 @@ const warning = (text) => make('p', { class: 'note bad' }, icon('triangle-alert'
 
 /**
  * A button that asks the server to do something to a paper.
- * @param {Paper} paper @param {PaperAction} action @param {string} name @param {boolean} [strong]
+ * @param {Paper | Link} paper @param {PaperAction} action @param {string} name @param {boolean} [strong]
  */
 function actionButton(paper, action, name, strong = false) {
   const key = paper.id + '/' + action;
@@ -608,7 +641,7 @@ function countsOf(paper) {
 }
 
 /** The ... button of a line with what its person may do to the paper under it; null where that is nothing. A paper that
- * could not be connected shows [빼기] on the line itself. @param {Paper} paper */
+ * could not be connected shows [빼기] on the line itself. @param {Paper | Link} paper */
 function moreOf(paper) {
   const offered = [
     paper.may.readers
@@ -618,7 +651,9 @@ function moreOf(paper) {
           say('볼 수 있는 사람'),
         )
       : null,
-    paper.may.remove && !(paper.condition instanceof Failed) ? actionButton(paper, 'remove', say('빼기')) : null,
+    paper.may.remove && !(paper instanceof Paper && paper.condition instanceof Failed)
+      ? actionButton(paper, 'remove', say('빼기'))
+      : null,
   ];
   if (!offered.some(Boolean)) return null;
   const panel = make('div', { class: 'panel', hidden: true }, ...offered);
@@ -671,20 +706,54 @@ function drawLine(paper) {
   );
 }
 
-/** The papers the filter and the search leave, in the server's order. */
-function shownPapers() {
-  const query = field('find').value.normalize('NFC').trim().toLowerCase();
-  return (papers ?? []).filter(
-    (paper) =>
-      (!onlyReview || paper.review > 0) &&
-      (paper.title + '\n' + paper.place).normalize('NFC').toLowerCase().includes(query),
+/** The line of another Limn, which opens beside this page: there is no way back from there. @param {Link} link */
+function drawLink(link) {
+  return make(
+    'li',
+    { class: 'row opens', 'data-link': link.id },
+    make('span', { class: 'cover away', 'aria-hidden': 'true' }, icon('external-link')),
+    make(
+      'div',
+      {},
+      make(
+        'h2',
+        { class: 'row-title', translate: 'no' },
+        make(
+          'a',
+          { href: link.address, target: '_blank', rel: 'noopener noreferrer', 'data-key': link.id + '/open' },
+          link.title,
+          make('span', { class: 'unseen' }, ' ' + say('새 탭에서 열림')),
+        ),
+      ),
+      make(
+        'div',
+        { class: 'meta' },
+        make('span', {}, say('다른 Limn')),
+        make('span', { title: link.address, translate: 'no' }, make('span', {}, link.place)),
+        link.seenBy === null ? null : make('span', {}, icon('lock'), say('{n}명만', { n: link.seenBy })),
+      ),
+    ),
+    null,
+    moreOf(link),
   );
+}
+
+/** The papers the filter and the search leave, in the server's order, and after them the other Limns, whose pins nobody
+ * here can count. */
+function shownLines() {
+  const query = field('find').value.normalize('NFC').trim().toLowerCase();
+  const named = (/** @type {Paper | Link} */ one) =>
+    (one.title + '\n' + one.place).normalize('NFC').toLowerCase().includes(query);
+  return [
+    ...(papers ?? []).filter((paper) => (!onlyReview || paper.review > 0) && named(paper)),
+    ...(onlyReview ? [] : links.filter(named)),
+  ];
 }
 
 /** What stands in the list's place when no line does. @param {number} shown */
 function drawBlank(shown) {
   const blank = box('blank'),
-    first = papers !== null && papers.length === 0;
+    first = papers !== null && papers.length + links.length === 0;
   blank.hidden = shown > 0;
   blank.classList.toggle('first', first);
   if (shown) return;
@@ -708,11 +777,11 @@ function drawBlank(shown) {
 
 /** Bring the list to what is known now. A line that says the same as before is left as it is. */
 function drawList() {
-  const shown = shownPapers(),
+  const shown = shownLines(),
     list = box('list'),
     waiting = (papers ?? []).reduce((sum, paper) => sum + paper.review, 0);
-  box('tools').hidden = !papers?.length;
-  button('add-open').hidden = !home?.may.add || papers?.length === 0;
+  box('tools').hidden = !papers?.length && !links.length;
+  button('add-open').hidden = !home?.may.add || (papers?.length === 0 && !links.length);
   box('review-count').textContent = waiting ? String(waiting) : '';
   for (const choice of box('filter').querySelectorAll('button'))
     choice.setAttribute('aria-pressed', String((choice.dataset.filter === 'review') === onlyReview));
@@ -726,14 +795,14 @@ function drawList() {
     shown.forEach((paper, at) => {
       const drawnFrom = JSON.stringify([
         paper,
-        ago(paper.updated),
+        paper instanceof Paper && ago(paper.updated),
         [...asking].filter((key) => key.startsWith(paper.id + '/')),
       ]);
-      const condition = paper.condition.constructor.name;
+      const condition = paper instanceof Paper ? paper.condition.constructor.name : '';
       const old = lines.get(paper.id);
       let line = old?.line;
       if (!line || (old?.drawnFrom !== condition + drawnFrom && !(opened && line.contains(opened.panel)))) {
-        const fresh = drawLine(paper);
+        const fresh = paper instanceof Paper ? drawLine(paper) : drawLink(paper);
         line?.replaceWith(fresh);
         line = fresh;
         lines.set(paper.id, { line, drawnFrom: condition + drawnFrom });
@@ -869,7 +938,11 @@ function take(about, list) {
       home = new Home(about.body);
       homeReadAt = performance.now();
     }
-    if (list instanceof Answer) papers = asList(list.body.papers, (entry) => new Paper(entry));
+    if (list instanceof Answer) {
+      const read = asList(list.body.papers, (entry) => new Paper(entry));
+      links = asList(list.body.links, (entry) => new Link(entry));
+      papers = read;
+    }
   } catch (problem) {
     if (!(problem instanceof Malformed)) throw problem;
     lost = true;
@@ -887,14 +960,14 @@ function take(about, list) {
 
 /**
  * Ask for something to be done to a paper.
- * @param {Paper} paper @param {PaperAction} action @param {Record<string, unknown>} [more] what the request says besides
+ * @param {Paper | Link} paper @param {PaperAction} action @param {Record<string, unknown>} [more] what the request says besides
  */
 async function actOn(paper, action, more = {}) {
   const key = paper.id + '/' + action;
   if (asking.has(key)) return;
   asking.add(key);
   drawList();
-  const outcome = await ask(`/api/papers/${encodeURIComponent(paper.id)}/${action}`, more);
+  const outcome = await ask(`${paper.asks}/${action}`, more);
   asking.delete(key);
   if (!(outcome instanceof Answer)) toast(failure(outcome));
   await refresh();
@@ -931,14 +1004,21 @@ function folderButton(paper) {
   );
 }
 
-/** Take a paper off the list, once the person has said so. @param {Paper} paper */
+/** Take a paper or another Limn off the list, once the person has said so. @param {Paper | Link} paper */
 async function removePaper(paper) {
   closePanel(true); // the focus comes back to its button when the question is closed
-  const yes = await confirmed(
-    say('이 논문을 목록에서 뺄까요?'),
-    say('“{title}”의 핀은 지우지 않습니다. 같은 원고를 다시 추가하면 핀도 함께 돌아옵니다.', { title: paper.title }),
-    say('빼기'),
-  );
+  const { title } = paper;
+  const yes = await (paper instanceof Paper
+    ? confirmed(
+        say('이 논문을 목록에서 뺄까요?'),
+        say('“{title}”의 핀은 지우지 않습니다. 같은 원고를 다시 추가하면 핀도 함께 돌아옵니다.', { title }),
+        say('빼기'),
+      )
+    : confirmed(
+        say('이 바로가기를 목록에서 뺄까요?'),
+        say('“{title}”은 그대로 켜져 있고 그곳의 핀도 그대로입니다. 여기에서 보이지 않을 뿐입니다.', { title }),
+        say('빼기'),
+      ));
   if (yes) await actOn(paper, 'remove');
 }
 
@@ -1212,6 +1292,7 @@ function drawAdd() {
   if (!mine || !home) return;
   const { github, folders } = home.sources;
   box('add-form').hidden = awaited !== null;
+  button('add-link').hidden = awaited !== null || !home.may.access;
   box('add-progress').hidden = awaited === null;
   if (awaited) return drawProgress();
   box('add-choices').hidden = !github && !folders;
@@ -1997,10 +2078,10 @@ async function saveGroup() {
 
 // Who sees one paper.
 
-/** What the form of one paper holds; a fresh one for every opening. @type {{paper: string, choice: Choice, all: People} | null} */
+/** What the form of one paper holds; a fresh one for every opening. @type {{asks: string, choice: Choice, all: People} | null} */
 let seeing = null;
 let seeingAsked = false;
-/** Open the form of who sees a paper. @param {Paper} paper */
+/** Open the form of who sees a paper, or another Limn's line. @param {Paper | Link} paper */
 async function openReaders(paper) {
   closePanel(true); // the focus comes back to its button when the form is closed
   seeing = null;
@@ -2011,7 +2092,7 @@ async function openReaders(paper) {
   dialog('readers').dataset.of = paper.id;
   dialog('readers').showModal();
   box('readers-title').focus();
-  const [all, now] = await Promise.all([readPeople(), ask(`/api/papers/${encodeURIComponent(paper.id)}/readers`)]);
+  const [all, now] = await Promise.all([readPeople(), ask(paper.asks + '/readers')]);
   if (!dialog('readers').open || dialog('readers').dataset.of !== paper.id) return;
   box('readers-choice').replaceChildren();
   if (!(all instanceof People) || !(now instanceof Answer)) {
@@ -2019,9 +2100,9 @@ async function openReaders(paper) {
     return;
   }
   try {
-    seeing = { paper: paper.id, choice: new Choice(now.body.readers), all };
-    box('readers-shared').hidden = !asFlag(now.body.shared);
-    box('readers-unread').hidden = !asFlag(now.body.unread);
+    seeing = { asks: paper.asks, choice: new Choice(now.body.readers), all };
+    box('readers-shared').hidden = !(paper instanceof Paper && asFlag(now.body.shared));
+    box('readers-unread').hidden = !(paper instanceof Paper && asFlag(now.body.unread));
   } catch {
     box('readers-trouble').textContent = failure(new Lost());
     return;
@@ -2044,7 +2125,7 @@ async function saveReaders() {
   if (!mine || seeingAsked) return;
   seeingAsked = true;
   box('readers-trouble').textContent = '';
-  const outcome = await ask(`/api/papers/${encodeURIComponent(mine.paper)}/readers`, { readers: mine.choice.readers });
+  const outcome = await ask(mine.asks + '/readers', { readers: mine.choice.readers });
   seeingAsked = false;
   void refresh();
   if (mine !== seeing || !dialog('readers').open) {
@@ -2055,6 +2136,57 @@ async function saveReaders() {
     dialog('readers').close();
     toast(say('저장했습니다.'));
   } else box('readers-trouble').textContent = failure(outcome);
+}
+
+// Another Limn is put on the list.
+
+/** What its form holds; a fresh one for every opening. @type {{all: People | null, choice: Choice, sending: boolean} | null} */
+let linking = null;
+/** Open the form in the add screen's place. */
+async function openLink() {
+  leaveAdd();
+  const mine = { all: /** @type {People | null} */ (null), choice: new Choice(null), sending: false };
+  linking = mine;
+  field('link-address').value = field('link-name').value = box('link-trouble').textContent = '';
+  box('link-readers').hidden = true;
+  button('link-save').disabled = false;
+  dialog('link').showModal();
+  field('link-address').focus();
+  const all = await readPeople();
+  if (mine !== linking || !(all instanceof People)) return;
+  mine.all = all;
+  drawLinkReaders();
+}
+/** Draw whom it can be shown to, once they are known. Until then it is for everybody. */
+function drawLinkReaders() {
+  const mine = linking,
+    all = mine?.all;
+  if (!mine || !all) return;
+  box('link-readers').hidden = false;
+  keepFocus(() => drawChoice(box('link-choice'), 'link-readers', all, mine.choice, drawLinkReaders), box('link-title'));
+}
+/** Put it on the list. */
+async function saveLink() {
+  const mine = linking,
+    address = field('link-address').value.trim(),
+    title = field('link-name').value.trim();
+  if (!mine || mine.sending) return;
+  if (!address) return field('link-address').focus();
+  if (!title) return field('link-name').focus();
+  mine.sending = button('link-save').disabled = true;
+  box('link-trouble').textContent = '';
+  const outcome = await ask('/api/links/add', { title, address, readers: mine.choice.readers });
+  mine.sending = false;
+  void refresh();
+  if (mine !== linking) {
+    if (!(outcome instanceof Answer)) toast(failure(outcome)); // the form was closed meanwhile
+    return;
+  }
+  button('link-save').disabled = false;
+  if (outcome instanceof Answer) {
+    dialog('link').close();
+    toast(say('목록에 넣었습니다.'));
+  } else box('link-trouble').textContent = failure(outcome);
 }
 
 // The address /#people opens the list of people: a paper's viewer sends an owner here.
@@ -2127,6 +2259,18 @@ function listen() {
     field('add-find').value = box('add-trouble').textContent = '';
     drawAdd();
     void readPlaces(adding);
+  });
+  button('add-link').addEventListener('click', () => void openLink());
+  for (const id of ['link-close', 'link-cancel']) button(id).addEventListener('click', () => dialog('link').close());
+  button('link-save').addEventListener('click', () => void saveLink());
+  for (const id of ['link-address', 'link-name'])
+    field(id).addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.isComposing) void saveLink();
+    });
+  dialog('link').addEventListener('close', () => {
+    linking = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    (button('add-open').hidden ? box('home-title') : button('add-open')).focus();
   });
   button('people-open').addEventListener('click', openPeople);
   button('people-close').addEventListener('click', () => dialog('people').close());

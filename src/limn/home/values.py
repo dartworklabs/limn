@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import NewType, TypeAlias
 
 PaperId = NewType("PaperId", str)  # [a-z0-9-]{1,40}: a paper's place in addresses, never given to another paper
+LinkId = NewType("LinkId", PaperId)  # of a link; no paper has it, for who sees what is kept under both alike
 Title = NewType("Title", str)
 Login = NewType("Login", str)
 Moment = NewType("Moment", str)  # YYYY-MM-DD HH:MM:SS, this server's time
@@ -138,3 +139,23 @@ class Papers:
     def without(self, wanted: PaperId) -> "Papers":
         """These papers as if the one of this id had never come."""
         return Papers(tuple(one for one in self.listed if one.id != wanted), self.unknown)
+
+
+@dataclass(frozen=True)
+class Link:
+    """Another Limn's address on the list."""
+
+    id: LinkId
+    title: Title
+    address: Url
+    added_by: Login
+    added_at: Moment
+    unknown: Unknown = field(default_factory=lambda: Unknown({}))
+
+
+@dataclass(frozen=True)
+class Links:
+    """Every link, in the order they came."""
+
+    listed: tuple[Link, ...] = ()
+    unknown: Unknown = field(default_factory=lambda: Unknown({}))
