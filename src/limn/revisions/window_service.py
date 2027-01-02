@@ -25,6 +25,7 @@ from limn.revisions.pathspec_service import HISTORY_PATHS_MAX, RevisionDoc, revi
 from limn.revisions.refusal_values import (
     UNREAD_REASONS,
     CommitNotRecent,
+    DiffFailed,
     HistoryDamaged,
     HistoryNotFetched,
     HistoryTooSlow,
@@ -85,7 +86,8 @@ class WindowCache:
             recent = images.recent(repo, head, paths, source)
             match _commit_rows(repo, [sha for sha, referenced in recent if referenced and sha not in source]):
                 case HistoryUnread():
-                    images.limited, pictures = True, []
+                    images.limited = images.unread = True
+                    pictures = []
                 case list() as pictures:
                     pass
             rows = _with_pictures(rows, recent, {row["id"]: row for row in pictures})
@@ -157,6 +159,16 @@ class ImageWindow:
         selected = pictures.union(ids)
         ordered = [row["id"] for row in self.listed if row["id"] in selected]
         return (ordered + [sha for sha in ids if sha not in ordered])[:REVISION_HISTORY_MAX], len(pictures)
+
+
+def pictures_unread(windows: WindowCache | ImageWindow | None) -> bool:
+    """Whether the rows windows gave this request may lack a picture change because git did not give all that was asked of
+    it: a commit that is not among them is then not known to be outside the history."""
+    match windows:
+        case ImageWindow(images=images):
+            return images.unread
+        case WindowCache() | None:
+            return False
 
 
 def _with_pictures(
@@ -268,17 +280,18 @@ def revision_history(
     page: HistoryPage | None = None,
     windows: WindowCache | ImageWindow | None = None,
     apart: Sequence[Path] = (),
-) -> Json | CommitNotRecent:
+) -> Json | CommitNotRecent | DiffFailed:
     """GET /api/revisions: the document's manuscript commits from its history window (revision_window, ancestry order),
     each {id, date, subject, author, time, parents}, or available: false when it has no history. Without page, the
     first REVISION_RECENT rows and the two keys {available, revisions}; with page, that page of the window
-    (history_page) with `more` added, or CommitNotRecent for a before outside it. A document with more history files
-    than HISTORY_PATHS_MAX (TooManyFiles) answers available false with reason too_many_files and that limit, so the
-    viewer can say why, and one whose history git did not list (HistoryUnread) with the reason of UNREAD_REASONS - so does
-    an empty window of which git cannot tell whether the repository has commits at all. shallow
-    (true) is added when the window ends where the repository was cut off (a clone with --depth): older commits exist,
-    and the last ones here show every line as new. files are a figure or Markdown document's history files (revision_scope); None for a LaTeX
-    document, whose history leaves out apart (revision_scope). windows keeps the window per HEAD."""
+    (history_page) with `more` added, or CommitNotRecent for a before outside it (DiffFailed when it may be a picture
+    change git could not read). A document with more history files than HISTORY_PATHS_MAX (TooManyFiles) answers
+    available false with reason too_many_files and that limit, so the viewer can say why, and one whose history git did
+    not list (HistoryUnread) with the reason of UNREAD_REASONS - so does an empty window of which git cannot tell whether
+    the repository has commits at all. shallow (true) is added when the window ends where the repository was cut off (a
+    clone with --depth): older commits exist, and the last ones here show every line as new. files are a figure or
+    Markdown document's history files (revision_scope); None for a LaTeX document, whose history leaves out apart
+    (revision_scope). windows keeps the window per HEAD."""
     window = revision_window(D, files, windows, apart)
     none: Json = {"available": False, "revisions": []}
     match window:
@@ -298,7 +311,9 @@ def revision_history(
     if page is None:
         return {"available": True, "revisions": rows[:REVISION_RECENT], **cut}
     paged = history_page(rows, page)
-    return paged if isinstance(paged, CommitNotRecent) else {"available": True, **paged, **cut}
+    if isinstance(paged, CommitNotRecent):
+        return DiffFailed() if pictures_unread(windows) else paged
+    return {"available": True, **paged, **cut}
 
 
 def _is_shallow(repo: Path) -> bool | None:
