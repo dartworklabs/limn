@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.6 — 2027-01-02
+
+An automatic update no longer skips a new release because somebody opened a paper while it was
+being installed.
+
+- When a server is in use at its turn to restart, the account goes back to the old release and the
+  update is tried again at the next hourly check. The server in use is not restarted; only servers
+  that already run the new release are. Before, every server was restarted and the release was
+  skipped until the next one came out.
+- This also holds for a server that somebody starts during the installation, and when the update
+  is killed or the machine goes off on the way back.
+- A release that really fails, because a server does not start on it or does not answer, is still
+  taken back on every server and skipped.
+- An update approved in the settings that had to wait this way says that a server was in use.
+- The version that is already installed does the updating, so this applies from the update after
+  0.9.6. The HTTP API and the form of `pins.md` are unchanged.
+
 ## 0.9.5 — 2027-01-02
 
 - An agent connects to a home with one press. Under **Connect agent**, copy the text and give it
