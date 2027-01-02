@@ -7,7 +7,7 @@ from pathlib import Path
 
 from limn.platform.git import GIT_TIMEOUT, git
 from limn.revisions.git_service import read_git
-from limn.revisions.history_access_service import MainLine, merged_source, unanswered
+from limn.revisions.history_access_service import MainLine, merged_source, unanswered, whole_history
 from limn.revisions.history_parse import REVISION_ID_RE, REVISION_RECENT, HistoryRow
 from limn.revisions.window_service import REVISION_HISTORY_MAX, ImageWindow, WindowCache
 
@@ -100,11 +100,9 @@ def read_referenced_commit(
         if found is not None:
             return found
         for token in tokens:
-            rc, out, _ = git(["rev-parse", "--verify", "--quiet", token + "^{commit}"], repo)
-            commit = out.strip()
-            # a branch named like the hash would answer for it: only an id that starts with the token is its commit
-            source = merged_source(repo, paths, rows, commit, windows, line) if commit.startswith(token) else ""
-            if unanswered(rc) or source is None:
+            commit = _hash_commit(line, token)
+            source = merged_source(repo, paths, rows, commit, windows, line) if commit else commit
+            if source is None:
                 return None
             if source:
                 return commit
@@ -128,6 +126,23 @@ def read_referenced_commit(
                 if source in recent:
                     return commit
     return ""
+
+
+def _hash_commit(line: MainLine, token: str) -> str | None:
+    """The commit that token, the first digits of a commit id or all of them, names: "" for none, None when git cannot
+    tell. git ends a hash it does not know, one that fits several objects and one whose commit it cannot read alike, so
+    after an error the history of line.head is read: token names the one commit there that starts with it, and none when
+    several do."""
+    rc, out, _ = git(["rev-parse", "--verify", "--quiet", token + "^{commit}"], line.repo)
+    if rc == 0:
+        commit = out.strip()
+        # a branch named like the hash would answer for it: only an id that starts with the token is its commit
+        return commit if commit.startswith(token) else ""
+    history = None if unanswered(rc) else whole_history(line.repo, line.head)
+    if history is None:
+        return None
+    fitting = [commit for commit in history if commit.startswith(token)]
+    return fitting[0] if len(fitting) == 1 else ""
 
 
 def _merge_subjects(repo: Path, head: str) -> list[tuple[str, str]] | None:

@@ -86,16 +86,16 @@ def read_merged_source(line: MainLine, paths: Sequence[str], rows: Sequence[Hist
     if not rows or not REVISION_ID_RE.fullmatch(commit):
         return ""
     repo = line.repo
+    held = is_ancestor(repo, commit, line.head)
+    if not held:
+        return None if held is None else ""
     rc, out, _ = git(["rev-list", "--parents", "-n", "1", commit], repo)
     ids = out.split()
-    if unanswered(rc):
+    if rc != 0:  # the history has commit, so git could not read it or a parent
         return None
-    if rc != 0 or len(ids) < 3 or ids[0] != commit or not all(map(REVISION_ID_RE.fullmatch, ids)):
+    if len(ids) < 3 or ids[0] != commit or not all(map(REVISION_ID_RE.fullmatch, ids)):
         return ""
     parents = ids[1:]
-    rc, _, _ = git(["merge-base", "--is-ancestor", commit, line.head], repo)
-    if rc != 0:
-        return "" if rc == 1 else None
     main = line.ids()
     if main is None:
         return None
@@ -113,8 +113,28 @@ def read_merged_source(line: MainLine, paths: Sequence[str], rows: Sequence[Hist
 
 def unanswered(rc: int | None) -> bool:
     """Whether git ended without an answer: it ran out of time (None) or a signal killed it (a negative status). An error
-    status of its own can be an answer, as for a commit the repository does not have."""
+    status of its own can stand for an answer, as for a commit the repository does not have; whole_history tells."""
     return rc is None or rc < 0
+
+
+def whole_history(repo: Path, head: str) -> frozenset[str] | None:
+    """The commits of head's history, or None when git did not read it to its end."""
+    rc, out, _ = git(["rev-list", head, "--"], repo)
+    return frozenset(out.split()) if rc == 0 else None
+
+
+def is_ancestor(repo: Path, old: str, new: str) -> bool | None:
+    """Whether the whole commit id old is of new's history, None when git cannot tell. git ends an id it never heard of
+    with the status and the words it has for a commit whose object is gone, and git 2.25.1 and 2.34.1 say no, beside an
+    error, after a read that failed. So only a yes and a silent no are taken from it. After any other end, but for a git
+    that was stopped (unanswered), the history is read: a commit missing from one that git lists to its end is not of it."""
+    rc, _, said = git(["merge-base", "--is-ancestor", old, new], repo)
+    if rc == 0:
+        return True
+    if rc == 1 and not said:
+        return False
+    history = None if unanswered(rc) else whole_history(repo, new)
+    return None if history is None or old in history else False
 
 
 def _text_source(repo: Path, paths: Sequence[str], commit: str) -> str | None:

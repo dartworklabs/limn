@@ -59,7 +59,8 @@ class WindowCache:
     ) -> list[HistoryRow] | HistoryUnread:
         """The window of paths in repo (_log_rows of REVISION_HISTORY_MAX commits) at the current HEAD: read again only
         when HEAD moved or the window is not held. No rows for a repository without a commit; HistoryUnread when git
-        cannot tell HEAD or list the history. Neither that nor the window of a shallow clone is stored."""
+        cannot tell HEAD or list the history. Neither that nor the window of a clone that is shallow, or may be, is
+        stored."""
         rc, out, _ = git(["rev-parse", "--verify", "-q", "HEAD"], repo)
         head = out.strip()
         if rc != 0 or not REVISION_ID_RE.fullmatch(head):
@@ -87,7 +88,7 @@ class WindowCache:
             rows = _with_pictures(rows, recent, {row["id"]: row for row in pictures})
             if images.limited:
                 return rows
-        if _is_shallow(repo):  # git fetch --unshallow brings older commits and leaves HEAD where it is
+        if _is_shallow(repo) is not False:  # git fetch --unshallow brings older commits and leaves HEAD where it is
             return rows
         with self._lock:
             self._rows.pop(key, None)
@@ -171,14 +172,21 @@ def _with_pictures(
     return [*rows, *remaining.values()]
 
 
-def _without_commits(repo: Path) -> bool:
-    """Whether HEAD of repo names no commit because none was made yet: it is on a branch that is not there. A branch
-    whose file is there, and git cannot read a commit from, was damaged."""
+def _without_commits(repo: Path) -> bool | None:
+    """Whether HEAD of repo names no commit because none was made yet: it is on a branch that is not there, None when git
+    cannot tell. git lists a branch wherever it keeps it, a packed one without a file of its own too; it leaves out a
+    branch whose file it cannot read a commit from, and that one, whose file is there, was damaged."""
     rc, branch, _ = git(["symbolic-ref", "-q", "HEAD"], repo)
     if rc != 0:
+        return False if rc == 1 else None  # 1: HEAD is a commit itself, on no branch
+    name = branch.strip()
+    rc, listed, _ = git(["for-each-ref", "--format=%(refname)", name], repo)
+    if rc != 0:
+        return None
+    if name in listed.split("\n"):
         return False
-    rc, at, _ = git(["rev-parse", "--git-path", branch.strip()], repo)
-    return rc == 0 and not os.path.lexists(repo / at.removesuffix("\n"))
+    rc, at, _ = git(["rev-parse", "--git-path", name], repo)
+    return not os.path.lexists(repo / at.removesuffix("\n")) if rc == 0 else None
 
 
 def _why_unread(repo: Path) -> HistoryDamaged | HistoryNotFetched:
@@ -263,7 +271,8 @@ def revision_history(
     first REVISION_RECENT rows and the two keys {available, revisions}; with page, that page of the window
     (history_page) with `more` added, or CommitNotRecent for a before outside it. A document with more history files
     than HISTORY_PATHS_MAX (TooManyFiles) answers available false with reason too_many_files and that limit, so the
-    viewer can say why, and one whose history git did not list (HistoryUnread) with the reason of UNREAD_REASONS. shallow
+    viewer can say why, and one whose history git did not list (HistoryUnread) with the reason of UNREAD_REASONS - so does
+    an empty window of which git cannot tell whether the repository has commits at all. shallow
     (true) is added when the window ends where the repository was cut off (a clone with --depth): older commits exist,
     and the last ones here show every line as new. files are a figure or Markdown document's history files (revision_scope); None for a LaTeX
     document, whose history leaves out apart (revision_scope). windows keeps the window per HEAD."""
@@ -276,8 +285,11 @@ def revision_history(
             return {**none, "reason": UNREAD_REASONS[type(window)]}
         case NoHistory():
             return none
-        case (repo, paths, rows):
-            if not rows and not _has_history(repo, paths):
+        case (repo, _, rows):
+            unborn = False if rows else _without_commits(repo)
+            if unborn is None:
+                return {**none, "reason": UNREAD_REASONS[HistoryDamaged]}
+            if unborn:
                 return none
     cut: Json = {"shallow": True} if len(rows) < REVISION_HISTORY_MAX and _is_shallow(repo) else {}
     if page is None:
@@ -286,14 +298,8 @@ def revision_history(
     return paged if isinstance(paged, CommitNotRecent) else {"available": True, **paged, **cut}
 
 
-def _is_shallow(repo: Path) -> bool:
-    """Whether the history of repo was cut off when it was fetched, so that commits lack parents they have elsewhere."""
+def _is_shallow(repo: Path) -> bool | None:
+    """Whether the history of repo was cut off when it was fetched, so that commits lack parents they have elsewhere;
+    None when git cannot tell."""
     rc, out, _ = git(["rev-parse", "--is-shallow-repository"], repo)
-    return rc == 0 and out.strip() == "true"
-
-
-def _has_history(repo: Path, paths: Sequence[str]) -> bool:
-    """Whether git can list the pathspec's history in repo at all: an empty window is a repository whose commits hold
-    nothing of the document (available true) or one without a commit (false)."""
-    rc, _, _ = git(["-C", str(repo), "log", "-1", "--format=%H", "--"] + list(paths), repo)
-    return rc == 0
+    return out.strip() == "true" if rc == 0 else None

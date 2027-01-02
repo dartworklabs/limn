@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from limn.platform.git import git
-from limn.revisions.history_access_service import old_side_text, window_base
+from limn.revisions.history_access_service import is_ancestor, old_side_text, whole_history, window_base
 from limn.revisions.history_parse import REVISION_ID_RE, HistoryRow
 from limn.revisions.pathspec_service import RevisionDoc
 from limn.revisions.refusal_values import (
@@ -30,36 +30,39 @@ class RangeEnds(NamedTuple):
     merge_base: str | None
 
 
-def outside_base(repo: Path, paths: Sequence[str], base: str) -> CommitNotRecent | BaseTooOld:
+def outside_base(repo: Path, paths: Sequence[str], base: str) -> CommitNotRecent | BaseTooOld | DiffFailed:
     """Why base (a whole commit id that window_base refused) cannot be a range's base: BaseTooOld when it is this document's
-    commit beyond the window - an ancestor of HEAD that changed the pathspec paths - else CommitNotRecent. Says only
-    whether the commit is in the document's own history, never what it holds."""
-    rc, _, _ = git(["merge-base", "--is-ancestor", base, "HEAD"], repo)
-    if rc != 0:
-        return CommitNotRecent()
+    commit beyond the window - an ancestor of HEAD that changed the pathspec paths - DiffFailed when git cannot tell, else
+    CommitNotRecent. Says only whether the commit is in the document's own history, never what it holds."""
+    older = is_ancestor(repo, base, "HEAD")
+    if not older:
+        return DiffFailed() if older is None else CommitNotRecent()
     rc, out, _ = git(["rev-list", "-1", base, "--"] + list(paths), repo)
-    return BaseTooOld() if rc == 0 and out.strip() == base else CommitNotRecent()
+    if rc != 0:
+        return DiffFailed()
+    return BaseTooOld() if out.strip() == base else CommitNotRecent()
 
 
 def resolve_range(repo: Path, base: str, head: str) -> RangeEnds | BaseAfterHead | NoMergeBase | DiffFailed:
     """The sides a range from base to head compares: base itself when it is head or an ancestor of head; the merge base
     of the two when base is on another line (like a three-dot comparison); BaseAfterHead when base descends from head,
     NoMergeBase when the two share no ancestor, DiffFailed when git cannot tell. Both are whole commit ids the caller has
-    checked against the history window."""
+    checked against the history window. An error beside git's merge base counts as for is_ancestor: the answer stands
+    only when both histories can be read to their end."""
     if base == head:
         return RangeEnds(base, head, None)
-    rc, _, _ = git(["merge-base", "--is-ancestor", base, head], repo)
-    if rc == 0:
+    older = is_ancestor(repo, base, head)
+    if older:
         return RangeEnds(base, head, None)
-    if rc != 1:
+    newer = None if older is None else is_ancestor(repo, head, base)
+    if newer is None:
         return DiffFailed()
-    rc, _, _ = git(["merge-base", "--is-ancestor", head, base], repo)
-    if rc == 0:
+    if newer:
         return BaseAfterHead()
-    if rc != 1:
-        return DiffFailed()
-    rc, out, _ = git(["merge-base", base, head], repo)
+    rc, out, said = git(["merge-base", base, head], repo)
     mb = out.strip()
+    if said and None in (whole_history(repo, base), whole_history(repo, head)):
+        return DiffFailed()
     if rc == 1 or (rc == 0 and not mb):
         return NoMergeBase()
     if rc != 0 or not REVISION_ID_RE.fullmatch(mb):

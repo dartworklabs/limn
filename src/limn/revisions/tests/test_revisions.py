@@ -11,6 +11,8 @@ Run: uv run pytest src/limn/revisions/tests/test_revisions.py
 import contextlib
 import errno
 import fcntl
+import hashlib
+import itertools
 import json
 import os
 import shutil
@@ -2177,6 +2179,90 @@ class MergeCommitPins(AccessBase):
                 with mock.patch.object(asker, "git", killed):
                     self.refused(query, "diff_unreadable")
                 self.shown(query)
+
+    def test_a_reference_git_could_not_read_shows_the_whole_commit(self):
+        """The pin stands on the alpha line and was closed with another line of PR #42 as its change. While git cannot
+        list the merges, which commit that line is of is not known: the whole commit is shown, and not the change at
+        the pin's own line as if it were the pin's. The next request finds the recorded one."""
+        self.branch("topic", ("talks about apples", "talks about pears"), ("talks about bananas", "talks about plums"))
+        merge = self.merge(42, "topic")
+        beta = 1 + self.main.read_text(encoding="utf-8").split("\n").index("Beta paragraph talks about plums.")
+        pin = self.add(lo=4, hi=4, note="alpha")
+        body = {"reply": "ok", "ref": "PR #42", "changes": [{"file": "main.tex", "lo": beta, "hi": beta}]}
+        self.assertEqual(self.call("POST", "/api/pins/%d/close" % pin, body)[0], 200)
+        query = "commit=%s&pin=%d" % (merge, pin)
+        real = git_service.read_git
+
+        def no_merges(args, *rest):
+            """git, which does not list the merges."""
+            return None if "--merges" in args else real(args, *rest)
+
+        with mock.patch.object(close_ref_service, "read_git", no_merges):
+            scope = self.shown(query)["scope"]
+        self.assertEqual((scope["mode"], scope["source"]), ("commit", "none"), scope)
+        scope = self.shown(query)["scope"]
+        self.assertEqual((scope["mode"], scope["source"]), ("pin", "changes"), scope)
+        self.assertIn("+Beta paragraph talks about plums.", scope["diff"])
+
+    def test_a_hash_git_refuses_is_looked_for_in_the_history(self):
+        """git may end the question for a hash with an error. The history has the merge, by its first digits and by its
+        whole id, so the pin still shows it. A history that cannot be read either names no commit: the pin is refused
+        as unreadable and asked about again."""
+        merge = self.two_pins_merged()
+        real = git_service.git
+
+        def no_name(args, *rest):
+            """git, which fails over every name."""
+            return (128, "", "fatal: no answer") if args[0] == "rev-parse" else real(args, *rest)
+
+        def no_list(args, *rest):
+            """git, which does not list a history."""
+            return (128, "", "fatal: no answer") if args[0] == "rev-list" else real(args, *rest)
+
+        for ref in (merge[:7], merge):
+            with self.subTest(ref), mock.patch.object(close_ref_service, "git", no_name):
+                query = "pin=%d" % self.closed("alpha", ref)
+                with mock.patch.object(history_access_service, "git", no_list):
+                    self.refused(query, "diff_unreadable")
+                self.assertEqual(self.shown(query)["id"], merge)
+
+    def two_merges_of_one_hash(self):
+        """The ids of two merges of pull requests that start with the same 7 digits, both in main's history and neither
+        in the list. What git keeps of each merge gets a number below its message until two ids meet."""
+        self.branch("one", ("talks about apples", "talks about pears"))
+        self.branch("two", ("talks about bananas", "talks about plums"))
+        start, kept = self.git("rev-parse", "HEAD"), []
+        for number, name in ((60, "one"), (61, "two")):
+            kept.append(self.git("cat-file", "commit", self.merge(number, name)).encode())
+            self.git("reset", "--quiet", "--hard", start)
+        one, two = {}, {}
+        for number in itertools.count():
+            for raw, mine, others in ((kept[0], one, two), (kept[1], two, one)):
+                text = raw + b"\nTrial %d\n" % number
+                digits = hashlib.sha1(b"commit %d\0%s" % (len(text), text)).hexdigest()[:7]
+                mine[digits] = text
+                if digits in others:
+                    return self.both_merged(text, others[digits])
+
+    def both_merged(self, *texts):
+        """Write the two merges git would keep as texts, move main to the first and merge the second; their ids."""
+        write = ["git", "hash-object", "-t", "commit", "-w", "--stdin"]
+        made = [subprocess.run(write, cwd=self.repo, check=True, capture_output=True, input=text) for text in texts]
+        ids = [done.stdout.decode("ascii").strip() for done in made]
+        self.git("reset", "--quiet", "--hard", ids[0])
+        self.git("merge", "--quiet", "--no-ff", "-m", "Merge the other", ids[1])
+        return ids
+
+    def test_a_short_hash_of_two_commits_names_neither(self):
+        """Seven digits that two merges of the history start with do not say which one closed the pin, so none is
+        shown. Each of the two answers to its whole id."""
+        merges = self.two_merges_of_one_hash()
+        short = {merge[:7] for merge in merges}
+        self.assertEqual((len(set(merges)), len(short)), (2, 1))
+        self.assertTrue(set(merges).isdisjoint(self.listed()))
+        for merge in merges:
+            self.assertEqual(self.shown("pin=%d" % self.closed("whole", merge))["id"], merge)
+        self.refused("pin=%d" % self.closed("short", short.pop()))
 
     def test_a_branch_without_a_commit_has_no_merge_in_its_history(self):
         """A merge of another branch is not of the empty history of a new one: git, which knows no HEAD there, is not
