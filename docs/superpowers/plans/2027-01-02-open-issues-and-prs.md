@@ -219,6 +219,7 @@ class BoxLine(NamedTuple):
     hit: tuple[str, int, int]
     sure: bool
 
+
 def beside_blank(pdf, page, chosen, answers, held) -> BoxLine | None: ...
 ```
 
