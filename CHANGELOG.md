@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.2 — 2027-01-02
 
 - The list of a home can also name Limns that run elsewhere, such as one of another account
   (**Add another Limn** under **Add paper**, or `limn home link add <address> --title <name>`).
