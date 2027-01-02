@@ -29,13 +29,18 @@ LOST_255 = "Reload daemon failed: Transport endpoint is not connected"  # the re
 
 # Each call is written to calls. The file fail-<verb> holds a message for each call of that verb that is to fail, an empty
 # line for one that works. The calls after them work. "after:" before a message: the restart is done, its answer lost.
-# "during:" before one: so it is, and systemd says for two looks that the unit is still between two states.
+# "during:" and "stopped:" before one: so it is, and for as many looks as the file looks says systemd still has the job of
+# the restart, with the unit on its way down or already stopped.
 SYSTEMCTL = """#!/bin/sh
 set -eu
 cd "$HOME"
 shift
 verb=$1
-for arg in "$@"; do last=$arg; done
+asked='.*'
+for arg in "$@"; do
+    last=$arg
+    case "$arg" in --property=*) asked="($(echo "${arg#*=}" | tr , '|'))=" ;; esac
+done
 name=${last#limn@}
 name=${name%.service}
 echo "$verb" >> calls
@@ -45,7 +50,7 @@ if [ -s "fail-$verb" ]; then
     tail -n +2 "fail-$verb" > rest && mv rest "fail-$verb"
 fi
 case "$message" in
-'' | after:* | during:*) ;;
+'' | after:* | during:* | stopped:*) ;;
 *) echo "$message" >&2; exit 1 ;;
 esac
 case "$verb" in
@@ -53,21 +58,26 @@ list-units)
     for file in *.show; do echo "limn@${file%.show}.service loaded active running Limn"; done ;;
 show)
     if [ -s "$name.between" ]; then
-        sed 's/^ActiveState=.*/ActiveState=deactivating/' "$name.show"
+        sed -e "s/^ActiveState=.*/ActiveState=$(head -n 1 "$name.between")/" -e 's/^MainPID=.*/MainPID=0/' \\
+            -e 's/^Job=.*/Job=77/' "$name.show" | grep -E "^$asked"
         tail -n +2 "$name.between" > rest && mv rest "$name.between"
     else
-        cat "$name.show"
+        grep -E "^$asked" "$name.show"
     fi ;;
 try-restart | restart)
     pid=$(($(sed -n 's/^MainPID=//p' "$name.show") + 1))
-    sed -e "s/^MainPID=.*/MainPID=$pid/" -e "s/^StatusText=.*/StatusText=limn-v1 $(cat version) $pid 2000 1000 0/" \\
+    sed -e 's/^ActiveState=.*/ActiveState=active/' -e "s/^MainPID=.*/MainPID=$pid/" \\
+        -e "s/^StatusText=.*/StatusText=limn-v1 $(cat version) $pid 2000 1000 0/" \\
         "$name.show" > next && mv next "$name.show"
-    case "$message" in during:*) printf '1\\n2\\n' > "$name.between" ;; esac ;;
+    case "$message" in
+    during:*) yes deactivating | head -n "$(cat looks)" > "$name.between" ;;
+    stopped:*) yes inactive | head -n "$(cat looks)" > "$name.between" ;;
+    esac ;;
 is-enabled) echo enabled ;;
 daemon-reload | start) ;;
 *) exit 99 ;;
 esac
-case "$message" in after:* | during:*) echo "${message#*:}" >&2; exit 1 ;; esac
+case "$message" in after:* | during:* | stopped:*) echo "${message#*:}" >&2; exit 1 ;; esac
 """
 
 
@@ -95,10 +105,11 @@ def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (tmp_path / name).chmod(0o700)
     (tmp_path / "limn@.service").write_text("# limn:generated\nEnvironment=PATH=/exact\n")
     (tmp_path / "version").write_text(OLD)
+    (tmp_path / "looks").write_text("2")
     for name, pid in (("paper", 101), ("review", 201)):
         (tmp_path / f"{name}.env").touch()
         (tmp_path / f"{name}.show").write_text(
-            f"Id=limn@{name}.service\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID={pid}\n"
+            f"Id=limn@{name}.service\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID={pid}\nJob=\n"
             f"StatusText=limn-v1 {OLD} {pid} {NOW} 1000 0\nFragmentPath={tmp_path}/limn@.service\n"
         )
 
@@ -230,15 +241,67 @@ def test_a_lost_connection_is_told_at_once_to_the_settings_dialog(account: Path,
     assert pauses == [2]
 
 
-@pytest.mark.parametrize("lost", ["after:", "during:"])
+@pytest.mark.parametrize("lost", ["after:", "during:", "stopped:"])
 def test_a_restart_that_was_taken_is_not_asked_for_twice(account: Path, lost: str) -> None:
     """systemd restarted the server and only its answer was lost: the one restart counts, also while the unit is still
-    on its way, so the server is not stopped again in its first build."""
+    on its way or stopped with its start to come, so the server is not stopped again in its first build."""
     (account / "fail-try-restart").write_text(f"{lost}{LOST}\n")
     update(account)
     assert (state_dir() / "last").read_text() == f"updated {OLD} to {NEW}"
     assert calls(account, "try-restart") == 2  # one for each instance
     assert "MainPID=102" in (account / "paper.show").read_text()
+
+
+@pytest.mark.parametrize("between", ["during:", "stopped:"])
+def test_a_restart_systemd_does_not_finish_is_not_asked_for_again(
+    account: Path, monkeypatch: pytest.MonkeyPatch, between: str
+) -> None:
+    """The answer was lost and the unit is not back after two minutes: the one request stands, and the caller is told."""
+    now = [0.0]
+
+    def sleep(_seconds: float) -> None:
+        """A minute passes between two looks at the unit."""
+        now[0] += 60
+
+    monkeypatch.setattr(fleet, "time", SimpleNamespace(sleep=sleep, monotonic=lambda: now[0]))
+    (account / "looks").write_text("10")
+    (account / "fail-try-restart").write_text(f"{between}{LOST}\n")
+    with pytest.raises(RuntimeError, match="paper: systemd did not finish its restart in 120 s$"):
+        fleet.restart_fleet(["paper", "review"], OLD, binary=account / "limn")
+    assert calls(account, "try-restart") == 1
+
+
+def test_a_lost_restart_that_was_not_taken_is_asked_again(account: Path) -> None:
+    """The process is the one from before and systemd has no job for the unit: the request itself was lost."""
+    (account / "fail-try-restart").write_text(LOST + "\n")
+    update(account)
+    assert (state_dir() / "last").read_text() == f"updated {OLD} to {NEW}"
+    assert calls(account, "try-restart") == 3  # twice for the first instance
+    assert "MainPID=102" in (account / "paper.show").read_text()
+
+
+@pytest.mark.parametrize("state", ["failed", "inactive"])
+def test_a_lost_restart_of_a_stopped_unit_is_asked_again_by_the_recovery(account: Path, state: str) -> None:
+    """A unit that did not run before has no process to compare with. Without its job the restart was not taken, and the
+    recovery would be given up for good if it were not asked for again."""
+    status = account / "paper.show"
+    status.write_text(status.read_text().replace("=active", f"={state}").replace("MainPID=101", "MainPID=0"))
+    (account / "fail-restart").write_text(LOST + "\n")
+    fleet.restart_fleet(["paper"], OLD, binary=account / "limn", recovery=True)
+    assert calls(account, "restart") == 2
+
+
+@pytest.mark.parametrize("lost", ["", LOST, f"after:{LOST}", f"during:{LOST}"])
+def test_a_systemd_that_prints_no_job_line_is_read_as_before(account: Path, lost: str) -> None:
+    """The job only adds to the state of the unit. An updater that refused a status without it could never be replaced by
+    one that reads it."""
+    for name in ("paper", "review"):
+        status = account / f"{name}.show"
+        status.write_text(status.read_text().replace("Job=\n", ""))
+    (account / "fail-try-restart").write_text(lost + "\n")
+    update(account)
+    assert (state_dir() / "last").read_text() == f"updated {OLD} to {NEW}"
+    assert calls(account, "try-restart") == (3 if lost == LOST else 2)
 
 
 def test_a_call_that_hangs_is_asked_again_but_a_restart_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
