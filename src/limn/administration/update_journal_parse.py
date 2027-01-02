@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import TypeGuard
 
 _loads: Callable[[str], object] = json.loads
@@ -31,7 +31,12 @@ def version_key(version: str) -> tuple[int, ...]:
 
 @dataclass(frozen=True)
 class Pending:
-    """Recovery inputs are relative to one account, never executable paths or shell text."""
+    """Recovery inputs are relative to one account, never executable paths or shell text.
+
+    phase is how far the replacement got: installing; recovering, when the candidate failed and is taken back;
+    deferring, when it is taken back because a server was in use; failed, when it could not be taken back. names are the
+    servers that ran when the replacement began. begun are the ones that deferring has begun to bring back, each written
+    down before it is restarted; one that somebody has started since can be among them."""
 
     previous: str
     candidate: str
@@ -39,15 +44,36 @@ class Pending:
     names: list[str]
     template: bool
     phase: str = "installing"
+    begun: tuple[str, ...] = ()
+
+
+def journal_entry(entry: Pending) -> str:
+    """The text of the journal. begun is left out while it is empty, so that an earlier release can read the entry."""
+    fields: dict[str, object] = asdict(entry)
+    if not entry.begun:
+        del fields["begun"]
+    return json.dumps(fields)
+
+
+def _unit_names(values: list[object]) -> list[str]:
+    """The names of instances. ValueError for anything else among them and for a name that comes twice."""
+    units: list[str] = []
+    for name in values:
+        if not isinstance(name, str) or not re.fullmatch("[a-z0-9][a-z0-9-]{0,241}", name) or name == "serve":
+            raise ValueError("invalid recovery unit")
+        units.append(name)
+    if len(units) != len(set(units)):
+        raise ValueError("duplicate recovery unit")
+    return units
 
 
 def read_pending(raw: str) -> Pending:
     """Reject malformed, incompatible and unsafe journal entries before rollback."""
     data = _loads(raw)
-    if not _object(data) or set(data) != {"previous", "candidate", "digest", "names", "template", "phase"}:
+    if not _object(data) or set(data) - {"begun"} != {"previous", "candidate", "digest", "names", "template", "phase"}:
         raise ValueError("invalid auto-update recovery journal")
     previous, candidate, digest = data["previous"], data["candidate"], data["digest"]
-    names, template, phase = data["names"], data["template"], data["phase"]
+    names, template, phase, begun = data["names"], data["template"], data["phase"], data.get("begun", [])
     if not (
         isinstance(previous, str)
         and isinstance(candidate, str)
@@ -55,16 +81,23 @@ def read_pending(raw: str) -> Pending:
         and isinstance(template, bool)
         and isinstance(phase, str)
         and _list(names)
+        and _list(begun)
         and version_key(previous) < version_key(candidate)
         and re.fullmatch("[a-f0-9]{64}", digest)
-        and phase in ("installing", "recovering", "failed")
+        and phase in ("installing", "recovering", "deferring", "failed")
     ):
         raise ValueError("invalid auto-update recovery journal")
-    units: list[str] = []
-    for name in names:
-        if not isinstance(name, str) or not re.fullmatch("[a-z0-9][a-z0-9-]{0,241}", name) or name == "serve":
-            raise ValueError("invalid recovery unit")
-        units.append(name)
-    if len(units) != len(set(units)):
-        raise ValueError("duplicate recovery unit")
-    return Pending(previous, candidate, digest, units, template, phase)
+    return Pending(previous, candidate, digest, _unit_names(names), template, phase, tuple(_unit_names(begun)))
+
+
+def settled_result(raw: str, ended: Callable[[str], str]) -> str | None:
+    """The record of an installation that a person approved in Settings and that ended before it could say how, with the
+    status that ended gives for its version. None when it has a status of its own, and when there is no record that can be
+    read."""
+    try:
+        data = _loads(raw)
+    except ValueError:
+        return None
+    if not _object(data) or data.get("status") != "preparing" or not isinstance(version := data.get("version"), str):
+        return None
+    return json.dumps({**data, "status": ended(version)})

@@ -2,6 +2,7 @@
 
 import errno
 import fcntl
+import json
 import os
 import re
 import subprocess
@@ -15,7 +16,7 @@ from limn.administration import (
     update_schedule_service as schedule,
     update_transaction_service as swap,
 )
-from limn.administration.update_journal_parse import read_pending
+from limn.administration.update_journal_parse import Pending, journal_entry, read_pending, settled_result
 from limn.administration.update_journal_store import account_lock, state_dir
 
 
@@ -243,6 +244,38 @@ def test_invalid_pending_is_not_a_command(value):
         read_pending(value)
 
 
+@pytest.mark.parametrize("phase", ["installing", "recovering", "failed"])
+def test_a_journal_of_an_earlier_release_is_read_and_written_as_it_was(phase):
+    """An update may be cut off in one release and recovered by the next, or by an older one put back by hand."""
+    fields = dict(previous="0.9.3", candidate="0.9.4", digest="a" * 64, names=["paper"], template=True, phase=phase)
+    entry = read_pending(json.dumps(fields))
+    assert entry == Pending(**fields)
+    assert json.loads(journal_entry(entry)) == fields
+
+
+@pytest.mark.parametrize("begun", [["../x"], ["a", "a"], "a", [1]])
+def test_the_servers_a_return_has_begun_with_are_on_record(begun):
+    """They are names of instances like the others, and nothing else gets through."""
+    entry = Pending("0.9.3", "0.9.4", "a" * 64, ["a", "b"], True, "deferring", ("b", "c"))
+    text = journal_entry(entry)
+    assert read_pending(text) == entry
+    with pytest.raises(ValueError):
+        read_pending(json.dumps({**json.loads(text), "begun": begun}))
+
+
+@pytest.mark.parametrize("raw", ["", "{", "[]", '{"status":"preparing"}', '{"status":"updated","version":"0.9.4"}'])
+def test_only_an_approval_without_an_end_gets_one(raw):
+    """Nobody approved anything, the file cannot be read, or the installation has said how it ended."""
+    assert settled_result(raw, lambda version: "busy") is None
+
+
+def test_an_approval_gets_the_end_of_its_own_release():
+    """Everything else in the record stays, also when it was made."""
+    record = {"version": "0.9.4", "status": "preparing", "at": 1}
+    settled = settled_result(json.dumps(record), {"0.9.4": "busy"}.__getitem__)
+    assert json.loads(settled) == {**record, "status": "busy"}
+
+
 def test_cli_help_never_writes_or_calls_systemd(tmp_path):
     result = subprocess.run(
         [sys.executable, "-m", "limn", "auto-update", "--help"],
@@ -462,9 +495,11 @@ def test_readiness_failure_prevents_swap_and_is_reported_by_check(fake_account, 
         assert not log and not (state / "pending.json").exists()
 
 
-@pytest.mark.parametrize("scenario", ["ok", "restart_error", "changed", "busy", "revoked"])
+@pytest.mark.parametrize("scenario", ["ok", "restart_error", "in_use", "changed", "busy", "revoked"])
 @pytest.mark.parametrize("owners", [("alice",), ("bob", "alice")])
 def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatch, scenario, owners):
+    """An approved installation ends as the scheduled one does. One that meets somebody at work after the package was
+    replaced is told as busy, as one that met them before, and can be approved again."""
     from limn.administration import update_viewer_service as viewer
 
     state, tools, log = fake_account
@@ -503,10 +538,15 @@ def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatc
             assert window.pid == os.getpid()
             if scenario == "restart_error":
                 raise RuntimeError("test restart error")
+            if scenario == "in_use":
+                raise fleet.FleetDeferred("review: used in the last 15 minutes", 42)
 
     monkeypatch.setattr(swap, "idle_fleet", lambda version, window: targets)
     monkeypatch.setattr(swap, "prepare", stage)
     monkeypatch.setattr(swap, "restart_fleet", restart)
+    monkeypatch.setattr(swap, "still_idle", lambda names, window: targets)
+    monkeypatch.setattr(swap, "reload_units", lambda: None)
+    monkeypatch.setattr(swap, "return_fleet", lambda names, version, **_how: log.append((names, version, "returned")))
     with account_lock(state):
         if scenario in ("changed", "restart_error", "revoked"):
             with pytest.raises(RuntimeError):
@@ -519,6 +559,11 @@ def test_viewer_uses_the_real_swap_and_offline_recovery(fake_account, monkeypatc
         assert result["status"] == "rolled_back"
         assert log[-1] == (["paper", "review"], "0.4.79", True)
         assert (state / "blocked").read_text() == "0.4.80"
+    elif scenario == "in_use":
+        assert result["status"] == "busy" and 40 <= result["retry"] <= 42
+        assert log[-1] == (["paper", "review"], "0.4.79", "returned")
+        assert not (state / "blocked").exists() and not (state / "viewer-job").read_text()
+        assert viewer.propose(state, grant, "0.4.79", "0.4.80", people).ticket != job.ticket
     elif scenario == "ok":
         assert result["status"] == "updated"
         assert log[-1] == (["paper", "review"], "0.4.80", False)

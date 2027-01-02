@@ -13,11 +13,11 @@ from limn.security import people_store
 
 from .update_artifacts_service import release_commit
 from .update_fleet_service import FleetDeferred, ManualWindow, running_fleet
-from .update_journal_parse import read_pending, version_key
+from .update_journal_parse import version_key
 from .update_journal_store import MAX_RECORD_BYTES, account_lock, owned, read, user_units, write
 from .update_schedule_service import MARKER, TIMER, viewer_unit, write_runner
 from .update_systemd_service import reload_units, systemctl
-from .update_transaction_service import Approval, Tools, run_update
+from .update_transaction_service import Approval, RecoveryUnfinished, Tools, cut_off, run_update
 from .update_viewer_parse import Grant, Proposal, parse_grants, parse_proposal, parse_result
 
 UNIT = "limn-viewer-update.service"
@@ -134,24 +134,15 @@ def _running() -> bool:
     return state not in ("inactive", "failed")
 
 
-def _cut_off(state: Path, version: str) -> str:
-    """The status of an installation whose unit ended without recording one (killed, power off), from what it left."""
-    if pending := read(state / "pending.json"):  # the recovery is due, or has failed for good
-        return "failed" if read_pending(pending).phase == "failed" else "preparing"
-    if read(state / "blocked") == version:
-        return "rolled_back"
-    last = read(state / "last")
-    return "updated" if last.startswith("updated ") and last.endswith(f" to {version}") else "failed"
-
-
 def outcome(state: Path, grant: Grant, people: Path) -> dict[str, object]:
     """Expose only a fixed vocabulary, never the account journal or another instance's result."""
     result = _result(state, grant, people)
     if result.get("status") != "preparing" or _running():
         return result
-    result = _result(state, grant, people)  # the unit may have recorded its end after the first look
+    ended = cut_off(state, str(result["version"]))
+    result = _result(state, grant, people)  # the unit, or a check, may have recorded its end after the first look
     if result.get("status") == "preparing":
-        result["status"] = _cut_off(state, str(result["version"]))
+        result["status"] = ended
     return result
 
 
@@ -198,6 +189,7 @@ def execute(state: Path, tools: Tools, current: str) -> None:
     try:
         if time.time() >= job.expires or job.cutoff > int(time.monotonic()):
             raise RuntimeError("expired request")
+        write(state / "last", f"{job.candidate} was approved in the settings")  # not how an earlier run of it ended
         _record(state, job, "preparing")
         validate()
         write_runner(state)
@@ -205,6 +197,8 @@ def execute(state: Path, tools: Tools, current: str) -> None:
         run_update(state, tools, current, Approval(job.candidate, job.commit, job.fleet, window, validate))
     except FleetDeferred as error:
         _record(state, job, "busy", error.retry)
+    except RecoveryUnfinished:
+        raise  # It stays "preparing": the run that puts the previous release back decides how it ended.
     except ERRORS:
         _record(
             state,

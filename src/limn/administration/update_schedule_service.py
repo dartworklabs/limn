@@ -16,7 +16,7 @@ from .update_fleet_service import FleetDeferred, idle_fleet, preflight_fleet
 from .update_journal_parse import read_pending, version_key
 from .update_journal_store import UpdateInProgress, account_lock, owned, private_dir, read, state_dir, user_units, write
 from .update_systemd_service import reload_units
-from .update_transaction_service import Tools, cause, recover, repair_steps, run_update
+from .update_transaction_service import Tools, cause, recover, repair_steps, run_update, settle_approval
 
 SERVICE = "limn-auto-update.service"
 TIMER = "limn-auto-update.timer"
@@ -264,6 +264,7 @@ def _run(state: Path, tools: Tools, version: str) -> None:
         write_runner(state)
     try:
         if not owned(state / "pending.json"):
+            settle_approval(state)
             _install_recovery(tools, state)
         run_update(state, tools, version)
     except FleetDeferred as exc:

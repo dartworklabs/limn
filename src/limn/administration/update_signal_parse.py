@@ -37,7 +37,9 @@ class InvalidSignal:
 
 @dataclass(frozen=True)
 class StaleSignal:
-    """More than four five-second heartbeat intervals have elapsed."""
+    """More than four five-second heartbeat intervals have elapsed. The process is still the one that reported."""
+
+    version: str
 
 
 def parse_signal(text: str, *, pid: int, now: int) -> Idle | Busy | Recent | InvalidSignal | StaleSignal:
@@ -49,7 +51,7 @@ def parse_signal(text: str, *, pid: int, now: int) -> Idle | Busy | Recent | Inv
     if not last <= stamp <= now:
         return InvalidSignal()
     if now - stamp > 20:
-        return StaleSignal()
+        return StaleSignal(match[1])
     if match[5] == "1":
         return Busy(match[1])
     if stamp - last < 900:
