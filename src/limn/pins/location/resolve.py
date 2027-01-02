@@ -412,8 +412,15 @@ def _stands(asked: Picked | PickRefusal, placed: "_Placed", known: BoxLines) -> 
     of the box (known, placed): where the record cannot tell which of its lines the box is on, an answer within those;
     where a macro's text is in the box, any, as the text may be its definition's; and one in another file, which writes
     what is printed at those lines. A refusal or a weak match does not, nor do lines of the same file that set nothing: the
-    end of an align, which SyncTeX names for each of its rows."""
+    end of an align, which SyncTeX names for each of its rows. A biblatex print command among the record's lines stands
+    however weak its match is: none of its entries' words are in the manuscript (bibliography_command)."""
     match asked, known:
+        case Picked(file=file, traced=Traced(raw_lo=lo, raw_hi=hi)), AmongLines() if (
+            file == placed.file.path
+            and placed.raw[0] <= lo <= hi <= placed.raw[1]
+            and bibliography_command(placed.lines, (lo, hi)) == (lo, hi)
+        ):
+            return True
         case Picked(file=file, traced=Traced(raw_lo=lo, raw_hi=hi)), _known if file == placed.file.path and all(
             map(is_bare, placed.lines[lo - 1 : hi])
         ):
@@ -443,9 +450,8 @@ def _pick_by_points(
     page, pdf = request.page, publication.pdf
     x0, y0, x1, y1 = request.box
     answers: source.PointAnswers = {}
-    sy = source.by_synctex(pdf, page, x0, y0, x1, y1, turned, answers)
-    if sy is not None:
-        sy = source.beside_blank(pdf, page, sy, answers, partial(_held, ctx, pdf, page, request, turned))
+    told = _line_by_points(pdf, request, turned, answers, ctx)
+    sy = None if told is None else told.hit
     src = to_source(D, sy[0]) if sy else D.main
     if src.suffix in (".bbl", ".bib"):
         entry = _entry_place(request, ctx, publication, turned, sy[0]) if sy else None
@@ -484,7 +490,12 @@ def _pick_by_points(
     synctex = (sy[1], sy[2]) if sy else None
     middle = source.middle_lines(answers, sy[0]) if sy else []
     stands = False
-    command = None if synctex is None else bibliography_command(built if built is not None else lines, synctex)
+    command = None
+    if sy is not None:
+        words = partial(_held, ctx, pdf, page, request, turned)
+        command = _print_command(
+            lines if built is None else built, sy[1:], lambda: source.lines_of_words(pdf, page, sy[0], words())
+        )
     # The one line named may only have ended the paragraph whose last word was dragged: that word is on the line above. A
     # print command is what its entries are named by, so there it is not asked.
     only = named or set(ranged)
@@ -532,7 +543,8 @@ def _pick_by_points(
             # is defined.
             placed = near(lend=False)
     if command is None and (x1 > x0 or y1 > y0) and not (found.path == D.main and not reads_files(lines)):
-        placed = _placed_elsewhere(D, placed, found.path, rtext, request, publication, ctx, answers, turned) or placed
+        elsewhere = _placed_elsewhere(D, placed, found.path, rtext, request, publication, ctx, answers, told, turned)
+        placed = elsewhere or placed
     if placed is None:
         return NoSourceHere()
     if sy is not None and command is None and placed.file.path == found.path:
@@ -545,12 +557,45 @@ def _pick_by_points(
             apart = [place.lo for place in carried_apart if place is not None]
         placed = _beside_far(placed, apart)
     answer = _picked(placed, rtext, request, publication, ctx)
-    if said is None or placed.file.path != found.path:
-        return answer
-    # The drag's words are written on those lines and nowhere else TeX may have printed them from, however common they are.
-    share = held_share(rtext, placed.lines, *placed.raw) or 0.0
-    score = max(answer.traced.score or 0.0, round(share, 2))
-    return replace(answer, traced=replace(answer.traced, via="text", score=score, weak=score < WEAK_SCORE))
+    if said is not None and placed.file.path == found.path:
+        # The drag's words are written on those lines and nowhere else TeX may have printed them from, however common they
+        # are.
+        share = held_share(rtext, placed.lines, *placed.raw) or 0.0
+        score = max(answer.traced.score or 0.0, round(share, 2))
+        answer = replace(answer, traced=replace(answer.traced, via="text", score=score, weak=score < WEAK_SCORE))
+    return _as_sure_as(told, answer, found.path)
+
+
+def _print_command(
+    lines: Sequence[str], synctex: tuple[int, int], printed: Callable[[], tuple[int, int] | None]
+) -> tuple[int, int] | None:
+    """The lines of the biblatex print command that a drag's points (synctex, the range they give of lines) belong to
+    (bibliography_command), or None. Where the range holds lines of such a command and others, a point of the box may only
+    have been in the blank beside the list, which is the text's there. Then the command still answers when the words of
+    the box tell it and nothing else: printed asks SyncTeX for the lines of these."""
+    command = bibliography_command(lines, synctex)
+    if command is not None or not any(
+        bibliography_command(lines, (number, number)) for number in range(synctex[0], synctex[1] + 1)
+    ):
+        return command
+    told = printed()
+    return None if told is None else bibliography_command(lines, told)
+
+
+def _line_by_points(
+    pdf: Path, request: Selection, turned: TurnedPage | None, answers: source.PointAnswers, ctx: PickContext
+) -> source.BoxLine | None:
+    """The lines SyncTeX names at points of request's box, which answers is filled with: those the box prints, and not
+    the line its page was put out at (source.beside_blank); None when it names no line at any of them."""
+    page = request.page
+    hit = source.by_synctex(pdf, page, *request.box, turned, answers)
+    if hit is None:
+        return None
+    height = request.size[1] if turned is None else turned.paper.height
+    held = partial(_held, ctx, pdf, page, request, turned)
+    return source.beside_blank(
+        pdf, page, hit, answers, held, lambda: source.level_words(ctx.words.read(pdf, page, turned), turned), height
+    )
 
 
 def _picked(placed: "_Placed", rtext: str, request: Selection, publication: BuildOnScreen, ctx: PickContext) -> Picked:
@@ -718,6 +763,15 @@ def _beside_far(here: _Placed, apart: Sequence[int]) -> _Placed:
     return replace(here, traced=replace(traced, split=(traced.raw_lo, other)))
 
 
+def _as_sure_as(told: source.BoxLine | None, answer: Picked, file: Path) -> Picked:
+    """answer, as a 0% match when it is in the file SyncTeX named and that may be the next page's line (told): what of the
+    drag's text those lines hold may be written where the drag is as well. An answer that carries that warning already
+    keeps its score, and one in another file does not rest on what SyncTeX named."""
+    if told is None or told.sure or answer.file != file or answer.traced.weak:
+        return answer
+    return replace(answer, traced=replace(answer.traced, score=0.0, weak=True, split=None))
+
+
 def _placed(
     D: Doc,
     file: ManuscriptFile,
@@ -810,6 +864,7 @@ def _placed_elsewhere(
     publication: BuildOnScreen,
     ctx: PickContext,
     answers: source.PointAnswers,
+    told: source.BoxLine | None,
     turned: TurnedPage | None,
 ) -> _Placed | None:
     """The answer in another manuscript file than SyncTeX's (home), when here, the answer there, cannot be what was
@@ -820,11 +875,11 @@ def _placed_elsewhere(
     \\end{document} for a table of another file. here cannot be what was dragged when its lines hold less than half of
     the words and numbers printed there (rtext), or print elsewhere on the page. The other files asked are those some
     of the drag's own points are in (answers), and when none of them holds it, those the words right beside the box
-    are in (source.hits_beside). One is the answer only where it holds half of the drag's words or more and its lines
+    are in (source.hits_beside, which goes past a word named for the line told.passed as well, though answers no longer
+    has it: source.beside_blank). One is the answer only where it holds half of the drag's words or more and its lines
     print over half of the box or more: a file that merely repeats the words prints them somewhere else. Where none is,
     and here holds nothing of the drag on a line that prints nothing (prints_nothing), here is answered as a weak match:
     a row of numbers has no word whose absence would say so."""
-    own = {hit for hit in answers.values() if hit is not None}
     share = held_share(rtext, [], 1, 0) if here is None else here.held(rtext)
     if share is None or (here is not None and share >= MOST and (not here.boxes or here.on(request) > 0)):
         return None
@@ -849,6 +904,7 @@ def _placed_elsewhere(
     there = best([hit for hit in answers.values() if hit is not None], True)
     if there is None:
         words = ctx.words.read(publication.pdf, request.page, turned)
+        own = {None if told is None else told.passed, *answers.values()}
         there = best(source.hits_beside(publication.pdf, request.page, *request.box, words, turned, own), False)
     if there is None and here is not None and share == 0 and prints_nothing(here.lines, *here.raw):
         return replace(here, traced=replace(here.traced, score=0.0, weak=True, split=None))
