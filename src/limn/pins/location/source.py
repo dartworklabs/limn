@@ -347,6 +347,7 @@ def beside_blank(
     chosen: tuple[str, int, int],
     answers: PointAnswers,
     held: Callable[[], Sequence["PageWord"]],
+    page_h: float,
 ) -> BoxLine | None:
     """chosen, by_synctex's candidate for a box, or what the rest of the box names when only the line the page was put out
     at speaks for chosen. None when nothing in the box names another line and that one prints nothing there.
@@ -355,10 +356,12 @@ def beside_blank(
     formula of the next page, often of another file. The space between a formula and its number then counts for that
     line, outnumbers the formula's own points in its box, and may hold all of them. So SyncTeX is asked for the line at
     the page's corner, and when that line is in chosen's file the box is chosen for again without the points it names;
-    where those are all of them, by the box's words (_line_of_words). chosen stands when the line printed the highest or
-    the lowest row of the words the box holds (held, as held_words reads them; _rows_printed): a paragraph that goes on
-    on the next page, a display broken over two and LuaTeX's text are. It is not sure when those rows hold a word each
-    and some point names another line: LuaTeX gives that line to a letter of another display too.
+    where those are all of them, by the box's words (_line_of_words). Those points are no answers any more (None in
+    answers), so nothing asked later takes the line for what the box is on. chosen stands when the line printed the
+    highest or the lowest row of the words the box holds (held, as held_words reads them; _rows_printed, page_h being the
+    height of the page as SyncTeX has it): a paragraph that goes on on the next page, a display broken over two and
+    LuaTeX's text are. It is not sure when those rows hold a word each and some point names another line: LuaTeX gives
+    that line to a letter of another display too.
 
     chosen stands as well, with nothing asked, for a box of one point and for lines of the one file its points name that
     are more than that line; and for a box that holds no word, one on a picture."""
@@ -372,22 +375,23 @@ def beside_blank(
     other = synctex_range([hit for hit in hits if hit != blank])
     if other is not None and other[0] == chosen[0] and chosen[1:] != (blank[1], blank[1]):
         return BoxLine(chosen, True)
-    printed = _rows_printed(pdf, page, words, blank)
+    printed = _rows_printed(pdf, page, words, blank, page_h)
     if printed:
         return BoxLine(chosen, other is None or any(len(row) > 1 for row in printed))
+    answers.update({at: None for at, hit in answers.items() if hit == blank})
     told = other or _line_of_words(pdf, page, words, blank)
     return None if told is None else BoxLine(told, True)
 
 
 def _rows_printed(
-    pdf: Path, page: int, words: Sequence["PageWord"], line: tuple[str, int]
+    pdf: Path, page: int, words: Sequence["PageWord"], line: tuple[str, int], page_h: float
 ) -> list[tuple["PageWord", ...]]:
     """The highest and the lowest row of the words of a box, one or more, as far as line printed them: SyncTeX names it for
     their words (_printed_at), and one of them is in a box that line set on the page (synctex_view). SyncTeX names the
     nearest line for a blank place, so the first alone does not tell a row of one letter from the blank beside it; a line
-    that prints on the next page has on this one no more than its head and its foot, and boxes without a width or a
-    height. On a page of two columns it has the columns too, which hold every row: there only the first tells."""
-    boxes = [box for box in synctex_view(pdf, *line, page_hint=page) if box[0] == page and box[3] > 0 and box[4] > 0]
+    that prints on the next page has on this one no more than its head and its foot, boxes without a width or a height,
+    and where the page has two columns the bodies of the page and of each, which hold every row (line_boxes)."""
+    boxes = line_boxes([box for box in synctex_view(pdf, *line, page_hint=page) if box[0] == page], page_h)
     edges = _edge_words(words)
     rows = dict.fromkeys(tuple(_level(edges, word)) for word in _highest_and_lowest(edges))
     return [row for row in rows if _is_in(row, boxes) and _printed_at(pdf, page, row, line)]

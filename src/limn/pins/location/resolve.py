@@ -565,10 +565,12 @@ def _line_by_points(
 ) -> source.BoxLine | None:
     """The lines SyncTeX names at points of request's box, which answers is filled with: those the box prints, and not
     the line its page was put out at (source.beside_blank); None when it names none."""
-    hit = source.by_synctex(pdf, request.page, *request.box, turned, answers)
+    page = request.page
+    hit = source.by_synctex(pdf, page, *request.box, turned, answers)
     if hit is None:
         return None
-    return source.beside_blank(pdf, request.page, hit, answers, partial(_held, ctx, pdf, request.page, request, turned))
+    height = request.size[1] if turned is None else turned.paper.height
+    return source.beside_blank(pdf, page, hit, answers, partial(_held, ctx, pdf, page, request, turned), height)
 
 
 def _picked(placed: "_Placed", rtext: str, request: Selection, publication: BuildOnScreen, ctx: PickContext) -> Picked:

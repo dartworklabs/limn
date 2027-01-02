@@ -172,13 +172,14 @@ class PickAfterAnEdit(Base):
         self.assertIn(old, text)
         self.main.write_text(text.replace(old, new, 1), encoding="utf-8")
 
-    def pick(self, lo, hi, text="", named=(), blank=None, words=None, turned=None, inked=()):
+    def pick(self, lo, hi, text="", named=(), blank=None, words=None, turned=None, inked=(), file="main.tex"):
         """pick for a box on page 1 of the build on screen, SyncTeX answering lines lo..hi of the build copy's main.tex
         and pdftotext printing text ("" - a region whose words decide nothing, so SyncTeX's range is the answer). named
         is the (file, line) SyncTeX answers at each of the box's points, 1 pt apart from (10, 20) to the right, its first
         the answer at a word's middle too, and blank its line in main.tex for a blank place. words are the words printed on the page, or a function that reads them;
         by default one covers the box. turned is how the page is shown turned, which moves the points as by_synctex
-        moves them. inked are the boxes SyncTeX prints for every line, as (page, x, y, w, h)."""
+        moves them. inked are the boxes SyncTeX prints for every line, as (page, x, y, w, h). The range and the blank
+        place are of file where that is not main.tex."""
         request = location_input.PickRequest(self.pages, 1, (10.0, 20.0, 150.0, 60.0), (600.0, 800.0), None)
 
         def by_synctex(pdf, page, x0, y0, x1, y1, turned, answers):
@@ -186,11 +187,11 @@ class PickAfterAnEdit(Base):
             x0, y0, *_ = turned.source_rect(x0, y0, x1, y1) if turned else (x0, y0)
             for k, (name, line) in enumerate(named):
                 answers[x0 + k, y0] = (str(self.D.build / name), line)
-            return str(self.D.build / "main.tex"), lo, hi
+            return str(self.D.build / file), lo, hi
 
         def synctex_edit(pdf, page, x, y):
             """SyncTeX's answer at the page's corner, or at the middle of a word."""
-            name, line = ("main.tex", blank) if (x, y) == (0, 0) or not named else named[0]
+            name, line = (file, blank) if (x, y) == (0, 0) or not named else named[0]
             return line and (str(self.D.build / name), line)
 
         everywhere = [pick_source.PageWord(0, 0, 600, 80, "")]
@@ -458,6 +459,16 @@ class PickAfterAnEdit(Base):
         self.assertEqual((got.traced.via, got.traced.raw_lo, got.traced.raw_hi), ("text", 8, 8))
         self.assertEqual(self.pick(11, 11, text="x", named=named, blank=11), pick_resolve.NoSourceHere())
 
+    def test_a_file_named_for_the_blank_alone_does_not_answer_by_its_words(self):
+        """Every point and every word of the box names a line of another file that prints nothing there. That it writes
+        the words of the drag, which no line of main.tex does, makes it no answer."""
+        words = "zygomorphic quartzite lanterns"
+        (self.src / "chapter.tex").write_text(f"First.\n\n{words}\n", encoding="utf-8")
+        self.edit("\\section{Intro}\n", "\\section{Intro}\n\\input{chapter}\n")
+        named = [("chapter.tex", 3), ("chapter.tex", 3)]
+        got = self.pick(3, 3, text=words, named=named, blank=3, file="chapter.tex")
+        self.assertEqual(got, pick_resolve.NoSourceHere())
+
 
 class BesideBlank(Base):
     """What beside_blank makes of SyncTeX's answers, for a box around one word of page 1 whose points name the line that
@@ -479,16 +490,17 @@ class BesideBlank(Base):
             mock.patch.object(pick_source, "synctex_edit", side_effect=synctex_edit),
             mock.patch.object(pick_source, "synctex_view", return_value=list(printed)),
         ):
-            return pick_source.beside_blank(self.src / "main.pdf", 1, (*self.BLANK, 7), answers, lambda: words)
+            return pick_source.beside_blank(self.src / "main.pdf", 1, (*self.BLANK, 7), answers, lambda: words, 842.0)
 
     def test_words_that_tell_nothing_give_no_line(self):
         """Nothing in the box names another line, and that line prints nothing there: on another page, without a width or
-        a height, or above the word."""
+        a height, above the word, or only the body of the page or a column, which holds every line of it."""
         for printed in (
             (),
             ((2, 90.0, 95.0, 90.0, 20.0),),
             ((1, 90.0, 95.0, 0.0, 20.0),),
             ((1, 90.0, 40.0, 90.0, 20.0),),
+            ((1, 72.0, 80.0, 467.0, 548.0), (1, 72.0, 80.0, 229.0, 548.0)),
         ):
             with self.subTest(printed=printed):
                 self.assertIsNone(self.told([self.BLANK, self.BLANK], printed))
@@ -516,12 +528,12 @@ class BesideBlank(Base):
                 self.assertEqual(told, ((*self.BLANK, 7), True) if found else None)
 
     def test_a_word_another_line_is_named_for_is_not_the_line_s_own(self):
-        """A box that the line set may be as large as a column of the page: a row in it whose word names another line is
-        that line's."""
-        column, other = [(1, 72.0, 40.0, 467.0, 600.0)], ("main.tex", 4)
+        """A box that the line set may hold what another line prints, as a tall table's does: a row in it whose word names
+        another line is that line's."""
+        table, other = [(1, 72.0, 40.0, 467.0, 300.0)], ("main.tex", 4)
         for points in ([self.BLANK, self.BLANK, other], [self.BLANK, self.BLANK]):
             with self.subTest(points=points):
-                self.assertEqual(self.told(points, column, named=other), ((*other, 4), True))
+                self.assertEqual(self.told(points, table, named=other), ((*other, 4), True))
 
     def test_a_box_that_one_point_or_no_word_tells_of_keeps_its_line(self):
         """A point drawn on the page, and a box on a picture, are answered as SyncTeX answers them, with nothing asked."""
@@ -812,6 +824,26 @@ class RealBuild(Base):
                 with self.subTest(rows=rows, pad=pad):
                     answer = picked(*formula_box(words, pad))
                     self.assertEqual((answer["file"], answer["lo"], answer["hi"]), (str(self.main), 6, 11), answer)
+
+    @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
+    def test_a_formula_in_a_column_stays_in_its_file(self):
+        """On a page of two columns SyncTeX gives the line that put it out the bodies of the page and of each column, which
+        hold the formula as they hold everything: that line prints none of it. What nothing but that line is named for
+        is answered by nothing."""
+        columns = (("{article}", "[twocolumn]{article}"), ("\\vspace*{%s}", "\\mbox{}\\newpage\\vspace*{%s}"))
+        rows = "    x \\\\\n    y"
+        for document, last in ((FORMULA_THEN_CHAPTER, 11), (ALIGN_THEN_CHAPTER, 9)):
+            for narrow, wide in columns:
+                document = document.replace(narrow, wide)
+            picked, words = self.chapter_after_a_formula(
+                "\\clearpage\n" + NEXT_FORMULA, "6.3in", rows, kept=False, document=document
+            )
+            for pad in (0.0, 3.0, 6.0):
+                with self.subTest(last=last, pad=pad):
+                    answer = picked(*formula_box(words, pad))
+                    self.assertEqual(
+                        (answer.get("file"), answer.get("lo"), answer.get("hi")), (str(self.main), 6, last)
+                    )
 
     @needs_tex("latexmk", "pdftoppm", "pdftotext", "synctex")
     def test_a_box_whose_points_are_all_blank_asks_its_words(self):
