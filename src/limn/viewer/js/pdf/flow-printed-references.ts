@@ -144,15 +144,20 @@ function pageMentions(
 function pageReferences(page: SearchPage, number: number): PageReferences {
   const { rows, lines, starts, places } = pageRows(page);
   const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
-  const labelled = new Map(targets.map((target) => [lines[target.row], starts[target.row] + target.end]));
+  // A line put together from several rows may name an equation in one and print the number of another in the next.
+  const labelled = new Map(
+    targets.map(({ row, end }) => [lines[row], { from: starts[row], to: starts[row] + end }] as const),
+  );
   let line = 0;
   const mentions = pageMentions(page, { rows, lines, starts }).flatMap((mention) => {
     while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
     // A reference broken over a line end is linked where its number stands.
     const { at, cut, n: length } = page.flow.rows[line];
     const from = Math.max(mention.from, at) - at + cut,
-      to = Math.min(mention.to, at + length) - at + cut;
-    if (to <= from || mention.number - at + cut < (labelled.get(line) ?? 0)) return [];
+      to = Math.min(mention.to, at + length) - at + cut,
+      place = mention.number - at + cut,
+      label = labelled.get(line);
+    if (to <= from || (label && place >= label.from && place < label.to)) return [];
     const box = searchPieceBox(page, [line, from, to]);
     return box[2] > 0 && box[3] > 0 ? [{ kind: mention.kind, labels: mention.labels, box }] : [];
   });

@@ -12592,14 +12592,18 @@ function pageMentions(
 function pageReferences(page, number) {
   const { rows, lines, starts, places } = pageRows(page);
   const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
-  const labelled = new Map(targets.map((target) => [lines[target.row], starts[target.row] + target.end]));
+  const labelled = new Map(
+    targets.map(({ row, end }) => [lines[row], { from: starts[row], to: starts[row] + end }]),
+  );
   let line = 0;
   const mentions = pageMentions(page, { rows, lines, starts }).flatMap((mention) => {
     while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
     const { at, cut, n: length } = page.flow.rows[line];
     const from = Math.max(mention.from, at) - at + cut,
-      to = Math.min(mention.to, at + length) - at + cut;
-    if (to <= from || mention.number - at + cut < (labelled.get(line) ?? 0)) return [];
+      to = Math.min(mention.to, at + length) - at + cut,
+      place = mention.number - at + cut,
+      label = labelled.get(line);
+    if (to <= from || (label && place >= label.from && place < label.to)) return [];
     const box = searchPieceBox(page, [line, from, to]);
     return box[2] > 0 && box[3] > 0 ? [{ kind: mention.kind, labels: mention.labels, box }] : [];
   });

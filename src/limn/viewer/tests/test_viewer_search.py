@@ -606,6 +606,13 @@ class SearchLogic(unittest.TestCase):
             line_item("b + c + d", 97, 142, 693.2, 10, eol=False),
             line_item(" a tide", 142, 300, 700, 10),
         ]
+        indexed = [
+            line_item("half ", 72, 97, 700, 10, eol=False),
+            line_item("x", 97, 102, 706.8, 10, eol=False),
+            line_item("i", 102, 105, 705.3, 7),
+            line_item("n", 98.5, 103.5, 693.2, 10, eol=False),
+            line_item(" a tide", 106, 300, 700, 10),
+        ]
         root = [
             line_item("so 2", 72, 92, 700, 10, eol=False),
             line_item("\u221a", 92, 102, 710.5, 10),
@@ -651,6 +658,7 @@ class SearchLogic(unittest.TestCase):
             "a sum": (total, "gopn i=1at", [72, 117, 700, 10]),
             "a fraction as large as the text": (full, "half a b a tide", whole),
             "one as large over a wider part": (wider, "half a b + c + d a tide", whole),
+            "one as large with an index": (indexed, "half xi n a tide", whole),
             "a root": (root, "so 2\u221a s of the tide", whole),
             "one as large at the end": (last, "the tide a b", [72, 122, 700, 10]),
             "a word for a subscript": (
@@ -661,6 +669,21 @@ class SearchLogic(unittest.TestCase):
             "functions in a fraction": (
                 stacked("half ", "log n", "\u2202 t", " a tide", 72, 300, 700, 3.9, 3.5),
                 "half log n \u2202 t a tide",
+                whole,
+            ),
+            "a function over a function": (
+                stacked("half ", "log n", "log t", " a tide", 72, 300, 700, 3.9, 3.5),
+                "half log n log t a tide",
+                whole,
+            ),
+            "two letters over one": (
+                stacked("half ", "a b", "c", " a tide", 72, 300, 700, 3.9, 3.5),
+                "half a b c a tide",
+                whole,
+            ),
+            "one letter over two": (
+                stacked("half ", "a", "b c", " a tide", 72, 300, 700, 3.9, 3.5),
+                "half a b c a tide",
                 whole,
             ),
             "sums in a fraction": (
@@ -817,9 +840,10 @@ class SearchLogic(unittest.TestCase):
                 queries = ["i height", "2 height"] + ([] if ends else ["height 2", "height " + (x or "2")])
                 self.assertEqual(self.read(table, queries)[1], [[]] * len(queries))
         # The next cell starts with small letters of its own: a footnote's mark, or a fraction, whose numerator is in the
-        # row of the first cell's last part and whose denominator is in the row of the text behind it.
+        # row of the first cell's last part and whose denominator is in the row of the text behind it. Narrow cells join
+        # nothing as it is.
         for name, x, rise, drop in formulas:
-            for over in ("", "p", "ps"):
+            for over, right in itertools.product(("", "p", "ps"), (120, 250)):
                 table = []
                 for k, cell in enumerate(("height", "depth")):
                     y, left = 700 - 12 * k, 75.5 + 5 * len(x) + 6.5
@@ -827,10 +851,10 @@ class SearchLogic(unittest.TestCase):
                     table[-1]["hasEOL"] = False
                     if not over:
                         table.append(line_item("3", left, left + 3.5, y + 3.6, 7, eol=False))
-                        table.append(line_item(cell, left + 3.5, left + 28.5, y, 10))
+                        table.append(line_item(cell, left + 3.5, right, y, 10))
                     else:
-                        table += stacked("", over, "q", cell, left, left + 32, y, 3.9, 3.5)
-                with self.subTest(name, over=over):
+                        table += stacked("", over, "q", cell, left, right, y, 3.9, 3.5)
+                with self.subTest(name, over=over, right=right):
                     self.assertEqual(self.read(table, ["height " + (x or "2")])[1], [[]])
 
     def test_two_cells_beside_one_that_is_two_rows_high_are_no_fraction(self):
@@ -901,10 +925,10 @@ class SearchLogic(unittest.TestCase):
                 line_item("Sensor", 80, 113, 700, 12, eol=False),
                 line_item(first, 126, 143.5, 708, 12),
                 line_item("mean", 121, 148.3, 700, 12, eol=False),
-                line_item("unit", 158.7, 179.5, 700, 12),
+                line_item(" unit", 148.3, 179.5, 700, 12),
             ]
             with self.subTest(first):
-                self.assertEqual(self.read(head, ["sensor " + first])[1], [[]])
+                self.assertEqual([text for text, _, _ in self.pieces(head)], ["sensor", first, "mean unit"])
 
     def test_a_rows_number_takes_up_no_denominator_of_the_row_above(self):
         """A table numbers its rows, and the formula beside each number is a fraction as large as the text. PDF.js runs the
@@ -1012,16 +1036,14 @@ class SearchLogic(unittest.TestCase):
     def test_a_row_left_apart_for_a_gap_joins_no_line_put_together(self):
         """In a narrow table of formulas one row may hold a gap no text has, for it holds the widest cell of its column,
         and the next one none: the one is left as PDF.js gives it and the other is one line. No phrase runs from row to
-        row, whichever comes first. In a paragraph, whose lines are wider than such a table, one does: there a word space
-        stretched wide leaves the line above in pieces."""
-        for x, first, second in itertools.product(("x", ""), (8.5, 5), (5, 8.5)):
-            if first == second:
-                continue
+        row, whichever comes first and wider than a cell or not. In a paragraph, whose lines are wider than such a table,
+        one does: there a word space stretched wide leaves the line above in pieces."""
+        for x, (first, second), right in itertools.product(("x", ""), ((8.5, 5), (5, 8.5)), (120, 250)):
             table = []
             for k, (gap, cell) in enumerate(((first, "height"), (second, "depths"))):
                 y, end = 700 - 12 * k, 75.5 + 5 * len(x)
-                table += [*stacked(x, "2", "i", "", 72, 0, y, 3.9, 3.5), line_item(cell, end + gap, 120, y, 10)]
-            with self.subTest(x=x, first=first):
+                table += [*stacked(x, "2", "i", "", 72, 0, y, 3.9, 3.5), line_item(cell, end + gap, right, y, 10)]
+            with self.subTest(x=x, first=first, right=right):
                 rows = [table[: len(table) // 2], table[len(table) // 2 :]]
                 self.assertEqual(sorted(len(self.pieces(row)) for row in rows), [1, 2 if x else 3])
                 queries = ["height " + (x or "2"), "height " + x + "2 i depths"]
