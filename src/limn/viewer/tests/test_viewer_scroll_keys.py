@@ -28,7 +28,8 @@ class ScrollKeys:
     def moved(self, page, key):
         """How far a key moved the pages once they rest."""
         before = page.evaluate(SCROLL)
-        page.keyboard.press(key)
+        # WebKit on macOS starts no scroll for a key that is released in the same instant.
+        page.keyboard.press(key, delay=30)
         rest = "()=>{const l=document.querySelector('#left'),w=window.__r||(window.__r={t:-1,n:0});if(l.scrollTop===w.t)w.n++;else{w.t=l.scrollTop;w.n=0;}if(w.n<12)return false;window.__r=null;return true;}"
         page.wait_for_function(rest, timeout=5000)
         return page.evaluate(SCROLL) - before
