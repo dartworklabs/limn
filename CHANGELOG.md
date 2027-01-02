@@ -11,6 +11,8 @@
 - A home mends a paper whose branch was rewritten or deleted on GitHub by itself, when its copy
   holds no changes of its own.
 - The agent skill says to push before a pin is closed when the paper follows GitHub.
+- A server that was told to stop at the moment it took a connection ended with exit status 1, or
+  did not hear it. It now stops as at any other time.
 - New in the HTTP API of a home: `POST /api/papers/{id}/branches` and `/follow`, and the fields
   `fetching` and `can.follow`. The form of `pins.md` is unchanged.
 

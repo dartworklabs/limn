@@ -1,6 +1,8 @@
 """Real TCP admission holds leases through keep-alive and releases only attested physical cleanup."""
 
 import http.client
+import os
+import signal
 import socket
 import threading
 from contextlib import closing, contextmanager
@@ -433,6 +435,47 @@ def test_invoked_start_failure_fences_entry_and_retains_ambiguous_lease():
         with server._admission_lock:
             assert server._admission.stopped and admitted(server._admission) == 1
         assert server.socket.fileno() == -1
+
+
+class StoppedServer(ObservedServer):
+    """Receives SIGTERM while it hands a connection to its worker."""
+
+    at: str
+
+    def _make_worker(self, request, client_address, token):
+        """The worker, with the signal before it when the test says so."""
+        if self.at == "make":
+            os.kill(os.getpid(), signal.SIGTERM)
+        return super()._make_worker(request, client_address, token)
+
+    def _start_worker(self, worker):
+        """Start the worker, with the signal before it when the test says so."""
+        if self.at == "start":
+            os.kill(os.getpid(), signal.SIGTERM)
+        super()._start_worker(worker)
+
+
+@pytest.mark.parametrize("at", ["make", "start"])
+def test_a_stop_while_a_connection_is_taken_ends_serving_as_any_other_stop(at):
+    """A managed stop may come at any moment; here it once ended in exit status 1, or was not heard at all."""
+
+    def end(*_):
+        """What a server's own handler does."""
+        raise SystemExit(0)
+
+    before = signal.signal(signal.SIGTERM, end)
+    try:
+        with StoppedServer(("127.0.0.1", 0), ClosingProbe, max_connections=1) as server:
+            server.at = at
+            with (
+                closing(socket.create_connection(server.server_address, timeout=5)),
+                pytest.raises(SystemExit) as stopped,
+            ):
+                server.handle_request()
+            assert type(stopped.value) is SystemExit
+            assert stopped.value.code == 0
+    finally:
+        signal.signal(signal.SIGTERM, before)
 
 
 def test_makefile_deferred_close_does_not_attest_a_live_descriptor():
