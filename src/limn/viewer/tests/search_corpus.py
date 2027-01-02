@@ -385,6 +385,54 @@ NUMBERED = BODY.replace(r"\pagestyle{empty}", r"\usepackage{lineno}\linenumbers\
 DOUBLE = BODY.replace(r"\textheight=220pt", r"\textheight=420pt\linespread{1.667}")
 
 
+# Formulas that set a part over another inside running text: a symbol with two scripts, a fraction, a sum with limits.
+# PDF.js ends a line between the two parts, so nearly every line of this page comes in pieces, and a sentence is found
+# over a line's end only when the pieces are one line again. The table sets the same formulas in cells whose text wraps
+# in columns of its own, and the displays stand right under a line that holds one: what puts a line together again must
+# not take a cell, or a display, for the rest of it.
+STACKED = r"""\documentclass[twocolumn,10pt]{article}
+\pagestyle{empty}
+\textheight=300pt
+\begin{document}
+\section{Levels of the harbour}
+The keeper of the quay reads the level $x_i^2$ twice a day and sends the
+record $\frac{a}{b}$ on by the evening post, because the trust $y_j^2$
+wants the tide logged before the boats $\frac{c}{d}$ are iced and the
+hull $z_k^3$ is washed down for the winter.
+
+$\frac{p}{q}$ of the gauge is read since the year $w_m^2$ the station
+house was built, and the sum $\sum_{i=1}^{n} v_i$ of all seasons has
+never once been replaced $u_n^4$ through the storms $\frac{r}{s}$ that
+took the roof off the shed and froze $t_o^2$ the inner basin solid.
+
+\noindent
+\begin{tabular}{@{}p{58pt}p{58pt}p{58pt}@{}}
+quay $x_i^2$ & height $\frac{a}{b}$ & level of \mbox{fathoms} \\
+pier of stone and oak & depth $y_j^2$ & metres \\
+mole $w_m^2$ & width at the top & cable \\
+\end{tabular}
+
+\medskip
+\noindent The table ends here, and the height $x_i^2$ of the water is the
+one of the formula $\frac{a}{b}$ below
+\[ h = a + b t \]
+which the keeper $y_j^2$ has in the ledger of the station house, where
+the trust $\frac{c}{d}$ keeps the record $z_k^3$ of every winter since.
+
+A paragraph without any formula fills the rest of this column and runs
+on into the second, so that the page is set in two columns and the lines
+above are the width that a journal gives them. It says nothing of the
+quay or the gauge that any query looks for, and carries on for as long
+as the first column has room for it and then for some lines more.
+
+Another paragraph of the same kind follows, because the second column
+has to hold lines of its own before the check will take the page for one
+in two columns, and then the document ends with a few words about the
+weather, the ferry and the lamps along the mole.
+\end{document}
+"""
+
+
 # Each case: the document, the least number of lines each half of the first page's text area must hold (so that
 # page really is set in two columns), queries that must be found across a line break, queries that must find
 # nothing, and the elements those queries are about, which must still be found somewhere. A case whose document
@@ -573,6 +621,41 @@ CASES = (
         "present": (
             "h = a",  # the formulas themselves
             "w = pq",
+        ),
+    },
+    {
+        "name": "formulas with parts set over each other in running text, a table and above a display",
+        "tex": STACKED,
+        "rows": 8,
+        "spans": (
+            # a superscript over a subscript reads "x2 i" in the page's text, and a fraction "a b"
+            "reads the level x2 i twice a day and sends the record a b on by the evening",
+            "by the evening post, because the trust y2 j wants the tide logged",
+            "wants the tide logged before the boats c d are iced and the hull",
+            "of the gauge is read since the year w2 m the station house was built",
+            "of all seasons has never once been replaced u4 n through the storms",
+            "and the height x2 i of the water is the one of the formula",
+            "has in the ledger of the station house, where the trust c d keeps",
+        ),
+        "absent": (
+            # a cell into the next of its row
+            "quay x2 i height",
+            "height a b level",
+            "depth y2 j metres",
+            # a row's last cell into the next row's first: the one reaches its column's edge and the other starts at its
+            # own, one pitch lower, and only their standing wholly beside each other holds them apart
+            "fathoms pier of stone",
+            # the line above a display into it, and the display into the line under it
+            "formula a b below h =",
+            "a + bt which the keeper",
+            # one paragraph's short last line into the next, which starts with a fraction
+            "down for the winter. p q of the gauge",
+        ),
+        "present": (
+            "quay",
+            "fathoms",
+            "h = a",
+            "down for the winter.",
         ),
     },
     {

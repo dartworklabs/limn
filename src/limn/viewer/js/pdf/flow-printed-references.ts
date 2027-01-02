@@ -1,5 +1,13 @@
 /** Read in idle time which figures, tables and equations the PDF on screen has and where its text names them. */
-import { SEARCH, readTextPage, searchPages, searchPieceBox, type SearchPage } from './flow.ts';
+import {
+  SEARCH,
+  readTextPage,
+  searchLetters,
+  searchPages,
+  searchPieceBox,
+  searchStretches,
+  type SearchPage,
+} from './flow.ts';
 import { chooseTarget, nameTargets, targetsOn } from './rules-caption.ts';
 import type { PageRow, PageTarget } from './rules-caption.ts';
 import { readGlyphPage } from './flow-glyphs.ts';
@@ -58,16 +66,18 @@ const REST = 250, // ms without a press, a key or a scroll before the next page 
 const INDEXES = new WeakMap<PdfDocument, ReferenceIndex>();
 let touched = 0;
 
-/** The upright and turned rows of a read page as the caption rules take them, with each row's line and its rectangle on
- * the page. The rules see a turned row in its own direction. */
+/** The upright and turned rows of a read page as the caption rules take them, with each row's line, where it starts in
+ * the line's text and its rectangle on the page. The rules see a turned row in its own direction, and a line that was put
+ * together from several (searchStacks) as those: an equation's denominator stands nearer to the number under it than its
+ * baseline does, and a wide equation is no line of text that shows where its column ends. */
 function pageRows(page: SearchPage) {
   const rows: PageRow[] = [],
     lines: number[] = [],
+    starts: number[] = [],
     places: Area[] = [];
   const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = page.vt;
-  page.lines.forEach((line, index) => {
-    const { box } = line;
-    if (!box || !(box.x1 > box.x0)) return;
+  const add = (index: number, box: NonNullable<SearchPage['lines'][number]['box']>, from: number, printed: string) => {
+    if (!(box.x1 > box.x0)) return;
     const angle = (box.ang * Math.PI) / 180;
     const shown = (along: number, up: number) => {
       const x = along * Math.cos(angle) - up * Math.sin(angle),
@@ -81,13 +91,9 @@ function pageRows(page: SearchPage) {
     const runX = (endX - startX) / length,
       runY = (endY - startY) / length;
     const [topX, topY] = shown(box.x1, box.y + box.size);
-    const letters = line.parts.map((part) => page.items[part.i].str).join('');
     rows.push({
-      text: line.t,
-      printed: line.at
-        .slice(0, line.t.length)
-        .map((place) => letters[place] ?? ' ')
-        .join(''),
+      text: page.lines[index].t.slice(from, from + printed.length),
+      printed,
       left: startX * runX + startY * runY,
       right: endX * runX + endY * runY,
       base: startY * runX - startX * runY,
@@ -95,39 +101,63 @@ function pageRows(page: SearchPage) {
       turn: Math.round((Math.atan2(-runY, runX) * 180) / Math.PI) || 0,
     });
     lines.push(index);
+    starts.push(from);
     places.push({
       left: Math.min(startX, endX, topX),
       right: Math.max(startX, endX, topX),
       top: Math.min(startY, endY, topY),
       bottom: Math.max(startY, endY, topY),
     });
+  };
+  page.lines.forEach((line, index) => {
+    if (!line.box) return;
+    const letters = searchLetters(page, index),
+      printed = line.at.slice(0, line.t.length).map((place) => letters[place] ?? ' ');
+    let from = 0;
+    (line.rows ?? [line.box]).forEach((box, row, { length }) => {
+      const next = line.rows?.[row + 1]?.from ?? Infinity;
+      let to = row + 1 < length ? from : printed.length;
+      while (to < printed.length && line.at[to] < next) to++;
+      add(index, box, from, printed.slice(from, to).join(''));
+      from = to;
+    });
   });
-  return { rows, lines, places };
+  return { rows, lines, starts, places };
 }
 
-/** The references that a page's text names, in order. `rows` and `lines` are those of pageRows. */
-function pageMentions(page: SearchPage, { rows, lines }: Pick<ReturnType<typeof pageRows>, 'rows' | 'lines'>) {
+/** The references that a page's text names, in order. `rows`, `lines` and `starts` are those of pageRows. */
+function pageMentions(
+  page: SearchPage,
+  { rows, lines, starts }: Pick<ReturnType<typeof pageRows>, 'rows' | 'lines' | 'starts'>,
+) {
   const printed = page.flow.t.split('');
   rows.forEach((row, index) => {
-    const { at, cut, n: length } = page.flow.rows[lines[index]];
-    for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
+    const { at, cut, n: length } = page.flow.rows[lines[index]],
+      from = starts[index] - cut;
+    for (let i = Math.max(0, from); i < Math.min(length, from + row.printed.length); i++)
+      printed[at + i] = row.printed[i - from];
   });
   return mentionsIn(page.flow.t, printed.join(''));
 }
 
 /** The captions, equation numbers and references of a read page. A caption's own label is no reference. */
 function pageReferences(page: SearchPage, number: number): PageReferences {
-  const { rows, lines, places } = pageRows(page);
+  const { rows, lines, starts, places } = pageRows(page);
   const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
-  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
+  // A line put together from several rows may name an equation in one and print the number of another in the next.
+  const labelled = new Map(
+    targets.map(({ row, end }) => [lines[row], { from: starts[row], to: starts[row] + end }] as const),
+  );
   let line = 0;
-  const mentions = pageMentions(page, { rows, lines }).flatMap((mention) => {
+  const mentions = pageMentions(page, { rows, lines, starts }).flatMap((mention) => {
     while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
     // A reference broken over a line end is linked where its number stands.
     const { at, cut, n: length } = page.flow.rows[line];
     const from = Math.max(mention.from, at) - at + cut,
-      to = Math.min(mention.to, at + length) - at + cut;
-    if (to <= from || mention.number - at + cut < (labelled.get(line) ?? 0)) return [];
+      to = Math.min(mention.to, at + length) - at + cut,
+      place = mention.number - at + cut,
+      label = labelled.get(line);
+    if (to <= from || (label && place >= label.from && place < label.to)) return [];
     const box = searchPieceBox(page, [line, from, to]);
     return box[2] > 0 && box[3] > 0 ? [{ kind: mention.kind, labels: mention.labels, box }] : [];
   });
@@ -260,21 +290,25 @@ function printedPage(doc: PdfDocument, number: number): Promise<SearchPage> {
 }
 
 /** The letters whose middle lies in a box of a page, as a range of its flow, or null. A box over a line end holds one of
- * the lines. */
+ * the lines, and one over parts of a formula set over each other holds one of them. */
 function flowUnder(page: SearchPage, [left, top, width, height]: readonly number[]) {
   const middle = top + height / 2;
   for (const [index, line] of page.lines.entries()) {
     const { at, cut, n: length } = page.flow.rows[index];
     if (!length) continue;
-    const [lineLeft, lineTop, lineWidth, lineHeight] = searchPieceBox(page, [index, 0, line.t.length]);
-    if (middle < lineTop || middle > lineTop + lineHeight || lineLeft > left + width || lineLeft + lineWidth < left)
-      continue;
-    const under: number[] = [];
-    for (let place = cut; place < cut + length; place++) {
-      const [x, , letter] = searchPieceBox(page, [index, place, place + 1]);
-      if (letter > 0 && x + letter / 2 >= left && x + letter / 2 <= left + width) under.push(at + place - cut);
+    const stretches = searchStretches(line);
+    for (const [from, to] of stretches) {
+      const [lineLeft, lineTop, lineWidth, lineHeight] = searchPieceBox(page, [index, from, to]);
+      if (middle < lineTop || middle > lineTop + lineHeight || lineLeft > left + width || lineLeft + lineWidth < left)
+        continue;
+      const under: number[] = [];
+      for (let place = Math.max(from, cut); place < Math.min(to, cut + length); place++) {
+        const [x, y, letter, tall] = searchPieceBox(page, [index, place, place + 1]);
+        if (stretches.length > 1 && (middle < y || middle > y + tall)) continue;
+        if (letter > 0 && x + letter / 2 >= left && x + letter / 2 <= left + width) under.push(at + place - cut);
+      }
+      if (under.length) return { from: under[0], to: under[under.length - 1] + 1 };
     }
-    if (under.length) return { from: under[0], to: under[under.length - 1] + 1 };
   }
   return null;
 }

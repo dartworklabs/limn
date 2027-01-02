@@ -2,7 +2,15 @@
  * the order they are read, off screen beside the canvas, with the outline's headings among them, and the words each of the
  * PDF's links stands on. A page is read once it is drawn and the viewer rests. */
 import { restOn } from './flow-printed-references.ts';
-import { SEARCH_BREAK, readTextPage, searchPages, searchPieceBox, type SearchPage } from './flow.ts';
+import {
+  SEARCH_BREAK,
+  readTextPage,
+  searchLetters,
+  searchPages,
+  searchPieceBox,
+  searchStretches,
+  type SearchPage,
+} from './flow.ts';
 import { VECTOR_PDF, releasePageData } from './state-vector.ts';
 import { findAll } from '../platform/dom.ts';
 
@@ -14,11 +22,6 @@ interface PageHeading {
 }
 let headings: readonly PageHeading[] = [];
 
-/** A line's own characters, as the PDF gives them. */
-function lineLetters(page: SearchPage, index: number) {
-  return page.lines[index].parts.map((part) => page.items[part.i].str).join('');
-}
-
 /** A read page as paragraphs, in reading order. Lines that a paragraph was broken into are joined again, a word broken by
  * a hyphen too; the cells of one table row are one paragraph; the dots that lead to a contents page's numbers and the
  * numbers a review copy counts its lines with are left out. Pure. */
@@ -27,7 +30,7 @@ function pageParagraphs(page: SearchPage): string[] {
   let above: SearchPage['lines'][number]['box'] = null;
   for (const index of page.flow.order) {
     const { box, margin } = page.lines[index],
-      words = lineLetters(page, index)
+      words = searchLetters(page, index)
         .replace(/(?:\s?\.){4,}/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -98,35 +101,41 @@ function showPageText(host: HTMLElement, page: SearchPage) {
 
 /** The words of a read page that stand in each of `areas`, given in page fractions: '' where there are none. A character
  * is in an area with its middle; an area so narrow that it holds none has the word nearest to its own middle, as the places
- * of the characters are estimated. Brackets and stops at the ends are left out, as links differ in whether they take them. */
+ * of the characters are estimated. The parts of a formula set over each other are looked at one by one: a link may cover a
+ * numerator alone. Brackets and stops at the ends are left out, as links differ in whether they take them. */
 function wordsIn(page: SearchPage, areas: readonly number[][]): string[] {
-  const boxes = page.lines.map((line, index) => searchPieceBox(page, [index, 0, line.t.length])),
-    middles = new Map<number, number[]>();
-  const middlesOf = (index: number) => {
-    let known = middles.get(index);
-    if (!known) {
-      known = Array.from({ length: page.lines[index].t.length }, (_, at) => {
-        const [left, , width] = searchPieceBox(page, [index, at, at + 1]);
-        return left + width / 2;
-      });
-      middles.set(index, known);
-    }
-    return known;
-  };
-  return areas.map(([left, top, width, height]) => {
-    const found = page.flow.order.flatMap((index) => {
-      const [lineLeft, lineTop, lineWidth, lineHeight] = boxes[index],
-        middle = lineTop + lineHeight / 2;
-      if (middle < top || middle > top + height || lineLeft > left + width || lineLeft + lineWidth < left) return [];
-      const letters = lineLetters(page, index),
-        { at } = page.lines[index],
-        centres = middlesOf(index),
-        inside = centres.map((x, place) => (x >= left && x <= left + width ? (letters[at[place]] ?? '') : '')).join('');
-      if (inside.trim()) return [inside];
-      const off = (x: number) => Math.abs(x - left - width / 2),
-        nearest = at[centres.reduce((best, x, place) => (off(x) < off(centres[best]) ? place : best), 0)];
-      return [(/\S*$/.exec(letters.slice(0, nearest))?.[0] ?? '') + (/^\S*/.exec(letters.slice(nearest))?.[0] ?? '')];
+  const rows = page.flow.order.flatMap((index) => {
+    let whole: string | null = null; // the line's letters, read once for all of its parts
+    const letters = () => (whole ??= searchLetters(page, index));
+    return searchStretches(page.lines[index]).map(([from, to], _, { length }) => {
+      const box = searchPieceBox(page, [index, from, to]);
+      let known: number[][] | null = null;
+      const middles = () =>
+        (known ??= Array.from({ length: to - from }, (_, at) => {
+          const [left, top, width, height] = searchPieceBox(page, [index, from + at, from + at + 1]);
+          return [left + width / 2, top + height / 2];
+        }));
+      return { index, from, to, box, isStacked: length > 1, letters, middles };
     });
+  });
+  return areas.map(([left, top, width, height]) => {
+    const found = rows.flatMap(
+      ({ index, from, to, box: [rowLeft, rowTop, rowWidth, rowHeight], isStacked, letters, middles }) => {
+        const within = (y: number) => y >= top && y <= top + height,
+          isLevel = within(rowTop + rowHeight / 2);
+        if ((!isLevel && !isStacked) || rowLeft > left + width || rowLeft + rowWidth < left) return [];
+        const text = letters(),
+          at = page.lines[index].at.slice(from, to),
+          centres = middles(),
+          isInside = ([x, y]: number[]) => x >= left && x <= left + width && (!isStacked || within(y)),
+          inside = centres.map((centre, place) => (isInside(centre) ? (text[at[place]] ?? '') : '')).join('');
+        if (inside.trim()) return [inside];
+        if (!isLevel) return [];
+        const off = ([x]: number[]) => Math.abs(x - left - width / 2),
+          nearest = at[centres.reduce((best, centre, place) => (off(centre) < off(centres[best]) ? place : best), 0)];
+        return [(/\S*$/.exec(text.slice(0, nearest))?.[0] ?? '') + (/^\S*/.exec(text.slice(nearest))?.[0] ?? '')];
+      },
+    );
     return found
       .join(' ')
       .replace(/\s+/g, ' ')

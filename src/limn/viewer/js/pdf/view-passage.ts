@@ -1,17 +1,30 @@
 // Selection and search share the PDF text runs, character measurements and column boundaries.
 // Keep the original spelling: a folded unit is only a way to look up its printed cluster.
-import { PASSAGE_LIMIT, SEARCH_BREAK, searchGutter, searchHeight, searchPieceBox, type SearchPage } from './flow.ts';
+import {
+  PASSAGE_LIMIT,
+  SEARCH_BREAK,
+  searchGutter,
+  searchHeight,
+  searchIsMended,
+  searchLetters,
+  searchPieceBox,
+  type SearchPage,
+} from './flow.ts';
 
 type Passage = { quote: string; pieces: number[][] };
 interface PassageLine {
   index: number;
   raw: string;
   units: number[];
+  runs: PassageSpan[];
   bounds: number[];
   centre: number;
   fontSize: number;
   glyph: (index: number) => number[];
 }
+// A stretch of a line's units whose letters go rightwards. A line has one, unless it is put together from several rows
+// (searchStacks): a subscript starts under the superscript written before it, and a denominator under its numerator.
+type PassageSpan = { from: number; to: number };
 type PassageRun = { line: PassageLine; first: number; last: number };
 // The widest first-line or list indent in em, as searchJoin's.
 const PARAGRAPH_INDENT = 2.5;
@@ -31,7 +44,10 @@ function passageLines(page: SearchPage) {
   if (page.items.length > PASSAGE_LIMIT.ITEMS || page.flow.t.length > PASSAGE_LIMIT.LETTERS) return [];
   const lines = page.lines.map((line, index): PassageLine | null => {
     if (!line.box || line.at[line.at.length - 1] > 2048 || line.t.length > 2048 || line.parts.length > 512) return null;
-    // Binary search requires left-to-right advances on the displayed page.
+    // Binary search requires left-to-right advances on the displayed page. In a line put together from several rows one
+    // that steps back, as a letter does under its accent, starts another stretch and costs the other rows nothing.
+    const stacked = searchIsMended(line),
+      turns: number[] = [];
     let previous = -Infinity;
     for (const part of line.parts) {
       const item = page.items[part.i];
@@ -41,7 +57,8 @@ function passageLines(page: SearchPage) {
       const along = page.vt[0] * matrix[0] + page.vt[2] * matrix[1];
       const across = page.vt[1] * matrix[0] + page.vt[3] * matrix[1];
       const start = page.vt[0] * matrix[4] + page.vt[2] * matrix[5];
-      if (!(along > 0) || Math.abs(across) > along * 0.001 || start < previous) return null;
+      if (!(along > 0) || Math.abs(across) > along * 0.001 || (start < previous && !stacked)) return null;
+      if (part.joint || start < previous) turns.push(part.from);
       previous = start;
     }
     const units: number[] = [];
@@ -51,7 +68,15 @@ function passageLines(page: SearchPage) {
     if (!units.length) return null;
     const bounds = searchPieceBox(page, [index, units[0], units[units.length - 1] + 1]);
     if (!bounds.every(Number.isFinite) || bounds[2] <= 0 || bounds[3] <= 0) return null;
-    const raw = line.parts.map((part) => page.items[part.i].str).join('');
+    const runs: PassageSpan[] = [{ from: 0, to: units.length }];
+    for (const turn of turns) {
+      const from = units.findIndex((unit) => line.at[unit] >= turn),
+        last = runs[runs.length - 1];
+      if (from <= last.from) continue;
+      last.to = from;
+      runs.push({ from, to: units.length });
+    }
+    const raw = searchLetters(page, index);
     const measured = new Map<number, number[]>();
     function glyph(position: number) {
       let box = measured.get(position);
@@ -62,16 +87,16 @@ function passageLines(page: SearchPage) {
       return box;
     }
     const fontSize = (line.box.size * Math.hypot(page.vt[0], page.vt[1])) / page.h;
-    return { index, raw, units, bounds, centre: bounds[1] + bounds[3] / 2, fontSize, glyph };
+    return { index, raw, units, runs, bounds, centre: bounds[1] + bounds[3] / 2, fontSize, glyph };
   });
   passagePages.set(page, lines);
   return lines;
 }
 
-// The first printed cluster whose centre is at or beyond the requested horizontal position.
-function clusterAt(line: PassageLine, x: number, after = false) {
-  let low = 0,
-    high = line.units.length;
+// The first printed cluster of a stretch whose centre is at or beyond the requested horizontal position, or its end.
+function clusterAt(line: PassageLine, { from, to }: PassageSpan, x: number, after = false) {
+  let low = from,
+    high = to;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
     const box = line.glyph(middle);
@@ -102,9 +127,11 @@ function passagePoint(page: SearchPage, x: number, y: number) {
       y > top + height + line.fontSize
     )
       continue;
-    const next = clusterAt(line, x);
-    for (const position of [next - 1, next]) {
-      if (position < 0 || position >= line.units.length) continue;
+    const near = line.runs.flatMap((run) => {
+      const next = clusterAt(line, run, x);
+      return [next - 1, next].filter((position) => position >= run.from && position < run.to);
+    });
+    for (const position of near) {
       const [start, upper, span, depth] = line.glyph(position);
       const across = Math.abs(x - start - span / 2),
         down = Math.abs(y - upper - depth / 2);
@@ -284,18 +311,24 @@ function paragraphStroke(page: SearchPage, x: number, y: number): { frac: number
     [endX, endY, endWidth, endHeight] = last.glyph(last.units.length - 1);
   const start = startX + startWidth / 2,
     end = endX + endWidth / 2,
-    top = startY + startHeight / 8;
+    // A numerator reaches into the line over it, and a denominator into the one under it, as far as their own middle.
+    inset = ({ runs }: PassageLine) => (runs.length > 1 ? 1 / 2 : 1 / 8),
+    top = startY + startHeight * inset(first),
+    bottom = endY + endHeight * (1 - inset(last));
   const stroke = {
-    frac: [Math.min(start, end), top, Math.abs(end - start), endY + (endHeight * 7) / 8 - top],
+    frac: [Math.min(start, end), top, Math.abs(end - start), bottom - top],
     downhill: end >= start,
   };
   return stroke.frac[2] > 0 && passageText(page, stroke.frac, stroke.downhill) ? stroke : null;
 }
 
-// The type size that most of a line's letters are set in. A word of code in a font scaled to match is no new size.
+// The type size that most of a line's letters are set in. A word of code in a font scaled to match is no new size. That
+// of a line put together from several rows is its text's, for the scripts of its formulas may be more letters.
 function textSize(page: SearchPage, { index }: PassageLine) {
+  const line = page.lines[index];
+  if (line.box && searchIsMended(line)) return line.box.size;
   const letters = new Map<number, number>();
-  for (const part of page.lines[index].parts) {
+  for (const part of line.parts) {
     const item = page.items[part.i],
       size = searchHeight(item.transform);
     letters.set(size, (letters.get(size) ?? 0) + item.str.trim().length);
@@ -459,25 +492,33 @@ function passageInside(page: SearchPage, [left, top, width, height]: number[]): 
     if (!line) continue;
     const [x, y, span, depth] = line.bounds;
     if (x > right || x + span < left || y > bottom || y + depth < top) continue;
-    const first = clusterAt(line, left),
-      last = clusterAt(line, right, true) - 1;
-    if (first > last) continue;
+    const within: { first: number; last: number }[] = [];
+    for (const run of line.runs) {
+      const first = clusterAt(line, run, left),
+        last = clusterAt(line, run, right, true) - 1,
+        before = within.at(-1);
+      if (first > last) continue;
+      if (before && before.last === first - 1) before.last = last;
+      else within.push({ first, last });
+    }
     if (page.lines[line.index].parts.length === 1 && (y + depth / 2 < top || y + depth / 2 > bottom)) continue;
-    if (page.lines[line.index].parts.length === 1 || (y >= top && y + depth <= bottom)) {
-      inside.push({ line, first, last });
-      continue;
+    for (const { first, last } of within) {
+      if (page.lines[line.index].parts.length === 1 || (y >= top && y + depth <= bottom)) {
+        inside.push({ line, first, last });
+        continue;
+      }
+      // Only the edges of a rectangle can cut through a line. Mixed font sizes may put some
+      // centres outside it even when their neighbours are inside.
+      let begin = first;
+      for (let i = first; i <= last; i++) {
+        const box = line.glyph(i),
+          centre = box[1] + box[3] / 2;
+        if (centre >= top && centre <= bottom) continue;
+        if (i > begin) inside.push({ line, first: begin, last: i - 1 });
+        begin = i + 1;
+      }
+      if (begin <= last) inside.push({ line, first: begin, last });
     }
-    // Only the edges of a rectangle can cut through a line. Mixed font sizes may put some
-    // centres outside it even when their neighbours are inside.
-    let begin = first;
-    for (let i = first; i <= last; i++) {
-      const box = line.glyph(i),
-        centre = box[1] + box[3] / 2;
-      if (centre >= top && centre <= bottom) continue;
-      if (i > begin) inside.push({ line, first: begin, last: i - 1 });
-      begin = i + 1;
-    }
-    if (begin <= last) inside.push({ line, first: begin, last });
   }
   return passageFrom(page, inside);
 }

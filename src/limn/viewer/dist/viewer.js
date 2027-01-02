@@ -10005,11 +10005,12 @@ function searchLines(items) {
     }
   });
   if (row.length) rows.push(row);
-  const numbers = searchNumbers(rows),
+  const printed = searchStacks(rows),
+    numbers = searchNumbers(printed),
     lines = [];
   const isNewWord = (box, next) =>
     box.ok && next.ok && Math.max(next.x - box.x1, box.x0 - next.x - next.w) > 0.15 * Math.max(box.size, next.size);
-  rows.forEach((written) => {
+  printed.forEach(({ items: written, text: standing, torn }) => {
     const rowItems = searchReading(written);
     const mine = [];
     const rightToLeft = rowItems.some((rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl');
@@ -10023,12 +10024,15 @@ function searchLines(items) {
         );
     let raw = '',
       parts = [],
+      isOpen = false,
       pieceBox = null,
+      rows = [],
       unspaced = { size: 0, wide: 0 },
       spacedWide = 0;
     const end = (margin = false) => {
       if (raw.trim()) {
-        const folded = searchFold(raw);
+        const folded = searchFold(raw),
+          text = margin ? undefined : standing;
         mine.push({
           t: folded.t,
           at: folded.at,
@@ -10036,13 +10040,15 @@ function searchLines(items) {
           end: raw.trimEnd().slice(-1),
           plain: !margin,
           margin,
+          ...(torn && { torn }),
+          ...(rows.length > 1 && { rows }),
           box:
             pieceBox && pieceBox.ok
               ? {
                   x0: pieceBox.x0,
                   x1: pieceBox.x1,
-                  y: pieceBox.y,
-                  size: unspaced.size && unspaced.wide >= spacedWide ? unspaced.size : pieceBox.size,
+                  y: text?.y ?? pieceBox.y,
+                  size: unspaced.size && unspaced.wide >= spacedWide ? unspaced.size : (text?.size ?? pieceBox.size),
                   ang: pieceBox.ang,
                 }
               : null,
@@ -10050,24 +10056,31 @@ function searchLines(items) {
       }
       raw = '';
       parts = [];
+      isOpen = false;
       pieceBox = null;
+      rows = [];
       unspaced = { size: 0, wide: 0 };
       spacedWide = 0;
     };
     rowItems.forEach((rowItem, index) => {
       if (rowItem.it.str.trim()) {
+        const start = rowItem.start ?? rowItem.x;
         if (
           numbers.has(rowItem) ||
           (pieceBox &&
             pieceBox.ok &&
             rowItem.ok &&
             rowItem.ang === pieceBox.ang &&
-            (rowItem.x - pieceBox.x1 > pieceBox.size ||
+            (start - pieceBox.x1 > pieceBox.size ||
               pieceBox.x0 - (rightToLeft ? inkBefore(pieceBox.x0, index) : rowItem.x + rowItem.w) >
                 (rightToLeft ? pieceBox.size : 0)))
         )
           end();
-        if (rightToLeft && pieceBox && /\S$/.test(raw) && /^\S/.test(rowItem.it.str) && isNewWord(pieceBox, rowItem))
+        if (
+          isOpen &&
+          /^\S/.test(rowItem.it.str) &&
+          (rowItem.joint || (rightToLeft && pieceBox && isNewWord(pieceBox, rowItem)))
+        )
           raw += ' ';
         if (SEARCH_UNSPACED.test(rowItem.it.str))
           unspaced = { size: Math.max(unspaced.size, rowItem.size), wide: unspaced.wide + rowItem.w };
@@ -10075,10 +10088,10 @@ function searchLines(items) {
         if (!pieceBox)
           pieceBox = {
             ok: rowItem.ok,
-            x0: rowItem.x,
+            x0: start,
             x1: rowItem.x + rowItem.w,
             y: rowItem.y,
-            size: rowItem.size,
+            size: rowItem.start === undefined ? rowItem.size : (standing?.size ?? rowItem.size),
             ang: rowItem.ang,
           };
         else {
@@ -10089,10 +10102,21 @@ function searchLines(items) {
             pieceBox.size = Math.max(pieceBox.size, rowItem.size);
           }
         }
+        const { x: x0, y, size, ang } = rowItem,
+          x1 = x0 + rowItem.w,
+          last = rows.at(-1);
+        if (!last || rowItem.joint || x0 - last.x1 > last.size) rows.push({ x0, x1, y, size, ang, from: raw.length });
+        else
+          Object.assign(last, {
+            x0: Math.min(last.x0, x0),
+            x1: Math.max(last.x1, x1),
+            size: Math.max(last.size, size),
+          });
       }
       if (rowItem.it.str) {
-        parts.push({ i: rowItem.i, from: raw.length });
+        parts.push({ i: rowItem.i, from: raw.length, ...(rowItem.joint && rows.length > 1 && { joint: true }) });
         raw += rowItem.it.str;
+        isOpen = /\S$/.test(rowItem.it.str);
       }
     });
     end(rowItems.some((rowItem) => numbers.has(rowItem)));
@@ -10105,6 +10129,261 @@ function searchLines(items) {
     lines.push(...mine);
   });
   return lines;
+}
+function searchStretches({ t: text, at, parts }) {
+  const starts = [0];
+  let place = 0;
+  for (const part of parts) {
+    if (!part.joint) continue;
+    while (place < text.length && at[place] < part.from) place++;
+    starts.push(place);
+  }
+  return starts.map((start, index) => [start, starts[index + 1] ?? text.length]);
+}
+const SEARCH_WORDS = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]{2}|\p{L}{3,}/gu;
+const SEARCH_DIGITS = /\p{N}(?:[.,]?\p{N}){2}/u;
+const SEARCH_STACK = Object.freeze({
+  UP: 0.8,
+  TOP: 0.88,
+  DOWN: 0.75,
+  LEAST: 0.49,
+  NEAR: 0.82,
+  LEVEL: 0.1,
+  BACK: 0.25,
+  SPACE: 0.25,
+  WORD: 0.64,
+  CLOSE: 0.95,
+  PITCH: 1.33,
+  ROW: 20,
+});
+function searchColumns(text) {
+  const words = text.trim().split(/\s+/);
+  return words.filter((word, index) => {
+    const isSign = index + 1 < words.length && /^[^\p{L}\p{N}]+$/u.test(word);
+    return !index || !(isSign || /(?:\p{L}{2}|[^\p{L}\p{N}])$/u.test(words[index - 1]));
+  }).length;
+}
+function searchStand(row) {
+  const inked = row.filter((rowItem) => rowItem.it.str.trim()),
+    written = row
+      .map(({ y, size, it: item }, index) =>
+        index && (y !== row[index - 1].y || size !== row[index - 1].size) ? '\n' + item.str : item.str,
+      )
+      .join(''),
+    stretches = written.split('\n').filter((stretch) => stretch.trim()),
+    widths = new Map(),
+    levels = [];
+  const [first] = inked;
+  let largest = 0;
+  for (const { ok, ang, size: itemSize, w: width, it: item } of inked) {
+    if (!ok || ang !== first.ang || ('dir' in item && item.dir === 'rtl')) return null;
+    largest = Math.max(largest, itemSize);
+    widths.set(itemSize, (widths.get(itemSize) ?? 0) + width);
+  }
+  const [size] = [...widths].reduce(
+      (most, other) => (other[0] >= SEARCH_STACK.NEAR * largest && other[1] > most[1] ? other : most),
+      [largest, -1],
+    ),
+    step = SEARCH_STACK.LEVEL * size;
+  const text = inked
+    .filter((rowItem) => rowItem.size >= SEARCH_STACK.NEAR * size)
+    .sort((one, other) => one.y - other.y);
+  for (const { y: itemY, w: width } of text) {
+    const level = levels.at(-1);
+    if (!level || itemY - level.low > step) levels.push({ low: itemY, y: itemY, widest: width, wide: width });
+    else {
+      if (width > level.widest) Object.assign(level, { y: itemY, widest: width });
+      level.wide += width;
+    }
+  }
+  const { y } = levels.reduce((most, other) => (other.wide > most.wide ? other : most)),
+    stand = {
+      ang: first.ang,
+      size,
+      y,
+      first,
+      last: first,
+      head: Infinity,
+      from: Infinity,
+      to: -Infinity,
+      end: -Infinity,
+      low: Infinity,
+      high: -Infinity,
+      least: Infinity,
+      lead: null,
+      behind: null,
+      gaps: [],
+      tail: null,
+      words: written.match(SEARCH_WORDS)?.length ?? 0,
+      hasDigits: SEARCH_DIGITS.test(written),
+      opens: searchColumns(stretches[0]),
+      closes: searchColumns(stretches[stretches.length - 1]),
+    };
+  const final = inked[inked.length - 1],
+    number =
+      /^\s*\d+\s*$/.test(final.it.str) && final.size < size - 0.1 && Math.abs(final.y - y) <= step ? final : null;
+  let font = 0;
+  for (const rowItem of inked) {
+    const isText = rowItem.size >= SEARCH_STACK.NEAR * size && Math.abs(rowItem.y - y) <= step,
+      gap = rowItem.x - stand.end;
+    if (isText && stand.behind) {
+      stand.gaps.push({ gap: stand.behind.item.x - stand.behind.end, size: stand.behind.size });
+      stand.behind = null;
+    }
+    if (font && isText && stand.to === -Infinity) stand.lead = stand.end;
+    else if (!isText && stand.to > -Infinity && !stand.tail && rowItem !== number)
+      stand.behind = { item: rowItem, end: stand.end, size: font };
+    else if (font && gap > 0 && rowItem !== number) {
+      const widest = stand.gaps.at(-1);
+      if (widest?.size === font) widest.gap = Math.max(widest.gap, gap);
+      else stand.gaps.push({ gap, size: font });
+    }
+    font = Math.max(font, rowItem.size);
+    if (stand.to === -Infinity) stand.head = Math.min(stand.head, rowItem.x);
+    stand.end = Math.max(stand.end, rowItem.x + rowItem.w);
+    stand.last = rowItem;
+    stand.low = Math.min(stand.low, rowItem.y);
+    stand.high = Math.max(stand.high, rowItem.y);
+    stand.least = Math.min(stand.least, rowItem.size);
+    if (isText) {
+      stand.from = Math.min(stand.from, rowItem.x);
+      stand.to = stand.end;
+      stand.tail = null;
+    } else stand.tail ??= rowItem;
+  }
+  return stand;
+}
+function searchIsLevel(one, other) {
+  const larger = Math.max(one.size, other.size);
+  return (
+    Math.min(one.size, other.size) >= SEARCH_STACK.NEAR * larger &&
+    Math.abs(one.y - other.y) <= SEARCH_STACK.LEVEL * larger
+  );
+}
+function searchIsPart(part, line, isStacked) {
+  const isSmall = part.size < SEARCH_STACK.NEAR * line.size;
+  return (
+    part.size <= line.size + 0.1 &&
+    part.least >= SEARCH_STACK.LEAST * line.size &&
+    part.low >= line.y - SEARCH_STACK.DOWN * line.size &&
+    part.y <= line.y + SEARCH_STACK.UP * line.size &&
+    part.high <= line.y + SEARCH_STACK.TOP * line.size &&
+    (isSmall ? part.words < 2 : isStacked && !part.words && !part.hasDigits)
+  );
+}
+function searchStacks(written) {
+  const rows = written.filter((row) => row.some((rowItem) => rowItem.it.str.trim())),
+    stands = rows.map(searchStand),
+    printed = [];
+  stands.forEach((stand, index) => {
+    if (!stand?.behind) return;
+    const { item, end, size } = stand.behind,
+      below = stands[index + 1],
+      raised = searchStand(rows[index].slice(rows[index].indexOf(item))),
+      isNumerator = item.size < SEARCH_STACK.NEAR * stand.size || !(raised?.words || raised?.hasDigits);
+    stand.gaps.push({
+      gap: (isNumerator && below && below.head < item.x && below.end > item.x ? below.head : item.x) - end,
+      size,
+    });
+  });
+  const isTorn = ({ gaps, lead, from }, size, end = -Infinity) =>
+    gaps.some((one) => one.gap > (one.size < SEARCH_STACK.NEAR * size ? SEARCH_STACK.WORD : 1) * size) ||
+    (lead !== null && from - Math.max(end, lead) > SEARCH_STACK.WORD * size);
+  const extend = (line, part) => {
+    line.end = Math.max(line.end, part.end);
+    line.low = Math.min(line.low, part.low);
+    line.high = Math.max(line.high, part.high);
+    line.least = Math.min(line.least, part.least);
+    line.words += part.words;
+    line.hasDigits ||= part.hasDigits;
+  };
+  const isApart = (one, other) => {
+    const size = Math.max(one.size, other.size);
+    return (
+      Math.abs(one.y - other.y) <= SEARCH_STACK.LEVEL * size && other.x - one.x - one.w > SEARCH_STACK.SPACE * size
+    );
+  };
+  const isStacked = (next, before, size) =>
+    next.head < before.end - SEARCH_STACK.BACK * size;
+  const isNextRow = ({ last, closes }, { first, opens }, size) =>
+    Math.max(last.size, first.size) < SEARCH_STACK.NEAR * size
+      ? closes > 1 && opens > 1
+      : Math.min(last.size, first.size) >= SEARCH_STACK.NEAR * size &&
+        last.y - first.y > SEARCH_STACK.CLOSE * size &&
+        last.y - first.y < SEARCH_STACK.PITCH * size;
+  const goesOn = (line, next) => {
+    if (!line || line.ang !== next.ang || next.head < line.to - SEARCH_STACK.BACK * line.size) return false;
+    const isText = searchIsLevel(line, next),
+      size = Math.max(line.size, next.size);
+    if (!isText && !searchIsPart(next, line, isStacked(next, line, size))) return false;
+    if (isStacked(next, line, size) && isNextRow(line, next, size)) return false;
+    if (
+      next.head - line.end > SEARCH_STACK.WORD * size ||
+      isTorn(line, size) ||
+      isTorn(next, size, line.end) ||
+      isApart(line.last, next.first)
+    ) {
+      line.torn = next.torn = true;
+      return false;
+    }
+    const stack = line.tail ?? next.first;
+    next.first.joint = true;
+    stack.start = Math.min(stack.start ?? stack.x, next.head);
+    extend(line, next);
+    line.last = next.last;
+    line.closes = next.closes;
+    if (isText) line.to = Math.max(line.to, next.to);
+    line.tail = next.tail;
+    return true;
+  };
+  const takesUp = (next, part) => {
+    if (
+      part.ang !== next.ang ||
+      part.end > next.from + SEARCH_STACK.BACK * next.size ||
+      part.head >= (next.lead ?? next.from) + SEARCH_STACK.BACK * next.size ||
+      !searchIsPart(part, next, isStacked(next, part, next.size)) ||
+      isNextRow(part, next, next.size)
+    )
+      return false;
+    if (
+      next.head - part.end <= SEARCH_STACK.WORD * next.size &&
+      !isTorn(next, next.size, part.end) &&
+      !isTorn(part, next.size) &&
+      !isApart(part.last, next.first)
+    )
+      return true;
+    part.torn = next.torn = true;
+    return false;
+  };
+  stands.forEach((next, index) => {
+    if (!next) {
+      printed.push({ from: index, stand: null });
+      return;
+    }
+    if (goesOn(printed.at(-1)?.stand, next)) return;
+    let from = index;
+    for (let part = printed.at(-1)?.stand; part && takesUp(next, part); part = printed.at(-1)?.stand) {
+      from = printed.pop()?.from ?? from;
+      next.first.joint = true;
+      next.first = part.first;
+      next.opens = part.opens;
+      next.lead = Math.max(next.lead ?? -Infinity, part.end);
+      next.head = Math.min(next.head, part.head);
+      extend(next, part);
+    }
+    if (from < index) {
+      next.first.start = next.head;
+      const line = printed.at(-1)?.stand;
+      if (line && searchIsLevel(line, next) && goesOn(line, next)) return;
+    }
+    printed.push({ from, stand: next });
+  });
+  return printed.map(({ from, stand }, index) => {
+    const mine = rows.slice(from, printed[index + 1]?.from);
+    if (mine.length === 1) return { items: mine[0], torn: stand?.torn };
+    const items = mine.flat();
+    return { items, text: searchStand(items) ?? undefined, torn: stand?.torn };
+  });
 }
 function searchReading(row) {
   const isRight = (rowItem) => 'dir' in rowItem.it && rowItem.it.dir === 'rtl',
@@ -10144,20 +10423,21 @@ function searchHeight(matrix) {
   return runScale > 0 ? (matrix[0] * matrix[3] - matrix[1] * matrix[2]) / runScale : 0;
 }
 const SEARCH_NUMBER = Object.freeze({ EDGE: 1, CLEAR: 0.5, NEAR: 4 });
-function searchNumbers(rows) {
+function searchNumbers(lines) {
   const numbers = new Set(),
     candidates =
       [],
     spans = [];
-  let above = [];
-  for (const row of rows) {
-    const inked = row.filter((rowItem) => rowItem.it.str.trim());
+  let above = { inked: [], y: 0 };
+  for (const { items, text: standing } of lines) {
+    const inked = items.filter((rowItem) => rowItem.it.str.trim());
     if (!inked.length) continue;
     const item = inked[inked.length - 1],
       digits = /^\s*\d+\s*$/.test(item.it.str),
       alone = digits && inked.length === 1,
-      text = alone ? above : digits ? inked.slice(0, -1) : inked;
-    above = inked;
+      text = alone ? above.inked : digits ? inked.slice(0, -1) : inked,
+      baseline = alone ? above.y : (standing?.y ?? inked[0].y);
+    above = { inked, y: baseline };
     if (!text.length || !item.ok || text.some((other) => !other.ok || other.ang !== item.ang)) continue;
     let x0 = Infinity,
       x1 = -Infinity,
@@ -10171,7 +10451,7 @@ function searchNumbers(rows) {
     const end = item.x + item.w,
       left = end < x0,
       small = item.size < size - 0.1;
-    if (!digits || (!left && item.x <= x1) || Math.abs(text[0].y - item.y) >= size * 0.5) continue;
+    if (!digits || (!left && item.x <= x1) || Math.abs(baseline - item.y) >= size * 0.5) continue;
     const behind = left && !text.some((other) => 'dir' in other.it && other.it.dir === 'rtl'),
       gap = (left ? x0 - end : item.x - x1) / size;
     if (behind || (small && gap > SEARCH_NUMBER.CLEAR)) candidates.push({ item, end, left, behind, small, gap });
@@ -10377,16 +10657,24 @@ function searchRagged(lines, index) {
   const alike = (other) =>
       other.plain && !!other.box && other.box.ang === box.ang && Math.abs(other.box.size - box.size) <= 0.1,
     peers = lines.flatMap((other) =>
-      alike(other) && other.box && Math.abs(other.box.x0 - box.x0) <= turn ? [other.box] : [],
+      alike(other) && other.box && Math.abs(other.box.x0 - box.x0) <= turn
+        ? [{ x1: other.box.x1, isMended: searchIsMended(other) }]
+        : [],
     ),
-    edge = peers.reduce((most, other) => Math.max(most, other.x1), -Infinity),
+    shown = searchIsMended(line) ? peers : peers.filter((peer) => !peer.isMended),
+    edge = shown.reduce((most, peer) => Math.max(most, peer.x1), -Infinity),
     word = Math.min(
       ((nextBox.x1 - nextBox.x0) * text.split(' ')[0].length) / text.length,
       SEARCH_RAGGED.WIDTH * box.size,
     );
-  if (peers.length < SEARCH_RAGGED.LINES || box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge) return false;
+  if (
+    peers.length < SEARCH_RAGGED.LINES ||
+    peers.every((peer) => peer.isMended) ||
+    box.x1 + SEARCH_RAGGED.SPACE * box.size + word <= edge
+  )
+    return false;
   if (pitch <= SEARCH_PITCH.JOIN + 0.01) return true;
-  const full = peers.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
+  const full = shown.filter((other) => edge - other.x1 <= SEARCH_RAGGED.FLUSH).length;
   let closer = false,
     pairs = 0,
     right = -Infinity;
@@ -10406,6 +10694,23 @@ function searchRagged(lines, index) {
   if (nextBox.x1 - right > SEARCH_EDGE_POINTS) return false;
   return pairs >= SEARCH_RAGGED.PAIRS;
 }
+function searchIsMended({ rows }) {
+  return !!rows;
+}
+function searchHeads(lines) {
+  const heads = [];
+  lines.forEach(({ box }, index) => {
+    const before = lines[index - 1]?.box,
+      goesOn =
+        before &&
+        box &&
+        before.ang === box.ang &&
+        Math.abs(before.x1 - box.x0) <= box.size &&
+        Math.abs(before.y - box.y) <= 3 * box.size;
+    heads.push(goesOn ? Math.min(heads[index - 1], box.x0) : (box?.x0 ?? 0));
+  });
+  return heads;
+}
 function searchJoin(
   line,
   next,
@@ -10413,6 +10718,7 @@ function searchJoin(
   nextEdges,
   wide = [],
   ragged = () => false,
+  head = line.box?.x0 ?? 0,
 ) {
   const lineBox = line.box,
     nextBox = next.box;
@@ -10425,7 +10731,12 @@ function searchJoin(
     !next.plain ||
     (line.hang && Math.abs(lineBox.x0 - nextBox.x0) > SEARCH_EDGE_POINTS) ||
     lineBox.ang !== nextBox.ang ||
-    Math.abs(lineBox.size - nextBox.size) > 0.1
+    Math.abs(lineBox.size - nextBox.size) > 0.1 ||
+    nextBox.x0 > lineBox.x1 ||
+    head - nextBox.x1 > 2.5 * lineBox.size ||
+    ((searchIsMended(line) || searchIsMended(next)) &&
+      Math.max(lineBox.x1 - lineBox.x0, nextBox.x1 - nextBox.x0) <
+        (line.torn || next.torn ? SEARCH_STACK.ROW : SEARCH_RAGGED.WIDTH) * lineBox.size)
   )
     return SEARCH_BREAK.HARD;
   if (lineEdges.col !== nextEdges.col) {
@@ -10459,9 +10770,9 @@ function searchJoin(
   return SEARCH_CJK.test(lastCharacter) || SEARCH_CJK.test(firstCharacter) ? SEARCH_BREAK.CJK : SEARCH_BREAK.SPACE;
 }
 function searchSpaced(text) {
-  const letters = text.split(' ');
+  const letters = text.trim().split(' ');
   if (letters.length > 1 && letters.every((letter) => letter.length === 1 && SEARCH_CJK.test(letter)))
-    return letters.join(SEARCH_BREAK.CJK);
+    return text.replace(/(?<=\S) (?=\S)/g, SEARCH_BREAK.CJK);
   const run = /(^| )((?:\p{L}|\p{Script=Latin}{2})(?: (?:\p{L}|\p{Script=Latin}{2})){2,})(?= |$)/gu;
   return text.replace(run, (whole, head, word) => {
     const parts = word.split(' '),
@@ -10473,7 +10784,7 @@ function searchFlow(lines) {
   const indexes = lines.map((_, index) => index),
     text = indexes.filter((index) => !lines[index].margin),
     order = [...text, ...indexes.filter((index) => lines[index].margin)],
-    letters = text.map((index) => lines[index].t).join(''),
+    letters = text.map((index) => lines[index].t.replace(/\s+/g, '')).join(''),
     leftward = (letters.match(/[\p{Script=Hebrew}\p{Script=Arabic}]/gu) ?? []).length * 2 > letters.length,
     page = text.map((index) => {
       const { box } = lines[index];
@@ -10481,16 +10792,26 @@ function searchFlow(lines) {
     }),
     edges = searchEdges(page),
     wide = searchWide(page),
+    heads = searchHeads(page),
     rows = new Array(lines.length);
   let flow = '';
   order.forEach((index, place) => {
     const line = lines[index],
-      body = searchSpaced(line.t.trim());
+      body = searchStretches(line)
+        .map(([from, to]) => searchSpaced(line.t.slice(from, to)))
+        .join('')
+        .trim();
     if (place)
       flow +=
         place < text.length
-          ? searchJoin(page[place - 1], page[place], edges[place - 1], edges[place], wide, () =>
-              searchRagged(page, place),
+          ? searchJoin(
+              page[place - 1],
+              page[place],
+              edges[place - 1],
+              edges[place],
+              wide,
+              () => searchRagged(page, place),
+              heads[place - 1],
             )
           : SEARCH_BREAK.HARD;
     rows[index] = { at: flow.length, cut: line.t.length - line.t.trimStart().length, n: body.length };
@@ -10693,6 +11014,9 @@ function searchMeasure(text, family) {
   context.font = '100px ' + family;
   return context.measureText(text).width;
 }
+function searchLetters({ items, lines }, line) {
+  return lines[line].parts.reduce((letters, part) => letters.padEnd(part.from) + items[part.i].str, '');
+}
 function searchPieceBox(page, [line, from, to]) {
   const textLine = page.lines[line];
   let endUnit = to;
@@ -10703,8 +11027,16 @@ function searchPieceBox(page, [line, from, to]) {
     y0 = Infinity,
     x1 = -Infinity,
     y1 = -Infinity;
-  for (const part of textLine.parts) {
-    const item = page.items[part.i],
+  const { parts } = textLine;
+  let first = 0;
+  for (let past = parts.length; past - first > 1;) {
+    const middle = (first + past) >> 1;
+    if (parts[middle].from <= rawFrom) first = middle;
+    else past = middle;
+  }
+  for (let place = first; place < parts.length && parts[place].from < rawTo; place++) {
+    const part = parts[place],
+      item = page.items[part.i],
       start = Math.max(rawFrom, part.from) - part.from,
       end = Math.min(rawTo, part.from + item.str.length) - part.from;
     if (end <= start) continue;
@@ -12191,11 +12523,11 @@ let touched = 0;
 function pageRows(page) {
   const rows = [],
     lines = [],
+    starts = [],
     places = [];
   const [scaleX, skewY, skewX, scaleY, offsetX, offsetY] = page.vt;
-  page.lines.forEach((line, index) => {
-    const { box } = line;
-    if (!box || !(box.x1 > box.x0)) return;
+  const add = (index, box, from, printed) => {
+    if (!(box.x1 > box.x0)) return;
     const angle = (box.ang * Math.PI) / 180;
     const shown = (along, up) => {
       const x = along * Math.cos(angle) - up * Math.sin(angle),
@@ -12209,13 +12541,9 @@ function pageRows(page) {
     const runX = (endX - startX) / length,
       runY = (endY - startY) / length;
     const [topX, topY] = shown(box.x1, box.y + box.size);
-    const letters = line.parts.map((part) => page.items[part.i].str).join('');
     rows.push({
-      text: line.t,
-      printed: line.at
-        .slice(0, line.t.length)
-        .map((place) => letters[place] ?? ' ')
-        .join(''),
+      text: page.lines[index].t.slice(from, from + printed.length),
+      printed,
       left: startX * runX + startY * runY,
       right: endX * runX + endY * runY,
       base: startY * runX - startX * runY,
@@ -12223,36 +12551,59 @@ function pageRows(page) {
       turn: Math.round((Math.atan2(-runY, runX) * 180) / Math.PI) || 0,
     });
     lines.push(index);
+    starts.push(from);
     places.push({
       left: Math.min(startX, endX, topX),
       right: Math.max(startX, endX, topX),
       top: Math.min(startY, endY, topY),
       bottom: Math.max(startY, endY, topY),
     });
+  };
+  page.lines.forEach((line, index) => {
+    if (!line.box) return;
+    const letters = searchLetters(page, index),
+      printed = line.at.slice(0, line.t.length).map((place) => letters[place] ?? ' ');
+    let from = 0;
+    (line.rows ?? [line.box]).forEach((box, row, { length }) => {
+      const next = line.rows?.[row + 1]?.from ?? Infinity;
+      let to = row + 1 < length ? from : printed.length;
+      while (to < printed.length && line.at[to] < next) to++;
+      add(index, box, from, printed.slice(from, to).join(''));
+      from = to;
+    });
   });
-  return { rows, lines, places };
+  return { rows, lines, starts, places };
 }
 
-function pageMentions(page, { rows, lines }) {
+function pageMentions(
+  page,
+  { rows, lines, starts },
+) {
   const printed = page.flow.t.split('');
   rows.forEach((row, index) => {
-    const { at, cut, n: length } = page.flow.rows[lines[index]];
-    for (let i = 0; i < length; i++) printed[at + i] = row.printed[cut + i];
+    const { at, cut, n: length } = page.flow.rows[lines[index]],
+      from = starts[index] - cut;
+    for (let i = Math.max(0, from); i < Math.min(length, from + row.printed.length); i++)
+      printed[at + i] = row.printed[i - from];
   });
   return mentionsIn(page.flow.t, printed.join(''));
 }
 
 function pageReferences(page, number) {
-  const { rows, lines, places } = pageRows(page);
+  const { rows, lines, starts, places } = pageRows(page);
   const targets = targetsOn(rows, page.w).map((target) => ({ ...target, page: number }));
-  const labelled = new Map(targets.map((target) => [lines[target.row], target.end]));
+  const labelled = new Map(
+    targets.map(({ row, end }) => [lines[row], { from: starts[row], to: starts[row] + end }]),
+  );
   let line = 0;
-  const mentions = pageMentions(page, { rows, lines }).flatMap((mention) => {
+  const mentions = pageMentions(page, { rows, lines, starts }).flatMap((mention) => {
     while (line + 1 < page.flow.rows.length && page.flow.rows[line + 1].at <= mention.number) line++;
     const { at, cut, n: length } = page.flow.rows[line];
     const from = Math.max(mention.from, at) - at + cut,
-      to = Math.min(mention.to, at + length) - at + cut;
-    if (to <= from || mention.number - at + cut < (labelled.get(line) ?? 0)) return [];
+      to = Math.min(mention.to, at + length) - at + cut,
+      place = mention.number - at + cut,
+      label = labelled.get(line);
+    if (to <= from || (label && place >= label.from && place < label.to)) return [];
     const box = searchPieceBox(page, [line, from, to]);
     return box[2] > 0 && box[3] > 0 ? [{ kind: mention.kind, labels: mention.labels, box }] : [];
   });
@@ -12373,15 +12724,19 @@ function flowUnder(page, [left, top, width, height]) {
   for (const [index, line] of page.lines.entries()) {
     const { at, cut, n: length } = page.flow.rows[index];
     if (!length) continue;
-    const [lineLeft, lineTop, lineWidth, lineHeight] = searchPieceBox(page, [index, 0, line.t.length]);
-    if (middle < lineTop || middle > lineTop + lineHeight || lineLeft > left + width || lineLeft + lineWidth < left)
-      continue;
-    const under = [];
-    for (let place = cut; place < cut + length; place++) {
-      const [x, , letter] = searchPieceBox(page, [index, place, place + 1]);
-      if (letter > 0 && x + letter / 2 >= left && x + letter / 2 <= left + width) under.push(at + place - cut);
+    const stretches = searchStretches(line);
+    for (const [from, to] of stretches) {
+      const [lineLeft, lineTop, lineWidth, lineHeight] = searchPieceBox(page, [index, from, to]);
+      if (middle < lineTop || middle > lineTop + lineHeight || lineLeft > left + width || lineLeft + lineWidth < left)
+        continue;
+      const under = [];
+      for (let place = Math.max(from, cut); place < Math.min(to, cut + length); place++) {
+        const [x, y, letter, tall] = searchPieceBox(page, [index, place, place + 1]);
+        if (stretches.length > 1 && (middle < y || middle > y + tall)) continue;
+        if (letter > 0 && x + letter / 2 >= left && x + letter / 2 <= left + width) under.push(at + place - cut);
+      }
+      if (under.length) return { from: under[0], to: under[under.length - 1] + 1 };
     }
-    if (under.length) return { from: under[0], to: under[under.length - 1] + 1 };
   }
   return null;
 }
@@ -12406,16 +12761,12 @@ function watchReaderActivity() {
 
 let headings = [];
 
-function lineLetters(page, index) {
-  return page.lines[index].parts.map((part) => page.items[part.i].str).join('');
-}
-
 function pageParagraphs(page) {
   const paragraphs = [];
   let above = null;
   for (const index of page.flow.order) {
     const { box, margin } = page.lines[index],
-      words = lineLetters(page, index)
+      words = searchLetters(page, index)
         .replace(/(?:\s?\.){4,}/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -12478,33 +12829,38 @@ function showPageText(host, page) {
 }
 
 function wordsIn(page, areas) {
-  const boxes = page.lines.map((line, index) => searchPieceBox(page, [index, 0, line.t.length])),
-    middles = new Map();
-  const middlesOf = (index) => {
-    let known = middles.get(index);
-    if (!known) {
-      known = Array.from({ length: page.lines[index].t.length }, (_, at) => {
-        const [left, , width] = searchPieceBox(page, [index, at, at + 1]);
-        return left + width / 2;
-      });
-      middles.set(index, known);
-    }
-    return known;
-  };
-  return areas.map(([left, top, width, height]) => {
-    const found = page.flow.order.flatMap((index) => {
-      const [lineLeft, lineTop, lineWidth, lineHeight] = boxes[index],
-        middle = lineTop + lineHeight / 2;
-      if (middle < top || middle > top + height || lineLeft > left + width || lineLeft + lineWidth < left) return [];
-      const letters = lineLetters(page, index),
-        { at } = page.lines[index],
-        centres = middlesOf(index),
-        inside = centres.map((x, place) => (x >= left && x <= left + width ? (letters[at[place]] ?? '') : '')).join('');
-      if (inside.trim()) return [inside];
-      const off = (x) => Math.abs(x - left - width / 2),
-        nearest = at[centres.reduce((best, x, place) => (off(x) < off(centres[best]) ? place : best), 0)];
-      return [(/\S*$/.exec(letters.slice(0, nearest))?.[0] ?? '') + (/^\S*/.exec(letters.slice(nearest))?.[0] ?? '')];
+  const rows = page.flow.order.flatMap((index) => {
+    let whole = null;
+    const letters = () => (whole ??= searchLetters(page, index));
+    return searchStretches(page.lines[index]).map(([from, to], _, { length }) => {
+      const box = searchPieceBox(page, [index, from, to]);
+      let known = null;
+      const middles = () =>
+        (known ??= Array.from({ length: to - from }, (_, at) => {
+          const [left, top, width, height] = searchPieceBox(page, [index, from + at, from + at + 1]);
+          return [left + width / 2, top + height / 2];
+        }));
+      return { index, from, to, box, isStacked: length > 1, letters, middles };
     });
+  });
+  return areas.map(([left, top, width, height]) => {
+    const found = rows.flatMap(
+      ({ index, from, to, box: [rowLeft, rowTop, rowWidth, rowHeight], isStacked, letters, middles }) => {
+        const within = (y) => y >= top && y <= top + height,
+          isLevel = within(rowTop + rowHeight / 2);
+        if ((!isLevel && !isStacked) || rowLeft > left + width || rowLeft + rowWidth < left) return [];
+        const text = letters(),
+          at = page.lines[index].at.slice(from, to),
+          centres = middles(),
+          isInside = ([x, y]) => x >= left && x <= left + width && (!isStacked || within(y)),
+          inside = centres.map((centre, place) => (isInside(centre) ? (text[at[place]] ?? '') : '')).join('');
+        if (inside.trim()) return [inside];
+        if (!isLevel) return [];
+        const off = ([x]) => Math.abs(x - left - width / 2),
+          nearest = at[centres.reduce((best, centre, place) => (off(centre) < off(centres[best]) ? place : best), 0)];
+        return [(/\S*$/.exec(text.slice(0, nearest))?.[0] ?? '') + (/^\S*/.exec(text.slice(nearest))?.[0] ?? '')];
+      },
+    );
     return found
       .join(' ')
       .replace(/\s+/g, ' ')
@@ -13265,6 +13621,8 @@ function passageLines(page) {
   if (page.items.length > PASSAGE_LIMIT.ITEMS || page.flow.t.length > PASSAGE_LIMIT.LETTERS) return [];
   const lines = page.lines.map((line, index) => {
     if (!line.box || line.at[line.at.length - 1] > 2048 || line.t.length > 2048 || line.parts.length > 512) return null;
+    const stacked = searchIsMended(line),
+      turns = [];
     let previous = -Infinity;
     for (const part of line.parts) {
       const item = page.items[part.i];
@@ -13274,7 +13632,8 @@ function passageLines(page) {
       const along = page.vt[0] * matrix[0] + page.vt[2] * matrix[1];
       const across = page.vt[1] * matrix[0] + page.vt[3] * matrix[1];
       const start = page.vt[0] * matrix[4] + page.vt[2] * matrix[5];
-      if (!(along > 0) || Math.abs(across) > along * 0.001 || start < previous) return null;
+      if (!(along > 0) || Math.abs(across) > along * 0.001 || (start < previous && !stacked)) return null;
+      if (part.joint || start < previous) turns.push(part.from);
       previous = start;
     }
     const units = [];
@@ -13284,7 +13643,15 @@ function passageLines(page) {
     if (!units.length) return null;
     const bounds = searchPieceBox(page, [index, units[0], units[units.length - 1] + 1]);
     if (!bounds.every(Number.isFinite) || bounds[2] <= 0 || bounds[3] <= 0) return null;
-    const raw = line.parts.map((part) => page.items[part.i].str).join('');
+    const runs = [{ from: 0, to: units.length }];
+    for (const turn of turns) {
+      const from = units.findIndex((unit) => line.at[unit] >= turn),
+        last = runs[runs.length - 1];
+      if (from <= last.from) continue;
+      last.to = from;
+      runs.push({ from, to: units.length });
+    }
+    const raw = searchLetters(page, index);
     const measured = new Map();
     function glyph(position) {
       let box = measured.get(position);
@@ -13295,15 +13662,15 @@ function passageLines(page) {
       return box;
     }
     const fontSize = (line.box.size * Math.hypot(page.vt[0], page.vt[1])) / page.h;
-    return { index, raw, units, bounds, centre: bounds[1] + bounds[3] / 2, fontSize, glyph };
+    return { index, raw, units, runs, bounds, centre: bounds[1] + bounds[3] / 2, fontSize, glyph };
   });
   passagePages.set(page, lines);
   return lines;
 }
 
-function clusterAt(line, x, after = false) {
-  let low = 0,
-    high = line.units.length;
+function clusterAt(line, { from, to }, x, after = false) {
+  let low = from,
+    high = to;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
     const box = line.glyph(middle);
@@ -13331,9 +13698,11 @@ function passagePoint(page, x, y) {
       y > top + height + line.fontSize
     )
       continue;
-    const next = clusterAt(line, x);
-    for (const position of [next - 1, next]) {
-      if (position < 0 || position >= line.units.length) continue;
+    const near = line.runs.flatMap((run) => {
+      const next = clusterAt(line, run, x);
+      return [next - 1, next].filter((position) => position >= run.from && position < run.to);
+    });
+    for (const position of near) {
       const [start, upper, span, depth] = line.glyph(position);
       const across = Math.abs(x - start - span / 2),
         down = Math.abs(y - upper - depth / 2);
@@ -13489,17 +13858,21 @@ function paragraphStroke(page, x, y) {
     [endX, endY, endWidth, endHeight] = last.glyph(last.units.length - 1);
   const start = startX + startWidth / 2,
     end = endX + endWidth / 2,
-    top = startY + startHeight / 8;
+    inset = ({ runs }) => (runs.length > 1 ? 1 / 2 : 1 / 8),
+    top = startY + startHeight * inset(first),
+    bottom = endY + endHeight * (1 - inset(last));
   const stroke = {
-    frac: [Math.min(start, end), top, Math.abs(end - start), endY + (endHeight * 7) / 8 - top],
+    frac: [Math.min(start, end), top, Math.abs(end - start), bottom - top],
     downhill: end >= start,
   };
   return stroke.frac[2] > 0 && passageText(page, stroke.frac, stroke.downhill) ? stroke : null;
 }
 
 function textSize(page, { index }) {
+  const line = page.lines[index];
+  if (line.box && searchIsMended(line)) return line.box.size;
   const letters = new Map();
-  for (const part of page.lines[index].parts) {
+  for (const part of line.parts) {
     const item = page.items[part.i],
       size = searchHeight(item.transform);
     letters.set(size, (letters.get(size) ?? 0) + item.str.trim().length);
@@ -13644,23 +14017,31 @@ function passageInside(page, [left, top, width, height]) {
     if (!line) continue;
     const [x, y, span, depth] = line.bounds;
     if (x > right || x + span < left || y > bottom || y + depth < top) continue;
-    const first = clusterAt(line, left),
-      last = clusterAt(line, right, true) - 1;
-    if (first > last) continue;
+    const within = [];
+    for (const run of line.runs) {
+      const first = clusterAt(line, run, left),
+        last = clusterAt(line, run, right, true) - 1,
+        before = within.at(-1);
+      if (first > last) continue;
+      if (before && before.last === first - 1) before.last = last;
+      else within.push({ first, last });
+    }
     if (page.lines[line.index].parts.length === 1 && (y + depth / 2 < top || y + depth / 2 > bottom)) continue;
-    if (page.lines[line.index].parts.length === 1 || (y >= top && y + depth <= bottom)) {
-      inside.push({ line, first, last });
-      continue;
+    for (const { first, last } of within) {
+      if (page.lines[line.index].parts.length === 1 || (y >= top && y + depth <= bottom)) {
+        inside.push({ line, first, last });
+        continue;
+      }
+      let begin = first;
+      for (let i = first; i <= last; i++) {
+        const box = line.glyph(i),
+          centre = box[1] + box[3] / 2;
+        if (centre >= top && centre <= bottom) continue;
+        if (i > begin) inside.push({ line, first: begin, last: i - 1 });
+        begin = i + 1;
+      }
+      if (begin <= last) inside.push({ line, first: begin, last });
     }
-    let begin = first;
-    for (let i = first; i <= last; i++) {
-      const box = line.glyph(i),
-        centre = box[1] + box[3] / 2;
-      if (centre >= top && centre <= bottom) continue;
-      if (i > begin) inside.push({ line, first: begin, last: i - 1 });
-      begin = i + 1;
-    }
-    if (begin <= last) inside.push({ line, first: begin, last });
   }
   return passageFrom(page, inside);
 }

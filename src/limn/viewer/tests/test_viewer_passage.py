@@ -11,10 +11,17 @@ from helpers import run_node
 
 @pytest.fixture(scope="module")
 def passage():
-    """Exercise the viewer's actual line layout and cluster geometry with a fixed-width, five-point font advance."""
+    """Exercise the viewer's actual line layout and cluster geometry with a fixed-width, five-point font advance, the two
+    readers of the words under a link, and what a page's text gives the rules for captions and references."""
     js = Path(__file__).resolve().parents[1] / "js"
-    flow, selection, fold = helpers_js.module_texts(
-        [js / "pdf" / "flow.ts", js / "pdf" / "view-passage.ts", js / "platform" / "text-fold.ts"]
+    flow, selection, fold, names, references = helpers_js.module_texts(
+        [
+            js / "pdf" / "flow.ts",
+            js / "pdf" / "view-passage.ts",
+            js / "platform" / "text-fold.ts",
+            js / "pdf" / "view-page-text.ts",
+            js / "pdf" / "flow-printed-references.ts",
+        ]
     )
     constants = (
         "PASSAGE_LIMIT",
@@ -28,6 +35,9 @@ def passage():
         "SEARCH_PITCH",
         "SEARCH_MARK",
         "SEARCH_RAGGED",
+        "SEARCH_STACK",
+        "SEARCH_WORDS",
+        "SEARCH_DIGITS",
         "SLANT_MAX",
         "TURN_MIN",
     )
@@ -49,6 +59,18 @@ def passage():
         source.extend(
             module[fn.start : fn.end] for fn in helpers_js.top_level_functions(module) if fn.name != "searchMeasure"
         )
+    source.extend(
+        module[fn.start : fn.end]
+        for module, name in (
+            (names, "wordsIn"),
+            (references, "flowUnder"),
+            (references, "pageRows"),
+            (references, "pageMentions"),
+            (references, "pageReferences"),
+        )
+        for fn in helpers_js.top_level_functions(module)
+        if fn.name == name
+    )
     source.append("""
         function searchMeasure(text) { return Array.from(text).length; }
         function run(str, x, baseline, hasEOL = true) {
@@ -464,6 +486,132 @@ def test_the_letters_of_a_large_figure_leave_the_text_beside_it_selectable(passa
     assert result == [3002, "CDEFGHIJ klmnopqr", None]
 
 
+# A page whose first line sets a 2 over an i between two stretches of text, as PDF.js gives it: the line ends after the 2.
+# Each letter is 5 wide, those of the formula 3, and the text starts at 10; the 2 and the i both start at 35.
+STACKED = """
+  const script = (str, x, y, eol) => ({...run(str, x, y, eol), transform: [6, 0, 0, 6, x, y], width: 3 * str.length});
+  const p = page(run('ABCDE', 10, 82, false), script('2', 35, 86, true), script('i', 35, 79, false),
+                 run('FGHIJKL', 38, 82), run('mnopqrst', 10, 70));
+"""
+
+
+def test_a_drag_over_a_formula_with_two_scripts_takes_the_whole_line(passage):
+    """A line that PDF.js ended between a superscript and the subscript under it is one line to a drag: from a letter
+    before the formula to one behind it or in the next line, both scripts are in the quote, with a space between them as
+    in the text the search reads. So are they from the next line back, and a press on the paragraph takes all of it."""
+    result = passage(
+        """(() => {"""
+        + STACKED
+        + """
+      const quote = (...frac) => passageChoices(p, frac, true).text?.quote ?? null;
+      const pressed = [.15, .28].map(y => paragraphStroke(p, .2, y)).map(({frac, downhill}) => passageText(p, frac, downhill).quote);
+      return [quote(.17, .15, .38, 0), quote(.17, .15, .11, .12), passageChoices(p, [.17, .15, .38, .12], false).text?.quote,
+        ...pressed];
+    })()"""
+    )
+    paragraph = "ABCDE2 iFGHIJKL mnopqrst"
+    assert result == ["BCDE2 iFGHI", "BCDE2 iFGHIJKL mnop", "IJKL mn", paragraph, paragraph]
+
+
+def test_a_drag_may_start_or_end_at_either_of_two_stacked_scripts(passage):
+    """The letter nearest to the pointer is the one a drag starts or ends at, above the line's middle the superscript and
+    below it the subscript, though both stand at the same place along the line."""
+    result = passage(
+        """(() => {"""
+        + STACKED
+        + """
+      const up = [.365, .11], low = [.365, .2];
+      const quote = ([x, y], [toX, toY]) =>
+        passageChoices(p, [Math.min(x, toX), Math.min(y, toY), Math.abs(toX - x), Math.abs(toY - y)], x <= toX === y <= toY).text?.quote;
+      return [quote(up, [.47, .15]), quote(low, [.47, .2])];
+    })()"""
+    )
+    assert result == ["2 iFG", "iFG"]
+
+
+def test_a_rectangle_over_a_stacked_formula_takes_the_letters_inside_it(passage):
+    """The letters inside a rectangle are read in the order of the line: over the formula and the letters around it, over
+    those behind it alone, and over the upper script alone where the rectangle ends above the lower one."""
+    result = passage(
+        """(() => {"""
+        + STACKED
+        + """
+      const inside = (...frac) => passageChoices(p, frac, true).inside?.quote ?? null;
+      return [inside(.26, .05, .17, .17), inside(.39, .05, .09, .17), inside(.34, .05, .05, .075)];
+    })()"""
+    )
+    assert result == ["DE2 iF", "FG", "2"]
+
+
+def test_a_press_on_a_paragraph_that_starts_and_ends_with_a_fraction_takes_it_alone(passage):
+    """A numerator at a paragraph's start reaches into the line over it, and a denominator at its end into the one under
+    it. A press takes the paragraph from the one to the other, and nothing of its neighbours."""
+    result = passage("""(() => {
+      const fraction = (x, y, eol) => [run('2', x, y + 6.8), run('b', x, y - 6.8, eol)];
+      const p = page(run('ABCDEFGHIJ', 10, 95), run('klm', 10, 83),
+                     ...fraction(10, 68, false), run('NOPQRSTUV', 15, 68), run('wxyz', 10, 54, false), ...fraction(30, 54, true),
+                     run('AB CDEFGHI', 10, 40), run('klm', 10, 28));
+      return [[.3, .29], [.2, .44]].map(([x, y]) => paragraphStroke(p, x, y))
+        .map(stroke => stroke && passageText(p, stroke.frac, stroke.downhill).quote);
+    })()""")
+    assert result == ["2 bNOPQRSTUV wxyz2 b"] * 2
+
+
+def test_a_drag_goes_from_paragraph_to_paragraph_over_lines_with_tall_formulas(passage):
+    """The pitch of a paragraph's lines and the size of their text tell where the next paragraph goes on. It does after a
+    line whose formula reaches further up than down, whether the formula is behind the text or starts the line, and after
+    one whose scripts are more letters than its text, for that has the text's size."""
+    result = passage("""(() => {
+      const script = (str, x, y, eol) => ({...run(str, x, y, eol), transform: [7, 0, 0, 7, x, y], width: 3.5 * str.length});
+      const quote = (...items) => {
+        const p = page(run('ABCDEFGHIJ', 10, 82), ...items, run('NOPQRS', 25, 54));
+        return passageChoices(p, [.12, .14, .3, .28], true).text?.quote ?? null;
+      };
+      return [
+        quote(run('kl', 10, 68, false), script('2', 20, 75.5, true), script('i', 20, 66, false), run('m', 23.5, 68)),
+        quote(script('2', 10, 75.5, true), script('i', 10, 66, false), run('klm', 13.5, 68)),
+        quote(run('kl', 10, 68, false), script('abcd', 20, 71.5, true), script('efgh', 20, 65, false), run('m', 34, 68)),
+      ];
+    })()""")
+    assert result == ["ABCDEFGHIJ kl2 im NOPQ", "ABCDEFGHIJ 2 iklm NOPQ", "ABCDEFGHIJ klabcd efghm NOPQ"]
+
+
+def test_a_link_over_one_of_two_stacked_numbers_has_that_number(passage):
+    """A link may stand on a numerator alone, or on a denominator: its name and the reference it makes are read from that
+    part of the line, not from both, nor from none for the line's middle is elsewhere. One over the text beside it has
+    that. It is so in a fraction set close and in one set wide."""
+    result = passage(
+        """(() => {
+      const part = (str, y, eol) => ({...run(str, 35, y, eol), transform: [6, 0, 0, 6, 35, y], width: 6});
+      const read = (over, under, overTop, underTop) => {
+        const p = page(run('ABCDE', 10, 82, false), part('25', over, true), part('36', under, false), run('FGHIJKL', 41, 82));
+        const areas = [[.35, overTop, .06, .065], [.35, underTop, .06, .065], [.41, .1, .15, .1]];
+        const flow = ({from, to}) => p.flow.t.slice(from, to);
+        return [p.lines.length, wordsIn(p, areas), areas.map(area => flow(flowUnder(p, area)))];
+      };
+      return [read(86, 79, .085, .16), read(88, 76, .065, .19)];
+    })()"""
+    )
+    assert result == [[1, ["25", "36", "FGH"], ["25", "36", "fgh"]]] * 2
+
+
+def test_a_link_is_read_on_a_line_of_formulas_without_end(passage):
+    """A drawing may set thousands of small signs in one line, each of them a part of its own. The two readers of the words
+    under a link look at each part a few times, not at all of them for every one."""
+    result = passage("""(() => {
+      const sign = (str, x, size) => ({...run(str, x, 82), transform: [size, 0, 0, size, x, 82], width: .01});
+      const count = 4000;
+      const p = page(...Array.from({length: count}, (_, i) => sign('a', 10 + .01 * i, 6)), sign('T', 10 + .01 * count, 10));
+      let reads = 0;
+      const parts = p.lines[0].parts;
+      p.lines[0].parts = new Proxy(parts, {get: (all, key) => { reads++; return Reflect.get(all, key); }});
+      const spent = read => { reads = 0; read(); return reads < 100 * count; };
+      const area = [.1, .1, .5, .1];
+      return [p.lines.length, parts.length, spent(() => wordsIn(p, [area])), spent(() => flowUnder(p, area))];
+    })()""")
+    assert result == [1, 4001, True, True]
+
+
 def test_a_page_is_read_for_drags_up_to_its_limit_and_for_the_search_beyond_it(passage):
     """A page of 8192 text items or 65536 letters is read for a drag, and one item or letter more is refused before its
     lines are built. The search reads every page, whatever its size."""
@@ -480,3 +628,35 @@ def test_a_page_is_read_for_drags_up_to_its_limit_and_for_the_search_beyond_it(p
         read(long(65536), true), read(long(65537), true), read(long(65537), false)]);
     })()""")
     assert result == [8192, "RangeError", 8193, 1, "RangeError", 1]
+
+
+def test_the_number_under_an_equation_with_a_fraction_is_that_equations(passage):
+    """The rules for captions and equation numbers take a printed line put together from several as the rows PDF.js gives:
+    an equation with a fraction that reaches over its number, which then stands under it, is still the equation beside
+    that number, and "Eq. (3)" in the text a reference to it. So it is in a line that holds a fraction of its own before
+    the name, whose box lies on the name; and a Roman number there is one by its capitals, which are read at their place
+    in the line. A line that ends with an equation's number names another equation before its fraction."""
+    rules = Path(__file__).resolve().parents[1] / "js" / "pdf"
+    caption, mention = (json.dumps((rules / name).as_uri()) for name in ("rules-caption.ts", "rules-mention.ts"))
+    result = passage(
+        "Promise.all([import("
+        + caption
+        + "), import("
+        + mention
+        + """)]).then(([{targetsOn}, {mentionsIn}]) => {
+      Object.assign(globalThis, {targetsOn, mentionsIn});
+      const text = y => run('the keepers read the gauge of the harbour twice a day and wr', 10, y);
+      const fraction = (x, y) => [run('a', x, y + 6.8), run('b', x, y - 6.8, false)];
+      const p = {...page(text(280), text(268), text(256), run('x = ', 60, 230, false), ...fraction(80, 230),
+        run(' + y + z + w + x + y + z + w + x + y + z', 85, 230), run('(3)', 295, 212),
+        run('which at ', 10, 190, false), ...fraction(55, 190), run(' is in Eq. (3) and Table II', 60, 190), text(176),
+        run('by Eq. (3) y = ', 10, 140, false), ...fraction(85, 140),
+        run(' + l + m'.repeat(5) + ' (4)', 90, 140)),
+        vt: [1, 0, 0, -1, 0, 300], w: 320, h: 300};
+      const {targets, mentions} = pageReferences(p, 1);
+      return [p.lines.length, targets.map(({kind, label}) => [kind, label]),
+        mentions.map(({kind, labels, box}) => [kind, labels, box.map((side, k) => Math.round(side * [320, 300][k % 2]))])];
+    })"""
+    )
+    named = [["equation", ["3"], [95, 102, 35, 10]], ["table", ["ii"], [155, 102, 40, 10]]]
+    assert result == [8, [["equation", "3"], ["equation", "4"]], [*named, ["equation", ["3"], [25, 152, 35, 10]]]]
