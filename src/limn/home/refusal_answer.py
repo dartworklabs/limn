@@ -13,6 +13,7 @@ STATUS: Mapping[str, int] = {
     "no_such_link": 404,
     "repository_not_found": 404,
     "main_not_found": 404,
+    "no_such_branch": 404,
     "not_allowed": 403,
     "has_pins": 403,
     "folder_not_allowed": 403,

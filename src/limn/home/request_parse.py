@@ -6,8 +6,9 @@ from pathlib import Path, PurePosixPath
 from typing import TypeAlias
 
 from limn.home.contracts import Chosen, Everybody, NotSaid, Wanted
+from limn.home.github_parse import branch_in
 from limn.home.links_parse import address_in
-from limn.home.values import BuildRoot, GroupId, GroupName, Login, MainFile, RepositoryNumber, Title, Url
+from limn.home.values import Branch, BuildRoot, GroupId, GroupName, Login, MainFile, RepositoryNumber, Title, Url
 from limn.platform.json_parse import is_list, is_object
 from limn.platform.text import is_text
 from limn.platform.values import is_int
@@ -25,12 +26,22 @@ MANUSCRIPTS = (".tex", ".typ")
 
 @dataclass(frozen=True)
 class AddRepository:
-    """Connect a manuscript of a repository. build_root is None to find it from what the manuscript reads."""
+    """Connect a manuscript of a repository. build_root is None to find it from what the manuscript reads, branch for the
+    default one."""
 
     repository: RepositoryNumber
     main: MainFile
     build_root: BuildRoot | None
     readers: Wanted
+    branch: Branch | None = None
+
+
+@dataclass(frozen=True)
+class AskBranch:
+    """A repository's branch, None for its default one."""
+
+    repository: RepositoryNumber
+    branch: Branch | None
 
 
 @dataclass(frozen=True)
@@ -120,6 +131,18 @@ def _names(value: object, most: int) -> frozenset[str] | None:
     return frozenset(names) if len(names) == len(value) else None
 
 
+def _branch(value: object) -> Branch | None | InputRejected:
+    """A branch's name, None when none is given."""
+    if value is None:
+        return None
+    return branch_in(value) or _bad("branch 는 브랜치 이름입니다.")
+
+
+def branch_request(body: Json) -> Branch | None | InputRejected:
+    """The branch a body names, None for what follows when it names none."""
+    return _branch(body.get("branch"))
+
+
 def readers_request(body: Json, otherwise: Wanted) -> Wanted | InputRejected:
     """The readers a body asks for: null for everybody, or the people and groups by name; otherwise when it says
     nothing of them."""
@@ -163,8 +186,10 @@ def add_request(body: Json) -> AddRepository | AddFolder | InputRejected:
     if isinstance(number, InputRejected):
         return number
     asked = body.get("build_root")
-    root = None if asked is None else build_root(asked, main)
-    return root if isinstance(root, InputRejected) else AddRepository(number, main, root, readers)
+    root, branch = None if asked is None else build_root(asked, main), branch_request(body)
+    if isinstance(root, InputRejected):
+        return root
+    return branch if isinstance(branch, InputRejected) else AddRepository(number, main, root, readers, branch)
 
 
 def link_title(value: object) -> Title | InputRejected:
@@ -190,16 +215,24 @@ def link_request(body: Json) -> AddLink | InputRejected:
     return readers if isinstance(readers, InputRejected) else AddLink(title, address, readers)
 
 
-def refresh_request(body: Json) -> RepositoryNumber | None | InputRejected:
+def _at(number: RepositoryNumber | InputRejected, branch: Branch | None | InputRejected) -> AskBranch | InputRejected:
+    """The branch of the repository, once both can be used."""
+    if isinstance(number, InputRejected):
+        return number
+    return branch if isinstance(branch, InputRejected) else AskBranch(number, branch)
+
+
+def refresh_request(body: Json) -> AskBranch | None | InputRejected:
     """POST /api/sources/refresh: the repository to look through, None for the list of them."""
     asked = body.get("repository")
-    return None if asked is None else repository_number(asked)
+    return None if asked is None else _at(repository_number(asked), branch_request(body))
 
 
-def asked_repository(query: Mapping[str, list[str]]) -> RepositoryNumber | InputRejected:
-    """?repository= of GET /api/sources/github/manuscripts."""
+def asked_repository(query: Mapping[str, list[str]]) -> AskBranch | InputRejected:
+    """?repository= and ?branch= of GET /api/sources/github/manuscripts."""
     given = query.get("repository", [""])[0]
-    return repository_number(int(given) if given.isascii() and given.isdigit() and len(given) < 20 else None)
+    number = repository_number(int(given) if given.isascii() and given.isdigit() and len(given) < 20 else None)
+    return _at(number, _branch(query.get("branch", [None])[0]))
 
 
 def redeem_request(body: Json) -> Redeem | InputRejected:

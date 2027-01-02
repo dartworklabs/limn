@@ -17,7 +17,10 @@ NOT_FOLLOWED: Mapping[str, tuple[str, str]] = {
         "leads_outside",
         "새 커밋의 링크가 원고 폴더를 다른 곳으로 돌려놓아 가져오지 않았습니다. 저장소의 링크를 고치세요.",
     ),
-    "diverged": ("diverged", "저장소의 이력이 바뀌어 새 내용을 가져올 수 없습니다. 다시 받으세요."),
+    "diverged": (
+        "diverged",
+        "저장소의 이력이 바뀌었습니다. 곧 저절로 다시 받습니다. 지금 받으려면 다시 받기를 누르세요.",
+    ),
     "fetch_failed": ("github_unreachable", "GitHub에서 새 내용을 확인하지 못하고 있습니다."),
     "fetch_timeout": ("github_unreachable", "GitHub에서 새 내용을 확인하지 못하고 있습니다."),
     "no_upstream": ("repository_not_found", "연결된 브랜치를 저장소에서 찾을 수 없습니다."),
@@ -40,7 +43,7 @@ class Reader:
 class Seen:
     """One paper with how its server is doing and what it last said; summary is None when it did not answer. note is why
     the last fetching of it anew came to nothing, fresh whether it is one nobody has ever opened, seen_by how many people
-    may see it, None for everybody."""
+    may see it, None for everybody, fetching whether its repository is fetched anew while it stays open."""
 
     paper: Paper
     condition: Condition
@@ -48,6 +51,7 @@ class Seen:
     note: CannotDo | None = None
     fresh: bool = False
     seen_by: int | None = None
+    fetching: bool = False
 
 
 def _place(paper: Paper) -> Json:
@@ -117,6 +121,16 @@ def may_choose_readers(paper: Paper, reader: Reader) -> bool:
     return reader.owns or (reader.edits and paper.added_by == reader.login)
 
 
+def may_follow(paper: Paper, reader: Reader) -> bool:
+    """Whether reader may say what paper follows at GitHub: an editor of one that comes from there, an owner of a folder,
+    whose files are then no longer the ones that are shown."""
+    match paper.source:
+        case GithubSource():
+            return reader.edits
+        case FolderSource():
+            return reader.owns
+
+
 def known_pins(seen: Seen) -> int | None:
     """How many pins the paper has: none when its server never ran, None when that cannot be told."""
     if seen.summary is not None:
@@ -134,9 +148,9 @@ def _hangs(standing: Json) -> bool:
 def paper_answer(seen: Seen, reader: Reader) -> Json:
     """One line of the list."""
     paper, summary = seen.paper, seen.summary
-    standing = _standing(seen, reader.owns)
+    standing, ready = _standing(seen, reader.owns), type(paper.standing) is Ready
     url = "/p/%s/" % paper.id
-    fetched = type(paper.source) is GithubSource and type(paper.standing) is Ready
+    fetched = type(paper.source) is GithubSource and ready
     return {
         "id": paper.id,
         "url": url,
@@ -153,11 +167,13 @@ def paper_answer(seen: Seen, reader: Reader) -> Json:
         "building": summary is not None and summary.building,
         "stale": summary is not None and summary.opens and bool(summary.failed),
         "sync": _sync(seen),
+        "fetching": seen.fetching,
         "seen_by": seen.seen_by,
         "can": {
             "retry": reader.edits and standing["state"] == "failed",
             "restart": reader.edits and _hangs(standing),
             "refetch": reader.edits and fetched,
+            "follow": ready and may_follow(paper, reader),
             "remove": may_remove(paper, reader, known_pins(seen)),
             "readers": may_choose_readers(paper, reader),
         },

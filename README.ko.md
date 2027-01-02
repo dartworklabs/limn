@@ -81,7 +81,7 @@ latexmk 4.67, TeX Live 2019로 됩니다. Fedora, Arch, Alpine에서 설치할 �
 ### Limn 설치
 
 ```bash
-uv tool install git+https://github.com/dartworklabs/limn@v0.9.2
+uv tool install git+https://github.com/dartworklabs/limn@v0.9.3
 limn version
 ```
 
@@ -89,7 +89,7 @@ limn version
 GitHub에 SSH로 접속한다면 이 주소로 설치합니다.
 
 ```bash
-uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.2
+uv tool install git+ssh://git@github.com/dartworklabs/limn@v0.9.3
 ```
 
 시스템의 Python이 3.10보다 낮으면 uv가 3.10 이상을 받아 줍니다. 서버는 Python 표준 라이브러리만 사용하고 브라우저
@@ -448,7 +448,7 @@ limn url papers
 2. `github add`는 그 사용자나 조직의 [fine-grained 토큰](https://github.com/settings/personal-access-tokens/new)을 묻고,
    토큰으로 열 수 있는 저장소를 보여 준 뒤 넣을지 확인합니다. 권한은 **Contents**와 **Metadata** 읽기입니다. 편집자는 그 저장소를 모두
    연결할 수 있으므로, 토큰을 만들 때 저장소를 고르세요.
-3. 주소를 열어 **논문 추가**를 누르고 저장소와 원고 파일을 고릅니다. Limn이 저장소를 받아 PDF를 만들고, 1분마다 새 커밋을
+3. 주소를 열어 **논문 추가**를 누르고 저장소, 브랜치, 원고 파일을 고릅니다. Limn이 저장소를 받아 PDF를 만들고, 1분마다 새 커밋을
    확인합니다. 계산 코드와 원고가 한 저장소에 있어도 됩니다.
 4. **사람**을 열어 사람을 들입니다. `limn member add papers bob@example.com --role editor`로도 됩니다. 일부만 볼 논문은 그
    논문의 **···**에서 **볼 수 있는 사람**을 고릅니다. 다른 사람의 목록에는 나오지 않습니다. 자주 함께 고르는 사람은
@@ -458,6 +458,7 @@ limn url papers
 | --- | --- |
 | 쓰던 인스턴스를 핀과 함께 가져오기 | `limn home import paper2`. 옛 주소는 `limn home settle paper2`를 실행할 때까지 그대로 열립니다 |
 | 이 서버의 폴더에 있는 원고를 소유자가 고를 수 있게 하기 | `limn home roots add /srv/papers` |
+| 폴더를 쓰던 논문을 GitHub에서 받기, 브랜치 바꾸기 | 그 논문의 **···**에서 **GitHub에서 받기**나 **브랜치 바꾸기**, 또는 `limn home follow <논문>`. 핀은 그대로입니다 |
 | 논문 목록 보기, 목록에서 빼기 | `limn home papers`, `limn home remove <논문>`. 핀은 남습니다 |
 | 따로 켜 둔 Limn을 목록에 넣기 | `limn home link add https://limn.example.ts.net:18015/ --title "히트펌프 리뷰"`. 논문과 핀은 그곳에 그대로 있습니다 |
 | 다른 디스크에 백업하기 | `limn home backup --to /mnt/backup`. 매일 하나를 만들고 14일 동안 둡니다 |

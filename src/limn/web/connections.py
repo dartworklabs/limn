@@ -7,6 +7,7 @@ from collections.abc import Callable
 from socketserver import BaseRequestHandler
 from typing import NoReturn
 
+from limn.platform.process import signals_later
 from limn.web.connection_policy import (
     AdmissionState,
     Cancelled,
@@ -53,6 +54,12 @@ class BoundedServer(Server):
     def process_request(
         self, request: socket.socket | tuple[bytes, socket.socket], client_address: ClientAddress
     ) -> None:
+        """Take the connection, and answer a signal only after that: one that raises while the worker starts would pass
+        for a start that failed."""
+        with signals_later():
+            self._take(request, client_address)
+
+    def _take(self, request: socket.socket | tuple[bytes, socket.socket], client_address: ClientAddress) -> None:
         """Reserve before worker construction; refuse excess sockets before parsing any HTTP bytes."""
         if not isinstance(request, socket.socket):
             raise TypeError("Bounded HTTP listeners require a TCP socket")

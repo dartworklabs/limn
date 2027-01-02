@@ -12,6 +12,7 @@ from limn.platform.values import is_int
 
 # owner/name as GitHub allows them: part of the address git fetches from.
 REPOSITORY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
+BRANCH = re.compile(r"(?![-/.])(?!.*(?:\.\.|//|@\{|/\.|\.lock(?:/|$)))[^\s~^:?*\[\\]+(?<![/.])")
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,21 @@ def repository_in(answer: object) -> Repository | None:
         answer.get("private") is not False,
         size if is_int(size) else 0,
     )
+
+
+def branch_in(value: object) -> Branch | None:
+    """A branch's name, None for what git would not take as one or would read as an option."""
+    if not is_text(value) or not 0 < len(value) <= 250 or not value.isprintable() or BRANCH.fullmatch(value) is None:
+        return None
+    return Branch(value)
+
+
+def branches_in(answer: object) -> tuple[Branch, ...] | None:
+    """A page of GET …/branches; None for anything else."""
+    if not is_list(answer):
+        return None
+    names = (branch_in(one.get("name")) for one in answer if is_object(one))
+    return tuple(name for name in names if name is not None)
 
 
 def repositories_in(answer: object) -> tuple[Repository, ...] | None:

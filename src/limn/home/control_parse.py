@@ -6,10 +6,23 @@ from pathlib import Path
 from typing import TypeAlias
 
 from limn.home.contracts import Arrival, Chosen, NotSaid, PinsNotSaid, PinsOfHome, PinsOfInstance, Wanted, WhosePins
+from limn.home.github_parse import branch_in
 from limn.home.links_parse import address_in
 from limn.home.papers_parse import NotPapers, paper_in
 from limn.home.rules import ID_RE
-from limn.home.values import InstanceName, LinkId, Login, MainFile, Paper, PaperId, PinCount, RepositoryName, Title, Url
+from limn.home.values import (
+    Branch,
+    InstanceName,
+    LinkId,
+    Login,
+    MainFile,
+    Paper,
+    PaperId,
+    PinCount,
+    RepositoryName,
+    Title,
+    Url,
+)
 from limn.platform.json_parse import is_object
 from limn.platform.text import is_text
 from limn.platform.values import is_int
@@ -78,6 +91,21 @@ class AskRepository:
 
 
 @dataclass(frozen=True)
+class AskBranches:
+    """What a paper can follow at GitHub."""
+
+    paper: PaperId
+
+
+@dataclass(frozen=True)
+class AskFollow:
+    """Have a paper follow a branch at GitHub, None for the one AskBranches answers."""
+
+    paper: PaperId
+    branch: Branch | None
+
+
+@dataclass(frozen=True)
 class AskLinks:
     """Every link, as it stands."""
 
@@ -110,6 +138,8 @@ Asked: TypeAlias = (
     | AskRestore
     | AskImport
     | AskRepository
+    | AskBranches
+    | AskFollow
     | AskLinks
     | AskLinkAdd
     | AskLinkRemove
@@ -203,6 +233,19 @@ def _repository(held: _Object) -> Asked | None:
     return AskRepository(RepositoryName(name)) if is_text(name) else None
 
 
+def _branches(held: _Object) -> Asked | None:
+    """AskBranches."""
+    paper = _paper_id(held)
+    return None if paper is None else AskBranches(paper)
+
+
+def _follow(held: _Object) -> Asked | None:
+    """AskFollow."""
+    paper, said = _paper_id(held), held.get("branch")
+    branch = branch_in(said)
+    return None if paper is None or (branch is None and said is not None) else AskFollow(paper, branch)
+
+
 def _link_add(held: _Object) -> Asked | None:
     """AskLinkAdd."""
     title, address, login = held.get("title"), address_in(held.get("address")), held.get("login")
@@ -230,6 +273,8 @@ _READ: dict[str, Callable[[_Object], Asked | None]] = {
     "restore": _restore,
     "import": _import,
     "repository": _repository,
+    "branches": _branches,
+    "follow": _follow,
     "links": lambda _held: AskLinks(),
     "link_add": _link_add,
     "link_remove": _link_remove,

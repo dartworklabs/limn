@@ -456,7 +456,7 @@ class Adding(HomeTestCase):
         self.expect(page.locator("#add-progress [aria-current=step]")).to_have_text("저장소 가져오기")
         self.assertEqual(
             self.posted("/api/papers/add"),
-            [{"source": "github", "repository": 1, "main": "paper/supplement.tex", "readers": None}],
+            [{"source": "github", "repository": 1, "branch": "main", "main": "paper/supplement.tex", "readers": None}],
         )
         self.stub.papers[-1]["step"] = "link"
         page.clock.run_for(2500)
